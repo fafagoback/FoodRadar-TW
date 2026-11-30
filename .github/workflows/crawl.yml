@@ -9,6 +9,7 @@ on:
       - '.github/workflows/pages.yml'
       - 'frt/test_workflow_parity.py'
       - 'frt/resume-request.json'
+      - 'frt/resume-gaps-request.json'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -723,10 +724,113 @@ jobs:
       - name: 不重爬、不解碼，僅補確認既有結果（每批 1000）
         run: python scripts/db_stage_worker.py finalize --index "$INDEX"
 
+  resume_gaps_plan:
+    name: DB 缺口接手｜只釋放中斷遺留的28家
+    if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RECOVER_46377612279' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FR_DB_RESUME_RUN: '46377612279'
+    steps:
+      - uses: actions/checkout@v4
+      - name: 使用新版 FR 核心
+        run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: 下載舊爬蟲來源的完整 DB 任務計畫
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-db-plan
+          repository: fafagoback/FoodRadar-TW
+          run-id: '46377612279'
+          github-token: ${{ github.token }}
+          path: data
+      - name: 第一輪15台均已終止，只重派沒有完成憑證的店家
+        run: |
+          python - <<'PY'
+          import json,sys
+          sys.path.insert(0,'src')
+          from db_task_pool import DBTaskPool
+          pool=DBTaskPool()
+          before=pool.status()
+          moved=0
+          for page in range(10000):
+              x=pool.requeue()
+              moved+=int(x['requeued'])
+              if not int(x['remaining']): break
+              if not int(x['requeued']):
+                  raise RuntimeError("Recovery queue cannot advance")
+          else:
+              raise RuntimeError("Recovery queue exceeded bounded pages")
+          after=pool.status()
+          if int(after.get('running',0)) or int(after.get('local_done',0)):
+              raise RuntimeError("Orphaned DB claims remain")
+          print('FRT_ABANDONED_DB_TASKS_REQUEUED='+json.dumps({
+              'before':before,'released':moved,'after':after
+          }),flush=True)
+          PY
+      - name: 保留既有 Raw 名冊給15台 DB 補處理
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-db-plan
+          path: data/db-stage-plan.json
+          retention-days: 3
+          if-no-files-found: error
+
+  resume_gaps_workers:
+    name: DB 缺口補處理｜工作機 ${{ matrix.index }}
+    needs: [resume_gaps_plan]
+    if: ${{ !cancelled() && needs.resume_gaps_plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    env:
+      FR_DB_RESUME_RUN: '46377612279'
+      FR_DB_WAVE: '2'
+      GH_TOKEN: ${{ github.token }}
+      INDEX: ${{ matrix.index }}
+      SOURCE_RUN: '46377612279'
+      BATCH: '20261130191406'
+    steps:
+      - uses: actions/checkout@v4
+      - name: 使用新版 FR 核心
+        run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-db-plan
+          path: data
+      - name: 只補處理28家遺漏店，哪台有空立即補領
+        id: worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "name=$(printf 'db-worker-%s-%02d-w02' "$GITHUB_RUN_ID" "$INDEX")" >> "$GITHUB_OUTPUT"
+          echo "folder=$(printf 'data/db-worker-%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
+          python scripts/db_stage_worker.py worker --index "$INDEX" --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
+      - name: 補處理成果先上傳 GitHub Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.worker.outputs.name }}
+          path: ${{ steps.worker.outputs.folder }}
+          retention-days: 3
+          if-no-files-found: error
+      - name: 補處理結果經 Artifact 驗證後才回報完成
+        run: python scripts/db_stage_worker.py finalize --index "$INDEX"
+
   db_merge:
     name: 17｜驗收、更新 State、製作及發布最終 SQLite
-    needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers,resume_finalizers]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success')) || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && needs.resume_finalizers.result == 'success')) }}
+    needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers,resume_finalizers,resume_gaps_plan,resume_gaps_workers]
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success')) || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && needs.resume_finalizers.result == 'success') || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RECOVER_46377612279' && needs.resume_gaps_workers.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     outputs:
@@ -739,9 +843,9 @@ jobs:
       actions: write
       id-token: write
     env:
-      SOURCE_RUN: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && '46377612279' || needs.db_plan.outputs.source_run_id }}
-      BATCH: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && '20261130191406' || needs.db_plan.outputs.batch_id }}
-      FR_DB_RESUME_RUN: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && '46377612279' || '' }}
+      SOURCE_RUN: ${{ (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' || github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RECOVER_46377612279') && '46377612279' || needs.db_plan.outputs.source_run_id }}
+      BATCH: ${{ (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' || github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RECOVER_46377612279') && '20261130191406' || needs.db_plan.outputs.batch_id }}
+      FR_DB_RESUME_RUN: ${{ (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' || github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RECOVER_46377612279') && '46377612279' || '' }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -774,7 +878,7 @@ jobs:
           github-token: ${{ github.token }}
           path: data
       - name: 接續舊 Run｜讀取原本 15 台完整 DB Artifact
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' }}
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' || github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RECOVER_46377612279' }}
         uses: actions/download-artifact@v4
         with:
           pattern: db-worker-46377612279-*
@@ -832,8 +936,8 @@ jobs:
 
   final_gate:
     name: 01｜確認正式 DB 已發布
-    needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,resume_finalizers,db_merge]
-    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify') || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279')) }}
+    needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,resume_finalizers,resume_gaps_plan,resume_gaps_workers,db_merge]
+    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify') || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279') || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RECOVER_46377612279')) }}
     runs-on: ubuntu-latest
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
@@ -848,13 +952,17 @@ jobs:
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
       FR_REBUILD_ONLY: ${{ inputs.mode == 'rebuild_db' && '1' || '0' }}
       FR_DB_RESUME_ONLY: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && '1' || '0' }}
+      FR_DB_GAPS_ONLY: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RECOVER_46377612279' && '1' || '0' }}
+      DB_GAPS: ${{ needs.resume_gaps_workers.result }}
       DB_RESUME: ${{ needs.resume_finalizers.result }}
     steps:
       - name: 嚴格核對每一步成功，失敗或被跳過立即標紅
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$FR_DB_RESUME_ONLY" == 1 ]]; then
+          if [[ "$FR_DB_GAPS_ONLY" == 1 ]]; then
+            required=(DB_GAPS DB_MERGE)
+          elif [[ "$FR_DB_RESUME_ONLY" == 1 ]]; then
             required=(DB_RESUME DB_MERGE)
           elif [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             required=(DB_MERGE)
@@ -863,7 +971,7 @@ jobs:
           else
             required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN DB_MERGE)
           fi
-          if [[ "$FR_DB_RESUME_ONLY" != 1 && "$FR_REBUILD_ONLY" != 1 && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
+          if [[ "$FR_DB_GAPS_ONLY" != 1 && "$FR_DB_RESUME_ONLY" != 1 && "$FR_REBUILD_ONLY" != 1 && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
             echo "::error::原本 15 台 DB 工作機和故障接手都沒有成功"
             exit 1
           fi
@@ -877,7 +985,9 @@ jobs:
             echo "::error::故障接手異常：$RECOVERY"
             exit 1
           fi
-          if [[ "$FR_DB_RESUME_ONLY" == 1 ]]; then
+          if [[ "$FR_DB_GAPS_ONLY" == 1 ]]; then
+            echo '## FRT 01 補足最後28家遺漏的 DB 資料 → 第17台發布 SQLite（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$FR_DB_RESUME_ONLY" == 1 ]]; then
             echo '## FRT 01 斷點接續：已存 15 台 DB Artifact → 補確認 Supabase → 第17台 SQLite（零 UE／零解碼）' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             echo '## FRT 01 既有 State → 最終 SQLite（零 UE 請求）' >> "$GITHUB_STEP_SUMMARY"
