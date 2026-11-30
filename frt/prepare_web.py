@@ -40,20 +40,28 @@ def main():
     html=web/"index.html"
     # Insert immediately after main, before the first FR dashboard card.
     marker='<!-- 1. 頂部四大關鍵數據卡片 (Quick Metrics) -->'
-    control='''<section aria-label="地理篩選" class="radar-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-      <form id="frt-location-form" class="flex flex-wrap items-end gap-3">
-        <div class="self-center flex items-center gap-2 text-sm font-semibold"><i data-lucide="map-pin" class="w-4 h-4 text-emerald-600"></i>位置篩選</div>
-        <label class="flex-1 min-w-32 text-xs font-semibold">緯度<input id="frt-lat" type="number" step="any" min="-90" max="90" placeholder="25.0330" class="mt-1 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
-        <label class="flex-1 min-w-32 text-xs font-semibold">經度<input id="frt-lon" type="number" step="any" min="-180" max="180" placeholder="121.5654" class="mt-1 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
-        <label class="w-28 text-xs font-semibold">半徑（公里）<input id="frt-radius" type="number" min="0.1" max="100" step="any" value="5" class="mt-1 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
+    control='''<section id="frt-location-panel" aria-label="地理篩選" class="radar-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+      <form id="frt-location-form" class="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div class="shrink-0 flex items-center gap-2 text-sm font-semibold whitespace-nowrap"><i data-lucide="map-pin" class="w-4 h-4 text-emerald-600"></i>位置篩選</div>
+        <label class="flex items-center gap-2 flex-1 min-w-[150px] whitespace-nowrap text-xs font-semibold">緯度<input id="frt-lat" type="number" step="any" min="-90" max="90" placeholder="25.0330" class="min-w-0 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
+        <label class="flex items-center gap-2 flex-1 min-w-[150px] whitespace-nowrap text-xs font-semibold">經度<input id="frt-lon" type="number" step="any" min="-180" max="180" placeholder="121.5654" class="min-w-0 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
+        <label class="flex items-center gap-2 shrink-0 whitespace-nowrap text-xs font-semibold">半徑（公里）<input id="frt-radius" type="number" min="0.1" max="100" step="any" value="5" class="w-16 px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
         <button type="button" id="frt-geolocate" class="inline-flex items-center gap-1 px-4 py-2 text-sm font-semibold rounded-xl border border-slate-200 dark:border-slate-700"><i data-lucide="locate-fixed" class="w-4 h-4"></i>自動取得經緯度</button>
-        <button type="submit" class="px-4 py-2 text-sm font-semibold rounded-xl bg-emerald-600 text-white">套用篩選</button>
-        <button type="button" id="frt-clear" class="px-4 py-2 text-sm font-semibold rounded-xl border border-slate-200 dark:border-slate-700">顯示全台</button>
+        <button type="submit" class="px-4 py-2 text-sm font-semibold rounded-xl bg-emerald-600 text-white">記住經緯度</button>
       </form>
-      <p id="frt-location-status" class="mt-2 text-xs text-slate-500 dark:text-slate-400" role="status" aria-live="polite">目前顯示全台資料</p>
+      <span id="frt-location-status" class="sr-only" role="status" aria-live="polite"></span>
     </section>
     '''
     edit(html, marker, control+marker)
+    edit(html, "</head>", """<style>
+      html:not(.frt-location-ready) main > :not(#frt-location-panel),
+      html:not(.frt-location-ready) #btn-global-search,
+      html:not(.frt-location-ready) #btn-refresh,
+      html:not(.frt-location-ready) #batch-time-text {display:none!important}
+    </style></head>""")
+    edit(web/"app.js", "  await loadDashboardData();\n  if (window.lucide)", "  if (frtHasLocation()) await loadDashboardData();\n  if (window.lucide)")
+    edit(web/"app.js", "async function getCatalogClient() {", "async function getCatalogClient() {\n  if (!frtHasLocation()) throw Error('請先輸入有效經緯度');")
+    edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation()) return false;")
     # The common FR app already passes locationFilter to all five catalog queries.
     edit(web/"app.js", "  initEventListeners();\n  startVersionWatcher();", "  initEventListeners();\n  initFRTLocation();\n  startVersionWatcher();")
     edit(web/"app.js", "client.metadata(), client.fastSummary()", "client.metadata(APP_STATE.locationFilter), client.fastSummary(APP_STATE.locationFilter)")
@@ -63,10 +71,10 @@ def main():
     edit(html, '<script src="app.js"></script>\n  <script src="frt-location.js"></script>', '<script src="frt-location.js"></script>\n  <script src="app.js"></script>')
     shutil.copy2(ROOT/"frt"/"location.js", web/"frt-location.js")
     catalog=web/"sqlite-catalog.js"
-    edit(catalog, "  if(!location?.enabled)return true;\n  return distance", "  if(!location?.enabled)return true;\n  if(s[4]==null||s[5]==null||s[4]===\"\"||s[5]===\"\")return false;\n  return distance")
+    edit(catalog, "  if(!location?.enabled)return true;\n  return distance", "  if(!location?.enabled)return false;\n  if(s[4]==null||s[5]==null||s[4]===\"\"||s[5]===\"\")return false;\n  return distance")
     edit(catalog, "export async function metadata(){return (await load()).meta;}\nexport async function fastSummary(){return (await load()).summary;}", '''async function scopedOverview(location){
   const d=await load();
-  if(!location?.enabled)return {meta:d.meta,summary:d.summary};
+  if(!location?.enabled)throw Error('Location required');
   const c={stores:0,products:0,current:0,ref:0,promos:0,newStores:0,newProducts:0,deals:0,maxSavings:0};
   for(const s of d.shops){
     if(!s[8]||!nearby(s,location))continue;

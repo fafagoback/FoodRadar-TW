@@ -1,6 +1,10 @@
 name: FRT 02｜網站部署
 run-name: 'FRT 02｜網站部署｜#${{ github.run_number }}'
 on:
+  workflow_run:
+    workflows: ['FRT 01｜全台資料爬取與更新']
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -23,6 +27,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
+    # Bridge only the already-running pre-migration crawl; future runs dispatch 02 explicitly.
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.id == 46377612279 && github.event.workflow_run.conclusion == 'success') }}
+    env:
+      FRT_SOURCE_RUN: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.source_run_id || '' }}
     name: 網站編譯與正式部署
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -33,10 +41,10 @@ jobs:
       - name: 取得網站程式
         uses: actions/checkout@v4
       - name: 等待獨立 01 成功結束
-        if: ${{ inputs.source_run_id != '' }}
+        if: ${{ env.FRT_SOURCE_RUN != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ inputs.source_run_id }}
+          SOURCE_RUN: ${{ env.FRT_SOURCE_RUN }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
@@ -51,12 +59,12 @@ jobs:
           done
           exit 1
       - name: 取得 01 正式批次
-        if: ${{ inputs.source_run_id != '' }}
+        if: ${{ env.FRT_SOURCE_RUN != '' }}
         uses: actions/download-artifact@v4
         with:
           name: fr-published-batch
           path: ${{ runner.temp }}/fr-source
-          run-id: ${{ inputs.source_run_id }}
+          run-id: ${{ env.FRT_SOURCE_RUN }}
           github-token: ${{ github.token }}
       - name: 取得同版 FR 網站並加入 FRT 座標篩選
         run: python3 frt/prepare_web.py
@@ -87,7 +95,7 @@ jobs:
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - name: 讀取正式 DB 指標並設定網站版本
         env:
-          SOURCE_RUN: ${{ inputs.source_run_id }}
+          SOURCE_RUN: ${{ env.FRT_SOURCE_RUN }}
         run: |
           set -euo pipefail
           if [[ -n "$SOURCE_RUN" ]]; then
@@ -160,7 +168,7 @@ jobs:
 
 
       - name: 啟動獨立 03 儲存空間清理
-        if: ${{ inputs.source_run_id != '' }}
+        if: ${{ env.FRT_SOURCE_RUN != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
