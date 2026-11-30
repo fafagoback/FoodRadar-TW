@@ -23,8 +23,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    env:
-      FRT_SOURCE_RUN: ${{ inputs.source_run_id || '' }}
     name: 網站編譯與正式部署
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -35,10 +33,10 @@ jobs:
       - name: 取得網站程式
         uses: actions/checkout@v4
       - name: 等待獨立 01 成功結束
-        if: ${{ env.FRT_SOURCE_RUN != '' }}
+        if: ${{ inputs.source_run_id != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ env.FRT_SOURCE_RUN }}
+          SOURCE_RUN: ${{ inputs.source_run_id }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
@@ -53,12 +51,12 @@ jobs:
           done
           exit 1
       - name: 取得 01 正式批次
-        if: ${{ env.FRT_SOURCE_RUN != '' }}
+        if: ${{ inputs.source_run_id != '' }}
         uses: actions/download-artifact@v4
         with:
           name: fr-published-batch
           path: ${{ runner.temp }}/fr-source
-          run-id: ${{ env.FRT_SOURCE_RUN }}
+          run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
       - name: 取得同版 FR 網站並加入 FRT 座標篩選
         run: python3 frt/prepare_web.py
@@ -89,7 +87,7 @@ jobs:
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - name: 讀取正式 DB 指標並設定網站版本
         env:
-          SOURCE_RUN: ${{ env.FRT_SOURCE_RUN }}
+          SOURCE_RUN: ${{ inputs.source_run_id }}
         run: |
           set -euo pipefail
           if [[ -n "$SOURCE_RUN" ]]; then
@@ -185,7 +183,7 @@ jobs:
 
 
       - name: 啟動獨立 03 儲存空間清理
-        if: ${{ env.FRT_SOURCE_RUN != '' }}
+        if: ${{ inputs.source_run_id != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
