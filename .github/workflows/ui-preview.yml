@@ -1,0 +1,77 @@
+name: FRT location gate browser test
+on:
+  push:
+    branches: [preview/frt-required-location]
+    paths: ['.github/workflows/ui-preview.yml']
+permissions:
+  contents: write
+jobs:
+  screenshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y fonts-noto-cjk
+      - run: python3 frt/prepare_web.py
+      - run: |
+          node --check web/frt-location.js
+          node --check web/app.js
+          npm install --no-save playwright
+          npx playwright install chromium
+      - run: |
+          python3 -m http.server 8765 --directory web >/tmp/frt-http.log 2>&1 &
+          node <<'JS'
+          const { chromium } = require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+            const context=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:1,geolocation:{latitude:25.033964,longitude:121.564468},permissions:['geolocation']});
+            const page=await context.newPage();
+            let requests=0;
+            await page.route('**/sqlite-catalog.js*',async r=>{
+              requests++;
+              await r.fulfill({contentType:'application/javascript',body:'export async function metadata(){return {}};export async function fastSummary(){return {}};export async function discountCount(){return 0};export async function searchProductsPage(){return {rows:[],total:0,hasNext:false}};export async function refreshCatalog(){};'});
+            });
+            await page.goto('http://127.0.0.1:8765/',{waitUntil:'networkidle',timeout:60000});
+            await page.evaluate(async()=>{await document.fonts.ready;});
+            assert.equal(requests,0);
+            assert.equal(await page.locator('#stat-card-discount').isVisible(),false);
+            assert.equal(await page.locator('#frt-clear').count(),0);
+            assert.equal(await page.locator('#frt-location-status').textContent(),'');
+            const boxes=await page.locator('#frt-location-form input, #frt-location-form button').evaluateAll(es=>es.map(e=>e.getBoundingClientRect().y));
+            assert.ok(Math.max(...boxes)-Math.min(...boxes)<6,'desktop must use one row: '+boxes);
+            await page.screenshot({path:'frt-before-location.png'});
+            await page.locator('#frt-lat').fill('25.033964');
+            await page.locator('#frt-lon').fill('121.564468');
+            assert.equal(requests,0);
+            await page.getByRole('button',{name:'記住經緯度'}).click();
+            await page.waitForFunction(()=>JSON.parse(localStorage.getItem('frt-location-v1')||'null')?.enabled);
+            await page.waitForFunction(()=>document.documentElement.classList.contains('frt-location-ready'));
+            assert.equal(await page.locator('#stat-card-discount').isVisible(),true);
+            await page.waitForTimeout(500);
+            assert.ok(requests>0);
+            await page.screenshot({path:'frt-after-location.png'});
+            await page.reload({waitUntil:'networkidle'});
+            assert.equal(await page.locator('#frt-lat').inputValue(),'25.033964');
+            assert.equal(await page.locator('#frt-lon').inputValue(),'121.564468');
+            assert.equal(await page.locator('#stat-card-discount').isVisible(),true);
+            await page.evaluate(()=>localStorage.removeItem('frt-location-v1'));
+            await page.reload({waitUntil:'networkidle'});
+            assert.equal(await page.locator('#stat-card-discount').isVisible(),false);
+            await page.locator('#frt-geolocate').click();
+            await page.waitForFunction(()=>document.documentElement.classList.contains('frt-location-ready'));
+            assert.equal(await page.locator('#frt-lat').inputValue(),'25.033964');
+            assert.equal(await page.locator('#frt-lon').inputValue(),'121.564468');
+            console.log('PASS: no-location gate, single row, manual save, reload, geolocation');
+            await browser.close();
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-location-browser-screenshots
+          path: frt-*-location.png
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add frt-*-location.png
+          git commit -m "Capture tested FRT browser states"
+          git push origin HEAD:preview/frt-required-location
