@@ -53,7 +53,7 @@ class WorkflowParity(unittest.TestCase):
     def test_01_crawl_keeps_fr_pipeline_with_ue_discovery_only(self):
         upstream = load("crawl.yml", upstream=True)["jobs"]
         frt = load("crawl.yml")["jobs"]
-        self.assertEqual(set(frt) - set(upstream), {"discovery_plan", "national_discovery_workers", "resume_finalizers"})
+        self.assertEqual(set(frt) - set(upstream), {"discovery_plan", "national_discovery_workers", "resume_finalizers", "resume_gaps_plan", "resume_gaps_workers"})
         self.assertEqual(set(upstream) - set(frt), set())
 
         # Downstream crawl, ingest, report, db_plan, db_workers, db_merge, final_gate
@@ -91,12 +91,24 @@ class WorkflowParity(unittest.TestCase):
         self.assertNotIn("db_stage_worker.py worker", str(resume))
         self.assertIn("db_stage_worker.py finalize", str(resume))
 
+        gaps = frt["resume_gaps_workers"]
+        self.assertEqual(gaps["strategy"]["max-parallel"], "15")
+        self.assertEqual(gaps["env"]["FR_DB_RESUME_RUN"], "46377612279")
+        self.assertEqual(gaps["env"]["FR_DB_WAVE"], "2")
+        self.assertIn("db_stage_worker.py worker", str(gaps))
+        self.assertIn("db_stage_worker.py finalize", str(gaps))
+        self.assertIn("pool.requeue()", str(frt["resume_gaps_plan"]))
+        self.assertNotIn("batch_crawl.py", str(gaps))
+
         db_merge = strip_bootstrap_and_depth(frt["db_merge"])
         up_merge = upstream["db_merge"]
         self.assertGreaterEqual(int(db_merge["timeout-minutes"]), int(up_merge["timeout-minutes"]))
         db_merge["timeout-minutes"] = up_merge["timeout-minutes"]
         self.assertIn("resume_finalizers", db_merge["needs"])
         db_merge["needs"].remove("resume_finalizers")
+        self.assertIn("resume_gaps_workers", db_merge["needs"])
+        db_merge["needs"].remove("resume_gaps_plan")
+        db_merge["needs"].remove("resume_gaps_workers")
         self.assertIn("needs.resume_finalizers.result == 'success'", db_merge["if"])
         db_merge["if"] = up_merge["if"]
         self.assertIn("FR_DB_RESUME_RUN", db_merge["env"])
@@ -119,7 +131,12 @@ class WorkflowParity(unittest.TestCase):
         up_gate = upstream["final_gate"]
         self.assertIn("resume_finalizers", gate["needs"])
         gate["needs"].remove("resume_finalizers")
+        self.assertIn("resume_gaps_workers", gate["needs"])
+        gate["needs"].remove("resume_gaps_plan")
+        gate["needs"].remove("resume_gaps_workers")
         self.assertIn("FR_DB_RESUME_ONLY", gate["env"])
+        self.assertIn("FR_DB_GAPS_ONLY", gate["env"])
+        self.assertIn("DB_GAPS", gate["env"])
         self.assertIn("DB_RESUME", gate["env"])
         self.assertIn('DB_RESUME DB_MERGE', gate["steps"][0]["run"])
         self.assertIn("gh workflow run pages.yml", str(gate))
