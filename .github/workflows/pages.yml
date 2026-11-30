@@ -13,7 +13,6 @@ on:
       - 'frt/prepare_web.py'
       - 'frt/location.js'
       - 'config.json'
-      - '.github/workflows/pages.yml'
 permissions:
   contents: read
   actions: write
