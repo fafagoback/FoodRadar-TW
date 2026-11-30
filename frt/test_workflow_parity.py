@@ -53,7 +53,7 @@ class WorkflowParity(unittest.TestCase):
     def test_01_crawl_keeps_fr_pipeline_with_ue_discovery_only(self):
         upstream = load("crawl.yml", upstream=True)["jobs"]
         frt = load("crawl.yml")["jobs"]
-        self.assertEqual(set(frt) - set(upstream), {"discovery_plan", "national_discovery_workers"})
+        self.assertEqual(set(frt) - set(upstream), {"discovery_plan", "national_discovery_workers", "resume_finalizers"})
         self.assertEqual(set(upstream) - set(frt), set())
 
         # Downstream crawl, ingest, report, db_plan, db_workers, db_merge, final_gate
@@ -66,7 +66,6 @@ class WorkflowParity(unittest.TestCase):
             "db_workers",
             "db_recovery_plan",
             "db_recovery_workers",
-            "final_gate",
         ):
             self.assertEqual(
                 normalize_common(strip_bootstrap_and_depth(frt[name])),
@@ -82,11 +81,52 @@ class WorkflowParity(unittest.TestCase):
                 step["run"] = step["run"].replace("python -m unittest discover -s frt -p 'test_adapter.py' -v\n", "")
         self.assertEqual(db_plan, upstream["db_plan"])
 
-        # db_merge allows extra timeout for 50k+ nationwide stores, steps stay identical
+        # FRT continuation is a narrowly-scoped extra entry to the very same
+        # stage-17 publisher. It must not replace the canonical DB steps.
+        resume = frt["resume_finalizers"]
+        self.assertEqual(resume["strategy"]["max-parallel"], "15")
+        self.assertIn("46377612279", resume["if"])
+        self.assertIn("FR_DB_RESUME_RUN", resume["env"])
+        self.assertIn("actions/download-artifact@v4", str(resume))
+        self.assertNotIn("db_stage_worker.py worker", str(resume))
+        self.assertIn("db_stage_worker.py finalize", str(resume))
+
         db_merge = strip_bootstrap_and_depth(frt["db_merge"])
-        self.assertGreaterEqual(int(db_merge["timeout-minutes"]), int(upstream["db_merge"]["timeout-minutes"]))
-        db_merge["timeout-minutes"] = upstream["db_merge"]["timeout-minutes"]
-        self.assertEqual(db_merge, upstream["db_merge"])
+        up_merge = upstream["db_merge"]
+        self.assertGreaterEqual(int(db_merge["timeout-minutes"]), int(up_merge["timeout-minutes"]))
+        db_merge["timeout-minutes"] = up_merge["timeout-minutes"]
+        self.assertIn("resume_finalizers", db_merge["needs"])
+        db_merge["needs"].remove("resume_finalizers")
+        self.assertIn("needs.resume_finalizers.result == 'success'", db_merge["if"])
+        db_merge["if"] = up_merge["if"]
+        self.assertIn("FR_DB_RESUME_RUN", db_merge["env"])
+        db_merge["env"] = copy.deepcopy(up_merge["env"])
+        added = {
+            "接續舊 Run｜讀取既有 DB 名冊，不重新建立任務池",
+            "接續舊 Run｜讀取原本 15 台完整 DB Artifact",
+        }
+        self.assertEqual(len([step for step in db_merge["steps"]
+                              if step.get("name") in added]), 2)
+        db_merge["steps"] = [step for step in db_merge["steps"]
+                             if step.get("name") not in added]
+        for step in db_merge["steps"]:
+            if step.get("uses") == "actions/download-artifact@v4":
+                if "if" in step and "resume FRT DB" in step["if"]:
+                    step["if"] = "${{ inputs.mode != 'rebuild_db' }}"
+        self.assertEqual(db_merge, up_merge)
+
+        gate = strip_bootstrap_and_depth(frt["final_gate"])
+        up_gate = upstream["final_gate"]
+        self.assertIn("resume_finalizers", gate["needs"])
+        gate["needs"].remove("resume_finalizers")
+        self.assertIn("FR_DB_RESUME_ONLY", gate["env"])
+        self.assertIn("DB_RESUME", gate["env"])
+        self.assertIn('DB_RESUME DB_MERGE', gate["steps"][0]["run"])
+        self.assertIn("gh workflow run pages.yml", str(gate))
+        gate["if"] = up_gate["if"]
+        gate["env"] = copy.deepcopy(up_gate["env"])
+        gate["steps"][0]["run"] = up_gate["steps"][0]["run"]
+        self.assertEqual(normalize_common(gate), up_gate)
 
         # discover_once swaps single-point scan for 15-way merge -> same dynamic_crawl.py init
         disc = strip_bootstrap_and_depth(frt["discover_once"])
