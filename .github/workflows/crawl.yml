@@ -693,7 +693,7 @@ jobs:
         run: python scripts/db_stage_worker.py finalize --index "$INDEX"
   resume_finalizers:
     name: DB 接續回報｜舊 Artifact ${{ matrix.index }}
-    if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' }}
+    if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -726,7 +726,7 @@ jobs:
   db_merge:
     name: 17｜驗收、更新 State、製作及發布最終 SQLite
     needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers,resume_finalizers]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success')) || (github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && needs.resume_finalizers.result == 'success'))) }}
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success')) || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && needs.resume_finalizers.result == 'success'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     outputs:
@@ -739,9 +739,9 @@ jobs:
       actions: write
       id-token: write
     env:
-      SOURCE_RUN: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && '46377612279' || needs.db_plan.outputs.source_run_id }}
-      BATCH: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && '20261130191406' || needs.db_plan.outputs.batch_id }}
-      FR_DB_RESUME_RUN: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && '46377612279' || '' }}
+      SOURCE_RUN: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && '46377612279' || needs.db_plan.outputs.source_run_id }}
+      BATCH: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && '20261130191406' || needs.db_plan.outputs.batch_id }}
+      FR_DB_RESUME_RUN: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && '46377612279' || '' }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -754,18 +754,18 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode != 'rebuild_db' && !(github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279') }}
+        if: ${{ inputs.mode != 'rebuild_db' && !(github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279') }}
         with:
           name: fr-db-plan
           path: data
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode != 'rebuild_db' && !(github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279') }}
+        if: ${{ inputs.mode != 'rebuild_db' && !(github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279') }}
         with:
           pattern: db-worker-${{ github.run_id }}-*
           path: data/db-artifacts
           merge-multiple: false
       - name: 接續舊 Run｜讀取既有 DB 名冊，不重新建立任務池
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' }}
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' }}
         uses: actions/download-artifact@v4
         with:
           name: fr-db-plan
@@ -774,7 +774,7 @@ jobs:
           github-token: ${{ github.token }}
           path: data
       - name: 接續舊 Run｜讀取原本 15 台完整 DB Artifact
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' }}
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' }}
         uses: actions/download-artifact@v4
         with:
           pattern: db-worker-46377612279-*
@@ -833,7 +833,7 @@ jobs:
   final_gate:
     name: 01｜確認正式 DB 已發布
     needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,resume_finalizers,db_merge]
-    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify') || (github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279')) }}
+    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify') || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279')) }}
     runs-on: ubuntu-latest
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
@@ -847,7 +847,7 @@ jobs:
       RECOVERY: ${{ needs.recover_shard.result }}
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
       FR_REBUILD_ONLY: ${{ inputs.mode == 'rebuild_db' && '1' || '0' }}
-      FR_DB_RESUME_ONLY: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && '1' || '0' }}
+      FR_DB_RESUME_ONLY: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279' && '1' || '0' }}
       DB_RESUME: ${{ needs.resume_finalizers.result }}
     steps:
       - name: 嚴格核對每一步成功，失敗或被跳過立即標紅
