@@ -17,6 +17,7 @@ on:
       - 'frt/prepare_web.py'
       - 'frt/location.js'
       - 'config.json'
+      - '.github/workflows/pages.yml'
 permissions:
   contents: read
   actions: write
@@ -105,9 +106,15 @@ jobs:
           batch=$(python - <<'PY'
           import json,os
           from urllib.request import Request,urlopen
+          from urllib.error import HTTPError
           url="https://huggingface.co/datasets/hub-google/Foodradar-TW/resolve/main/DB/current.json"
-          with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
-              meta=json.load(response)
+          try:
+              with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
+                  meta=json.load(response)
+          except HTTPError as e:
+              if e.code != 404 or os.environ.get("EXPECTED_BATCH"): raise
+              print("pending")
+              raise SystemExit(0)
           if meta.get("format") != "foodradar-relational-overlay-v9" or not meta.get("path"):
               raise SystemExit("FRT 尚無相容的正式 SQLite；不部署空白或 FR 資料")
           batch=meta.get("batch","")
@@ -117,8 +124,25 @@ jobs:
           print(batch)
           PY
           )
-          python scripts/build_sqlite_site_version.py --batch "$batch"
-          echo "## 02：只讀 HF DB $batch，不製作、不上傳 DB" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$batch" == pending ]]; then
+            python - <<'PY'
+          import json,os
+          from pathlib import Path
+          web=Path("web")
+          sha=os.environ["GITHUB_SHA"]
+          version="pending-"+sha[:12]
+          html=web/"index.html"
+          html.write_text(html.read_text().replace("__FOODRADAR_RELEASE__",version),encoding="utf-8")
+          cfg=web/"config.js"
+          with cfg.open("a",encoding="utf-8") as f:
+              f.write("\nwindow.FRT_DATA_PENDING = true;\n")
+          (web/"version.json").write_text(json.dumps({"version":version,"batch":"","commit":sha,"data_revision":"pending"}))
+          PY
+            echo "## 02：首次正式 DB 尚未發布；只部署真實網站外殼，不提供商品查詢" >> "$GITHUB_STEP_SUMMARY"
+          else
+            python scripts/build_sqlite_site_version.py --batch "$batch"
+            echo "## 02：只讀 HF DB $batch，不製作、不上傳 DB" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: 配置 Pages
         uses: actions/configure-pages@v5
       - name: 上傳僅有網頁、程式、SQLite WASM 的 Pages

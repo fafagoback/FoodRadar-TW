@@ -59,9 +59,9 @@ def main():
       html:not(.frt-location-ready) #btn-refresh,
       html:not(.frt-location-ready) #batch-time-text {display:none!important}
     </style></head>""")
-    edit(web/"app.js", "  await loadDashboardData();\n  if (window.lucide)", "  if (frtHasLocation()) await loadDashboardData();\n  if (window.lucide)")
-    edit(web/"app.js", "async function getCatalogClient() {", "async function getCatalogClient() {\n  if (!frtHasLocation()) throw Error('請先輸入有效經緯度');")
-    edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation()) return false;")
+    edit(web/"app.js", "  await loadDashboardData();\n  if (window.lucide)", "  if (frtHasLocation() && !window.FRT_DATA_PENDING) await loadDashboardData();\n  if (window.lucide)")
+    edit(web/"app.js", "async function getCatalogClient() {", "async function getCatalogClient() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) throw Error('請先輸入有效經緯度並等待正式資料');")
+    edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) return false;")
     # The common FR app already passes locationFilter to all five catalog queries.
     edit(web/"app.js", "  initEventListeners();\n  startVersionWatcher();", "  initEventListeners();\n  initFRTLocation();\n  startVersionWatcher();")
     edit(web/"app.js", "client.metadata(), client.fastSummary()", "client.metadata(APP_STATE.locationFilter), client.fastSummary(APP_STATE.locationFilter)")

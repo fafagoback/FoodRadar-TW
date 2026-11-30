@@ -16,7 +16,7 @@ function initFRTLocation(){
     lat.value=f.enabled?f.latitude:'';
     lon.value=f.enabled?f.longitude:'';
     radius.value=f.radiusKm||5;
-    document.documentElement.classList.toggle('frt-location-ready',frtHasLocation());
+    document.documentElement.classList.toggle('frt-location-ready',frtHasLocation()&&!window.FRT_DATA_PENDING);
     status.textContent='';
   }
   try{
@@ -38,6 +38,11 @@ function initFRTLocation(){
     APP_STATE.locationFilter=next;
     try{localStorage.setItem(key,JSON.stringify(next));}catch{}
     sync();
+    if(window.FRT_DATA_PENDING){
+      feedback('正式資料尚未發布，經緯度已記住。');
+      changing=false;for(const el of form.elements)el.disabled=false;
+      return;
+    }
     // Invalidate outstanding responses from other tabs and their lazy caches.
     ++discountsSearchSequence;++storeSearchSequence;++newProductsSearchSequence;
     ++promotionsRequestSequence;++globalSearchSequence;
