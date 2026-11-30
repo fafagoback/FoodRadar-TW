@@ -8,6 +8,7 @@ on:
       - '.github/workflows/crawl.yml'
       - '.github/workflows/pages.yml'
       - 'frt/test_workflow_parity.py'
+      - 'frt/resume-request.json'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -690,10 +691,42 @@ jobs:
           if-no-files-found: error
       - name: 上傳成功後批次確認每家店完成（無心跳）
         run: python scripts/db_stage_worker.py finalize --index "$INDEX"
+  resume_finalizers:
+    name: DB 接續回報｜舊 Artifact ${{ matrix.index }}
+    if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        index: ['01','02','03','04','05','06','07','08','09','10','11','12','13','14','15']
+    env:
+      FR_DB_RESUME_RUN: '46377612279'
+      INDEX: ${{ matrix.index }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 使用已驗收的 FR 核心程式（不重算店家）
+        run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: 下載舊 Run 已上傳的 DB 成果
+        uses: actions/download-artifact@v4
+        with:
+          name: db-worker-46377612279-${{ matrix.index }}
+          repository: fafagoback/FoodRadar-TW
+          run-id: '46377612279'
+          github-token: ${{ github.token }}
+          path: data/db-worker-${{ matrix.index }}
+      - name: 不重爬、不解碼，僅補確認既有結果（每批 1000）
+        run: python scripts/db_stage_worker.py finalize --index "$INDEX"
+
   db_merge:
     name: 17｜驗收、更新 State、製作及發布最終 SQLite
-    needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success'))) }}
+    needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers,resume_finalizers]
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success')) || (github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && needs.resume_finalizers.result == 'success'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     outputs:
@@ -706,8 +739,9 @@ jobs:
       actions: write
       id-token: write
     env:
-      SOURCE_RUN: ${{ needs.db_plan.outputs.source_run_id }}
-      BATCH: ${{ needs.db_plan.outputs.batch_id }}
+      SOURCE_RUN: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && '46377612279' || needs.db_plan.outputs.source_run_id }}
+      BATCH: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && '20261130191406' || needs.db_plan.outputs.batch_id }}
+      FR_DB_RESUME_RUN: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && '46377612279' || '' }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -720,14 +754,33 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode != 'rebuild_db' }}
+        if: ${{ inputs.mode != 'rebuild_db' && !(github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279') }}
         with:
           name: fr-db-plan
           path: data
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode != 'rebuild_db' }}
+        if: ${{ inputs.mode != 'rebuild_db' && !(github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279') }}
         with:
           pattern: db-worker-${{ github.run_id }}-*
+          path: data/db-artifacts
+          merge-multiple: false
+      - name: 接續舊 Run｜讀取既有 DB 名冊，不重新建立任務池
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-db-plan
+          repository: fafagoback/FoodRadar-TW
+          run-id: '46377612279'
+          github-token: ${{ github.token }}
+          path: data
+      - name: 接續舊 Run｜讀取原本 15 台完整 DB Artifact
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: db-worker-46377612279-*
+          repository: fafagoback/FoodRadar-TW
+          run-id: '46377612279'
+          github-token: ${{ github.token }}
           path: data/db-artifacts
           merge-multiple: false
       - name: 恢復既有 State（一次）
@@ -779,8 +832,8 @@ jobs:
 
   final_gate:
     name: 01｜確認正式 DB 已發布
-    needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,db_merge]
-    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
+    needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,resume_finalizers,db_merge]
+    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify') || (github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279')) }}
     runs-on: ubuntu-latest
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
@@ -794,19 +847,23 @@ jobs:
       RECOVERY: ${{ needs.recover_shard.result }}
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
       FR_REBUILD_ONLY: ${{ inputs.mode == 'rebuild_db' && '1' || '0' }}
+      FR_DB_RESUME_ONLY: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run: resume FRT DB 46377612279' && '1' || '0' }}
+      DB_RESUME: ${{ needs.resume_finalizers.result }}
     steps:
       - name: 嚴格核對每一步成功，失敗或被跳過立即標紅
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
+          if [[ "$FR_DB_RESUME_ONLY" == 1 ]]; then
+            required=(DB_RESUME DB_MERGE)
+          elif [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             required=(DB_MERGE)
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
             required=(DB_PLAN DB_MERGE)
           else
             required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN DB_MERGE)
           fi
-          if [[ "$FR_REBUILD_ONLY" != 1 && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
+          if [[ "$FR_DB_RESUME_ONLY" != 1 && "$FR_REBUILD_ONLY" != 1 && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
             echo "::error::原本 15 台 DB 工作機和故障接手都沒有成功"
             exit 1
           fi
@@ -820,7 +877,9 @@ jobs:
             echo "::error::故障接手異常：$RECOVERY"
             exit 1
           fi
-          if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
+          if [[ "$FR_DB_RESUME_ONLY" == 1 ]]; then
+            echo '## FRT 01 斷點接續：已存 15 台 DB Artifact → 補確認 Supabase → 第17台 SQLite（零 UE／零解碼）' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             echo '## FRT 01 既有 State → 最終 SQLite（零 UE 請求）' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
             echo '## FRT 01 HF Raw 接續完成：舊爬蟲來源 → 15 台 DB → 第17台 → SQLite（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
