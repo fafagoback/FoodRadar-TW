@@ -1,6 +1,11 @@
 name: FRT 01｜全台資料爬取與更新
 run-name: 'FRT 01｜全台資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
+  push:
+    paths:
+      - 'config.json'
+      - 'frt/bootstrap.py'
+      - '.github/workflows/crawl.yml'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -33,7 +38,7 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
