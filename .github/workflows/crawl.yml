@@ -57,6 +57,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
+          python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
           python -m unittest discover -s frt -p 'test_workflow_parity.py' -v
       - name: 全量離線驗收
         if: ${{ github.event_name != 'push' }}
@@ -79,6 +80,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_sb_thread_contract.py' -v
           python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
           python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
+          python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
           node --check web/config.js
           node --check web/data-contract.js
           node --check web/app-pricing.js
