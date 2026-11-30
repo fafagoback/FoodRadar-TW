@@ -1,10 +1,6 @@
 name: FRT 02｜網站部署
 run-name: 'FRT 02｜網站部署｜#${{ github.run_number }}'
 on:
-  workflow_run:
-    workflows: ['FRT 01｜全台資料爬取與更新']
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -28,10 +24,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    # Bridge only the already-running pre-migration crawl; future runs dispatch 02 explicitly.
-    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.id == 46377612279 && github.event.workflow_run.conclusion == 'success') }}
     env:
-      FRT_SOURCE_RUN: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.source_run_id || '' }}
+      FRT_SOURCE_RUN: ${{ inputs.source_run_id || '' }}
     name: 網站編譯與正式部署
     runs-on: ubuntu-latest
     timeout-minutes: 40
