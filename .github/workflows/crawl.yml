@@ -693,7 +693,7 @@ jobs:
   db_merge:
     name: 17｜驗收、更新 State、製作及發布最終 SQLite
     needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers]
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success'))) }}
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     outputs:
