@@ -15,4 +15,6 @@ This is **FoodRadar with nationwide Taiwan coordinates and independent storage**
   2. `FRT 02｜網站部署` (`.github/workflows/pages.yml`)
   3. `FRT 03｜儲存空間清理` (`.github/workflows/fr-retention.yml`)
 
+01 explicitly dispatches 02 with `source_run_id`; 02 waits for the successful 01 and checks its published batch, then explicitly dispatches 03 with its own run ID. 03 checks the successful upstream deployment before cleanup. All three remain independent workflows; offline verification does not dispatch 02.
+
 **Updating FR in FRT:** update `fr_core_sha` and `fr_web_sha` in `config.json` to a reviewed FR commit, verify `offline_verify` (`frt/tests`, `frt/test_adapter.py`, `frt/test_workflow_parity.py`, and FR core tests), then run normally.

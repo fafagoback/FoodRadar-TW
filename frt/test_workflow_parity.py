@@ -106,10 +106,13 @@ class WorkflowParity(unittest.TestCase):
         # 02 pages.yml
         up_pages = load("pages.yml", upstream=True)
         frt_pages = load("pages.yml")
-        self.assertEqual(
-            normalize_common(frt_pages["on"]["workflow_run"]),
-            up_pages["on"]["workflow_run"],
-        )
+        self.assertNotIn("workflow_run", frt_pages["on"])
+        self.assertEqual(frt_pages["on"]["workflow_dispatch"], up_pages["on"]["workflow_dispatch"])
+        self.assertEqual(frt_pages["permissions"], up_pages["permissions"])
+        self.assertIn("source_run_id", frt_pages["on"]["workflow_dispatch"]["inputs"])
+        self.assertNotIn(".github/workflows/pages.yml", frt_pages["on"]["push"]["paths"])
+        self.assertIn("gh workflow run pages.yml", str(load("crawl.yml")["jobs"]["final_gate"]))
+        self.assertIn("gh workflow run fr-retention.yml", str(frt_pages["jobs"]["release"]))
         frt_rel = copy.deepcopy(frt_pages["jobs"]["release"])
         up_rel = copy.deepcopy(up_pages["jobs"]["release"])
         # Remove FRT's prepare_web.py step and explicit empty-DB guard before comparing
@@ -127,10 +130,10 @@ class WorkflowParity(unittest.TestCase):
         # 03 fr-retention.yml
         up_ret = load("fr-retention.yml", upstream=True)
         frt_ret = load("fr-retention.yml")
-        self.assertEqual(
-            normalize_common(frt_ret["on"]["workflow_run"]),
-            up_ret["on"]["workflow_run"],
-        )
+        self.assertNotIn("workflow_run", frt_ret["on"])
+        self.assertEqual(frt_ret["on"]["workflow_dispatch"], up_ret["on"]["workflow_dispatch"])
+        self.assertEqual(frt_ret["permissions"], up_ret["permissions"])
+        self.assertIn("source_run_id", frt_ret["on"]["workflow_dispatch"]["inputs"])
         self.assertEqual(
             normalize_common(strip_bootstrap_and_depth(frt_ret["jobs"]["cleanup"])),
             up_ret["jobs"]["cleanup"],
