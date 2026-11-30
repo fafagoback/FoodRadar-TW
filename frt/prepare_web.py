@@ -52,15 +52,28 @@ def main():
       <span id="frt-location-status" class="sr-only" role="status" aria-live="polite"></span>
     </section>
     '''
-    edit(html, marker, control+marker)
+    notice='''<section id="frt-data-notice" class="hidden border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 sm:p-6" role="status" aria-live="polite">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div class="flex items-start gap-3">
+          <i data-lucide="database" class="w-5 h-5 mt-0.5 text-slate-500 shrink-0"></i>
+          <div><h2 id="frt-data-title" class="font-bold text-base text-slate-900 dark:text-white"></h2>
+          <p id="frt-data-detail" class="mt-1 text-sm text-slate-600 dark:text-slate-400"></p></div>
+        </div>
+        <button id="frt-data-retry" type="button" class="px-4 py-2 text-sm font-semibold border border-slate-300 dark:border-slate-700">重新檢查資料</button>
+      </div>
+    </section>
+    '''
+    edit(html, marker, control+notice+marker)
     edit(html, "</head>", """<style>
-      html:not(.frt-location-ready) main > :not(#frt-location-panel),
+      html:not(.frt-location-ready) main > :not(#frt-location-panel):not(#frt-data-notice),
       html:not(.frt-location-ready) #btn-global-search,
       html:not(.frt-location-ready) #btn-refresh,
       html:not(.frt-location-ready) #batch-time-text {display:none!important}
+      #frt-data-notice.hidden {display:none!important}
     </style></head>""")
-    edit(web/"app.js", "  await loadDashboardData();\n  if (window.lucide)", "  if (frtHasLocation() && !window.FRT_DATA_PENDING) await loadDashboardData();\n  if (window.lucide)")
+    edit(web/"app.js", "  await loadDashboardData();\n  if (window.lucide)", "  if (frtHasLocation() && !window.FRT_DATA_PENDING) { const ok=await loadDashboardData(); if(ok!==false && !window.__FR_LAST_LOAD_ERROR__) frtShowDataNotice(null); }\n  if (window.lucide)")
     edit(web/"app.js", "async function getCatalogClient() {", "async function getCatalogClient() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) throw Error('請先輸入有效經緯度並等待正式資料');")
+    edit(web/"app.js", "function showDatabaseUnavailable(error, gridId) {", "function showDatabaseUnavailable(error, gridId) {\n  frtShowDataNotice('error', error);")
     edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) return false;")
     # The common FR app already passes locationFilter to all five catalog queries.
     edit(web/"app.js", "  initEventListeners();\n  startVersionWatcher();", "  initEventListeners();\n  initFRTLocation();\n  startVersionWatcher();")

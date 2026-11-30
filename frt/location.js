@@ -4,6 +4,19 @@ function frtHasLocation(){
   return Boolean(f?.enabled && [f.latitude,f.longitude,f.radiusKm].every(Number.isFinite)
     && Math.abs(f.latitude)<=90 && Math.abs(f.longitude)<=180 && f.radiusKm>=0.1 && f.radiusKm<=100);
 }
+function frtShowDataNotice(kind,error){
+  const box=document.getElementById('frt-data-notice');
+  const title=document.getElementById('frt-data-title');
+  const detail=document.getElementById('frt-data-detail');
+  if(!box||!title||!detail)return;
+  if(!kind){box.classList.add('hidden');return;}
+  const missing=/HTTP\s+404|metadata HTTP 404/i.test(String(error?.message||error||''));
+  title.textContent=kind==='pending'||missing?'資料庫準備中，暫時無法查詢':'資料庫異常，暫時無法查詢';
+  detail.textContent=kind==='pending'||missing
+    ?'商品資料尚未就緒，請稍後再試。您仍可設定並記住經緯度。'
+    :'目前無法讀取商品資料，請稍後再試或點選重新檢查資料。';
+  box.classList.remove('hidden');
+}
 function initFRTLocation(){
   const form=document.getElementById('frt-location-form');
   const lat=document.getElementById('frt-lat'),lon=document.getElementById('frt-lon'),radius=document.getElementById('frt-radius');
@@ -24,6 +37,8 @@ function initFRTLocation(){
     if(f?.enabled&&valid(f.latitude,f.longitude,f.radiusKm))APP_STATE.locationFilter=f;
   }catch{}
   sync();
+  if(window.FRT_DATA_PENDING)frtShowDataNotice('pending');
+  document.getElementById('frt-data-retry')?.addEventListener('click',()=>window.location.reload());
   function feedback(message){
     status.textContent=message;
     const header=document.getElementById('inline-feedback');
@@ -52,7 +67,7 @@ function initFRTLocation(){
       const active=APP_STATE.currentTab;
       const loader={'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts}[active];
       if(ok!==false&&loader&&(await loader(1))!==false)APP_STATE.loadedTabs.add(active);
-      if(ok===false)feedback('資料暫時無法取得');
+      if(ok===false){feedback('資料暫時無法取得');if(document.getElementById('frt-data-notice')?.classList.contains('hidden'))frtShowDataNotice('error');}else if(!window.__FR_LAST_LOAD_ERROR__)frtShowDataNotice(null);
     }finally{
       changing=false;for(const el of form.elements)el.disabled=false;
     }
