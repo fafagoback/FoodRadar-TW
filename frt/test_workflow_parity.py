@@ -111,7 +111,7 @@ class WorkflowParity(unittest.TestCase):
                              if step.get("name") not in added]
         for step in db_merge["steps"]:
             if step.get("uses") == "actions/download-artifact@v4":
-                if "if" in step and "resume FRT DB" in step["if"]:
+                if "if" in step and "FRT_DB_RESUME_" in step["if"]:
                     step["if"] = "${{ inputs.mode != 'rebuild_db' }}"
         self.assertEqual(db_merge, up_merge)
 
