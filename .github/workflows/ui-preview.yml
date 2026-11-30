@@ -1,0 +1,46 @@
+name: FRT location UI preview
+on:
+  push:
+    branches: [preview/frt-location-ui]
+    paths: ['.github/workflows/ui-preview.yml']
+permissions:
+  contents: write
+jobs:
+  screenshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/prepare_web.py
+      - run: |
+          npm install --no-save playwright
+          npx playwright install chromium
+      - run: |
+          python3 -m http.server 8765 --directory web >/tmp/frt-http.log 2>&1 &
+          node <<'JS'
+          const { chromium } = require('playwright');
+          (async()=>{
+            const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+            const page=await browser.newPage({viewport:{width:1440,height:1000},deviceScaleFactor:1});
+            await page.route('**/app.js',r=>r.fulfill({contentType:'application/javascript',body:''}));
+            await page.goto('http://127.0.0.1:8765/',{waitUntil:'networkidle',timeout:60000});
+            await page.evaluate(async()=>{await document.fonts.ready; if(window.lucide) lucide.createIcons();});
+            await page.locator('#frt-lat').fill('25.033964');
+            await page.locator('#frt-lon').fill('121.564468');
+            await page.locator('#frt-location-status').evaluate(e=>e.textContent='顯示 25.03396, 121.56447 周圍 5 公里內資料');
+            const pos=await page.locator('#frt-location-form').boundingBox();
+            const stat=await page.locator('#stat-card-discount').boundingBox();
+            if(!pos||!stat||pos.y>=stat.y)throw Error('Location must precede dashboard');
+            await page.screenshot({path:'frt-preview.png'});
+            await browser.close();
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-browser-screenshot
+          path: frt-preview.png
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add frt-preview.png
+          git commit -m "Capture FRT browser preview"
+          git push origin HEAD:preview/frt-location-ui
