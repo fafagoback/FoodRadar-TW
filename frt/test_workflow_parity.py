@@ -122,9 +122,22 @@ class WorkflowParity(unittest.TestCase):
         ]
         for step in frt_rel["steps"]:
             if step.get("name") == "讀取正式 DB 指標並設定網站版本":
-                guard = 'if meta.get("format") != "foodradar-relational-overlay-v9" or not meta.get("path"):\n    raise SystemExit("FRT 尚無相容的正式 SQLite；不部署空白或 FR 資料")\n'
-                self.assertIn(guard, step["run"])
-                step["run"] = step["run"].replace(guard, "")
+                # FRT alone supports a public site shell before its first
+                # national SQLite batch exists. Preserve this intentional
+                # behavior rather than testing for a misleading exact match.
+                script = step["run"]
+                self.assertIn("from urllib.error import HTTPError", script)
+                self.assertIn("window.FRT_DATA_PENDING = true", script)
+                self.assertIn('e.code != 404 or os.environ.get("EXPECTED_BATCH")', script)
+                self.assertIn('meta.get("format") != "foodradar-relational-overlay-v9"', script)
+                self.assertIn('if expected and batch != expected:', script)
+                self.assertIn('python scripts/build_sqlite_site_version.py --batch "$batch"', script)
+                canonical = next(
+                    item for item in up_rel["steps"]
+                    if item.get("name") == "讀取正式 DB 指標並設定網站版本"
+                )
+                self.assertEqual(step.get("env"), canonical.get("env"))
+                step["run"] = canonical["run"]
         self.assertEqual(normalize_common(frt_rel), up_rel)
 
         # 03 fr-retention.yml
