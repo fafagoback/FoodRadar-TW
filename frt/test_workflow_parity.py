@@ -64,6 +64,8 @@ class WorkflowParity(unittest.TestCase):
             "ingest",
             "report",
             "db_workers",
+            "db_recovery_plan",
+            "db_recovery_workers",
             "final_gate",
         ):
             self.assertEqual(
