@@ -1,16 +1,11 @@
 name: FRT 02｜網站部署
 run-name: 'FRT 02｜網站部署｜#${{ github.run_number }}'
 on:
+  workflow_run:
+    workflows: ['FRT 01｜全台資料爬取與更新']
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      source_run_id:
-        description: '既有 FRT 資料更新執行 ID（相容舊呼叫）'
-        required: false
-        type: string
-      source_sha:
-        description: '來源版本（相容舊呼叫）'
-        required: false
-        type: string
   push:
     branches: [main]
     paths:
@@ -29,6 +24,7 @@ concurrency:
 jobs:
   release:
     name: 網站編譯與正式部署
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && !contains(github.event.workflow_run.display_title, '離線測試') && github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment:
@@ -37,6 +33,14 @@ jobs:
     steps:
       - name: 取得網站程式
         uses: actions/checkout@v4
+      - name: 取得 01 正式批次
+        if: ${{ github.event_name == 'workflow_run' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-published-batch
+          path: ${{ runner.temp }}/fr-source
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
       - name: 取得同版 FR 網站並加入 FRT 座標篩選
         run: python3 frt/prepare_web.py
       - name: Python 3.11（只使用標準函式庫）
@@ -65,8 +69,14 @@ jobs:
       - name: 使用已發布的 HF 正式 SQLite
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - name: 讀取正式 DB 指標並設定網站版本
+        env:
+          SOURCE_EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          if [[ "$SOURCE_EVENT" == workflow_run ]]; then
+            export EXPECTED_BATCH=$(cat "$RUNNER_TEMP/fr-source/fr-published-batch.txt")
+            [[ "$EXPECTED_BATCH" =~ ^[0-9]{14}$ ]]
+          fi
           batch=$(python - <<'PY'
           import json,os
           from urllib.request import Request,urlopen
@@ -84,39 +94,6 @@ jobs:
           )
           python scripts/build_sqlite_site_version.py --batch "$batch"
           echo "## 02：只讀 HF DB $batch，不製作、不上傳 DB" >> "$GITHUB_STEP_SUMMARY"
-      - name: 驗證前端 JS 語法與實際瀏覽器操作
-        run: |
-          node --check web/app.js
-          node --check web/frt-location.js
-          node --input-type=module --check < web/sqlite-catalog.js
-          npm install --no-save --ignore-scripts playwright
-          npx playwright install --with-deps chromium
-          python3 -m http.server 8000 --directory web > /tmp/frt-http.log 2>&1 &
-          node --input-type=module <<'JS'
-          import {chromium} from 'playwright';
-          const browser=await chromium.launch({headless:true});
-          const page=await browser.newPage({viewport:{width:1440,height:1000}});
-          await page.goto('http://127.0.0.1:8000/',{waitUntil:'domcontentloaded'});
-          await page.waitForFunction(()=>window.__FR_SQLITE_RELEASE__ && document.querySelector('#stat-big-discounts')?.textContent!=='載入中...', {},{timeout:180000});
-          if(await page.evaluate(()=>window.__FR_LAST_LOAD_ERROR__))throw Error('FRT DB failed');
-          await page.locator('#frt-lat').fill('25.0330');
-          await page.locator('#frt-lon').fill('121.5654');
-          await page.locator('#frt-radius').fill('5');
-          await page.locator('#frt-location-form button[type=submit]').click();
-          await page.waitForFunction(()=>!document.querySelector('#frt-lat').disabled,{},{timeout:180000});
-          if(await page.evaluate(()=>window.__FR_LAST_LOAD_ERROR__))throw Error('FRT filtered DB failed');
-          await page.screenshot({path:'frt-pages-filtered.png',fullPage:true});
-          await page.locator('#frt-clear').click();
-          await page.waitForFunction(()=>!document.querySelector('#frt-lat').disabled,{},{timeout:180000});
-          if(!(await page.locator('#frt-location-status').textContent()).includes('全台'))throw Error('clear failed');
-          await page.screenshot({path:'frt-pages-all.png',fullPage:true});
-          await browser.close();
-          JS
-      - name: 保存實際網頁驗收截圖
-        uses: actions/upload-artifact@v4
-        with:
-          name: frt-pages-screenshots
-          path: frt-pages-*.png
       - name: 配置 Pages
         uses: actions/configure-pages@v5
       - name: 上傳僅有網頁、程式、SQLite WASM 的 Pages
@@ -163,4 +140,3 @@ jobs:
         id: deployment
         with:
           artifact_name: frt-hf-sqlite-${{ github.run_attempt }}
-

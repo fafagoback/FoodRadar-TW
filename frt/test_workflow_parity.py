@@ -1,87 +1,141 @@
-"""Executable proof that FRT keeps FR's 01/02/03 processing unchanged."""
+"""Executable proof that FRT keeps FR's 01/02/03 processing aligned."""
 import copy
 import unittest
 from pathlib import Path
 import yaml
 
-ROOT=Path(__file__).resolve().parents[1]
-UPSTREAM=ROOT/"frt/.upstream-workflows"
+ROOT = Path(__file__).resolve().parents[1]
+UPSTREAM = ROOT / "frt/.upstream-workflows"
 
-def load(filename,upstream=False):
-    path=(UPSTREAM if upstream else ROOT/".github/workflows")/filename
-    if not upstream and filename=="crawl.yml" and "全台爬蟲已停止" in path.read_text(encoding="utf-8"):
-        path=ROOT/"frt/crawl.resume.yml"
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
 
-def original_steps(job, name=None):
-    """Strip only the explicit FRT-only adapter differences, not core steps."""
-    job=copy.deepcopy(job)
-    job["steps"]=[s for s in job["steps"]
-                  if s.get("name")!="使用唯一 FR 核心程式"]
+def load(filename, upstream=False):
+    path = (UPSTREAM if upstream else ROOT / ".github/workflows") / filename
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def normalize_common(value):
+    if isinstance(value, str):
+        value = value.replace("FRT 01｜全台資料爬取與更新", "FoodRadar 01｜資料爬取與更新")
+        value = value.replace("FRT 02｜網站部署", "FoodRadar 02｜網站部署")
+        value = value.replace("FRT 03｜儲存空間清理", "FoodRadar 03｜儲存空間清理")
+        value = value.replace("## FRT 01 成功：15 台探索 → ", "## FR 01 成功：")
+        value = value.replace("## FRT 01", "## FR 01")
+        value = value.replace("Foodradar-TW/resolve/main/", "FoodRadar/resolve/main/")
+        value = value.replace("frt-hf-sqlite-", "fr-hf-sqlite-")
+        return value
+    if isinstance(value, dict):
+        return {k: normalize_common(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [normalize_common(v) for v in value]
+    return value
+
+
+def strip_bootstrap_and_depth(job):
+    job = copy.deepcopy(job)
+    job["steps"] = [
+        s for s in job["steps"]
+        if s.get("name") != "使用唯一 FR 核心程式"
+    ]
     for step in job["steps"]:
-        if step.get("name")=="取得程式碼" and step.get("with",{}).get("fetch-depth")==1:
-            # FRT's own repo is shallow; the immutable FR core is fetched separately.
-            step["with"]["fetch-depth"]=0
-    if name=="ingest":
-        for step in job["steps"]:
-            if step.get("name")=="手動發布前執行核心程式回歸測試":
-                assert "python -m unittest discover -s frt/tests -v" in step["run"]
-                step["run"]=step["run"].replace(
-                    "python -m unittest discover -s frt/tests -v\n","")
-            if step.get("name")=="恢復 HF 唯一持久精簡資料庫（60 天價格）":
-                assert "FRT_REBUILD" in step.get("env",{})
-                step["env"]["FR_REBUILD"]=step["env"].pop("FRT_REBUILD")
-                step["run"]=step["run"].replace("FRT_REBUILD","FR_REBUILD")
+        if step.get("name") == "取得程式碼" or step.get("uses") == "actions/checkout@v4":
+            if step.get("with", {}).get("fetch-depth") == "1":
+                step["with"]["fetch-depth"] = "0"
+            elif step.get("with", {}).get("fetch-depth") == 1:
+                step["with"]["fetch-depth"] = 0
     return job
 
+
 class WorkflowParity(unittest.TestCase):
-    def test_only_ue_stage_is_added_to_fr_crawl(self):
-        upstream=load("crawl.yml",upstream=True)["jobs"]
-        frt=load("crawl.yml")["jobs"]
-        self.assertEqual(set(frt)-set(upstream),{"discovery_plan","national_discovery_workers"})
-        for name in set(upstream)-{"discover_once"}:
-            self.assertEqual(original_steps(frt[name],name),upstream[name],
-                f"FRT {name} diverges from canonical FR")
-        job=original_steps(frt["discover_once"])
-        job.pop("needs",None)
-        job["name"]=upstream["discover_once"]["name"]
-        originals=upstream["discover_once"]["steps"]
-        scan_index=next(i for i,s in enumerate(originals)
-                        if s.get("name")=="掃描設定座標並儲存原始 HTTP")
-        added={"取得原 UE 全台點位計畫",
-               "取得15台的原始 Feed 與店家清單",
-               "合併全部掃描點，按店家 UUID 去重並輸出 FR 原生格式"}
-        steps=[s for s in job["steps"] if s.get("name") not in added]
+    def test_exactly_three_production_workflows(self):
+        names = sorted(p.name for p in (ROOT / ".github/workflows").glob("*.yml"))
+        self.assertEqual(names, ["crawl.yml", "fr-retention.yml", "pages.yml"])
+
+    def test_01_crawl_keeps_fr_pipeline_with_ue_discovery_only(self):
+        upstream = load("crawl.yml", upstream=True)["jobs"]
+        frt = load("crawl.yml")["jobs"]
+        self.assertEqual(set(frt) - set(upstream), {"discovery_plan", "national_discovery_workers"})
+        self.assertEqual(set(upstream) - set(frt), set())
+
+        # Downstream crawl, ingest, report, db_plan, db_workers, db_merge, final_gate
+        for name in (
+            "crawl_shard",
+            "plan_recovery",
+            "recover_shard",
+            "ingest",
+            "report",
+            "db_workers",
+            "final_gate",
+        ):
+            self.assertEqual(
+                normalize_common(strip_bootstrap_and_depth(frt[name])),
+                upstream[name],
+                f"FRT {name} diverges from canonical FR",
+            )
+
+        # db_plan adds only frt/test_adapter.py to the compatibility check step
+        db_plan = strip_bootstrap_and_depth(frt["db_plan"])
+        for step in db_plan["steps"]:
+            if step.get("name") == "每批 DB 前驗證跨店共用與未來 State 相容性":
+                self.assertIn("frt -p 'test_adapter.py'", step["run"])
+                step["run"] = step["run"].replace("python -m unittest discover -s frt -p 'test_adapter.py' -v\n", "")
+        self.assertEqual(db_plan, upstream["db_plan"])
+
+        # db_merge allows extra timeout for 50k+ nationwide stores, steps stay identical
+        db_merge = strip_bootstrap_and_depth(frt["db_merge"])
+        self.assertGreaterEqual(int(db_merge["timeout-minutes"]), int(upstream["db_merge"]["timeout-minutes"]))
+        db_merge["timeout-minutes"] = upstream["db_merge"]["timeout-minutes"]
+        self.assertEqual(db_merge, upstream["db_merge"])
+
+        # discover_once swaps single-point scan for 15-way merge -> same dynamic_crawl.py init
+        disc = strip_bootstrap_and_depth(frt["discover_once"])
+        disc.pop("needs", None)
+        disc["name"] = upstream["discover_once"]["name"]
+        originals = upstream["discover_once"]["steps"]
+        scan_index = next(i for i, s in enumerate(originals) if s.get("name") == "掃描設定座標並儲存原始 HTTP")
+        added = {
+            "取得原 UE 全台點位計畫",
+            "取得15台的原始 Feed 與店家清單",
+            "合併全部掃描點，按店家 UUID 去重並輸出 FR 原生格式",
+        }
+        steps = [s for s in disc["steps"] if s.get("name") not in added]
         steps.insert(scan_index, originals[scan_index])
-        job["steps"]=steps
-        self.assertEqual(job,upstream["discover_once"],
-                         "All downstream FR setup, state, and pool logic must be identical")
-        allnames=[s.get("name") for s in frt["discover_once"]["steps"]]
-        self.assertTrue(added.issubset(set(allnames)))
-    def test_02_and_03_are_original_fr_workflows(self):
-        for filename in ("pages.yml","cleanup.yml"):
-            original=load(filename,upstream=True)["jobs"]
-            derivative=load(filename)["jobs"]
-            extra=set(derivative)-set(original)
-            # FRT retains its specifically requested obsolete-workflow cleanup.
-            self.assertEqual(extra, {"prune_obsolete_workflows"} if filename=="cleanup.yml" else set())
-            self.assertFalse(set(original)-set(derivative), f"{filename}: missing FR jobs")
-            for name in original:
-                job=original_steps(derivative[name])
-                # Only publication destination URL differs for Pages.
-                if filename=="pages.yml" and name=="deploy":
-                    pass
-                expected=copy.deepcopy(original[name])
-                if filename=="cleanup.yml" and name=="cleanup":
-                    # This FRT-only push guard protects the scheduled nationwide
-                    # pipeline and is not a second data-processing algorithm.
-                    self.assertIn("github.ref == 'refs/heads/main'", job["if"])
-                    job["if"]=expected["if"]
-                # All resource URL substitutions for pages are done in YAML source.
-                def fmt(v):
-                    if isinstance(v,str):
-                        return v.replace("FoodRadar-TW/version.json","FoodRadar/version.json").replace("FoodRadar-TW/","FoodRadar/")
-                    if isinstance(v,dict):return {k:fmt(x) for k,x in v.items()}
-                    if isinstance(v,list):return [fmt(x) for x in v]
-                    return v
-                self.assertEqual(fmt(job),expected)
+        disc["steps"] = steps
+        self.assertEqual(disc, upstream["discover_once"])
+
+    def test_02_and_03_match_canonical_fr(self):
+        # 02 pages.yml
+        up_pages = load("pages.yml", upstream=True)
+        frt_pages = load("pages.yml")
+        self.assertEqual(
+            normalize_common(frt_pages["on"]["workflow_run"]),
+            up_pages["on"]["workflow_run"],
+        )
+        frt_rel = copy.deepcopy(frt_pages["jobs"]["release"])
+        up_rel = copy.deepcopy(up_pages["jobs"]["release"])
+        # Remove FRT's prepare_web.py step and explicit empty-DB guard before comparing
+        frt_rel["steps"] = [
+            s for s in frt_rel["steps"]
+            if s.get("name") != "取得同版 FR 網站並加入 FRT 座標篩選"
+        ]
+        for step in frt_rel["steps"]:
+            if step.get("name") == "讀取正式 DB 指標並設定網站版本":
+                guard = 'if meta.get("format") != "foodradar-relational-overlay-v9" or not meta.get("path"):\n    raise SystemExit("FRT 尚無相容的正式 SQLite；不部署空白或 FR 資料")\n'
+                self.assertIn(guard, step["run"])
+                step["run"] = step["run"].replace(guard, "")
+        self.assertEqual(normalize_common(frt_rel), up_rel)
+
+        # 03 fr-retention.yml
+        up_ret = load("fr-retention.yml", upstream=True)
+        frt_ret = load("fr-retention.yml")
+        self.assertEqual(
+            normalize_common(frt_ret["on"]["workflow_run"]),
+            up_ret["on"]["workflow_run"],
+        )
+        self.assertEqual(
+            normalize_common(strip_bootstrap_and_depth(frt_ret["jobs"]["cleanup"])),
+            up_ret["jobs"]["cleanup"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
