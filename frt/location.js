@@ -3,6 +3,7 @@ function initFRTLocation(){
   const form=document.getElementById('frt-location-form');
   const lat=document.getElementById('frt-lat'),lon=document.getElementById('frt-lon'),radius=document.getElementById('frt-radius');
   const status=document.getElementById('frt-location-status'),clear=document.getElementById('frt-clear');
+  const locate=document.getElementById('frt-geolocate');
   const key='frt-location-v1';
   const valid=(a,b,r)=>[a,b,r].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&r>=0.1&&r<=100;
   function sync(){
@@ -44,6 +45,26 @@ function initFRTLocation(){
     const a=lat.valueAsNumber,b=lon.valueAsNumber,r=radius.valueAsNumber;
     if(!valid(a,b,r)){status.textContent='請輸入有效經緯度及 0.1–100 公里範圍。';return;}
     apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
+  });
+  locate.addEventListener('click',()=>{
+    if(changing)return;
+    if(!navigator.geolocation){status.textContent='此瀏覽器不支援定位，請手動輸入經緯度。';return;}
+    locate.disabled=true;
+    status.textContent='正在取得目前位置…';
+    navigator.geolocation.getCurrentPosition(position=>{
+      locate.disabled=false;
+      const a=Number(position.coords.latitude.toFixed(6));
+      const b=Number(position.coords.longitude.toFixed(6));
+      const r=radius.valueAsNumber;
+      if(changing)return;
+      if(!valid(a,b,r)){status.textContent='請輸入有效的搜尋半徑（0.1–100 公里）。';return;}
+      lat.value=a;lon.value=b;
+      apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
+    },error=>{
+      locate.disabled=false;
+      if(changing)return;
+      status.textContent=error.code===1?'未取得定位權限，請允許瀏覽器存取位置或手動輸入。':'無法取得目前位置，請重試或手動輸入。';
+    },{enableHighAccuracy:false,timeout:15000,maximumAge:0});
   });
   clear.addEventListener('click',()=>apply({latitude:null,longitude:null,radiusKm:5,enabled:false}));
 }

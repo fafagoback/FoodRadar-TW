@@ -38,14 +38,15 @@ def main():
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")
     edit(ROOT/"scripts/build_sqlite_site_version.py", "fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json")
     html=web/"index.html"
-    edit(html, '目前僅涵蓋部分地區，尚未收錄全台商品。', '全台掃描資料，可依經緯度篩選附近店家及商品。')
-    marker='<details class="swiss-coverage">'
+    # Insert immediately after main, before the first FR dashboard card.
+    marker='<!-- 1. 頂部四大關鍵數據卡片 (Quick Metrics) -->'
     control='''<section aria-label="地理篩選" class="radar-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
       <form id="frt-location-form" class="flex flex-wrap items-end gap-3">
         <div class="self-center flex items-center gap-2 text-sm font-semibold"><i data-lucide="map-pin" class="w-4 h-4 text-emerald-600"></i>位置篩選</div>
         <label class="flex-1 min-w-32 text-xs font-semibold">緯度<input id="frt-lat" type="number" step="any" min="-90" max="90" placeholder="25.0330" class="mt-1 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
         <label class="flex-1 min-w-32 text-xs font-semibold">經度<input id="frt-lon" type="number" step="any" min="-180" max="180" placeholder="121.5654" class="mt-1 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
         <label class="w-28 text-xs font-semibold">半徑（公里）<input id="frt-radius" type="number" min="0.1" max="100" step="any" value="5" class="mt-1 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
+        <button type="button" id="frt-geolocate" class="inline-flex items-center gap-1 px-4 py-2 text-sm font-semibold rounded-xl border border-slate-200 dark:border-slate-700"><i data-lucide="locate-fixed" class="w-4 h-4"></i>自動取得經緯度</button>
         <button type="submit" class="px-4 py-2 text-sm font-semibold rounded-xl bg-emerald-600 text-white">套用篩選</button>
         <button type="button" id="frt-clear" class="px-4 py-2 text-sm font-semibold rounded-xl border border-slate-200 dark:border-slate-700">顯示全台</button>
       </form>
@@ -75,9 +76,10 @@ def main():
       if(!(p[4]&1))continue;
       c.products++;
       if(p[4]&8)c.current++;
-      if(p[4]&2){c.deals++;c.maxSavings=Math.max(c.maxSavings,money(p[6]));}
+      if(p[4]&2)c.deals++;
+      c.maxSavings=Math.max(c.maxSavings,money(p[6]));
       if(p[10])c.promos++;
-      if(p[8]&&oldStore(s,d.cutoff))c.newProducts++;
+      if(oldStoreNewProduct(s,p,d.cutoff,d.latestTime,d.productFirstSeen))c.newProducts++;
       if(p[5]>0)c.ref++;
     }
   }
