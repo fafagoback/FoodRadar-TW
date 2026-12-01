@@ -148,8 +148,9 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     edit(web/"app.js", "      sort: discountSort,\n      location: APP_STATE.locationFilter\n    });", "      sort: discountSort,\n      location: APP_STATE.locationFilter,\n      onCount: typeof onCount === 'function' ? onCount : undefined,\n      shouldCount: () => requestId === discountsSearchSequence\n    });")
     # Explicit reloads requery the latest HF pointer, while browser-discard
     # restoration remains immediate and does not restart a successful query.
-    edit(web/"app.js", "  if (restored && automaticPageRestore()) return true;\n  const active=APP_STATE.currentTab;", "  if (restored && automaticPageRestore()) return true;\n  return frtRunDashboard(async()=>{\n  const active=APP_STATE.currentTab;")
+    edit(web/"app.js", "  if (restored && automaticPageRestore()) return true;\n  const active=APP_STATE.currentTab;", "  if (restored && automaticPageRestore() && !frtExplicitSearch) return true;\n  delete window.__FR_RESTORE_SQLITE_META__;\n  APP_STATE.loadedTabs.clear();\n  if (frtExplicitSearch) APP_STATE.discountsPage=1;\n  return frtRunDashboard(async()=>{\n  const active=APP_STATE.currentTab;")
     edit(web/"app.js", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n  }\n  return ok;\n}", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n    else return false;\n  }\n  return ok;\n  },restored?'refresh':'initial');\n}")
+    edit(web/"app.js", "  const page=view?APP_STATE[view.page]:1;", "  const page=frtLoading?.mode==='location'?1:(view?APP_STATE[view.page]:1);")
     edit(web/"app.js", "if (label) label.textContent = '有新資料';", "if (label && !frtLoading) label.textContent = '有新資料';")
     html.write_text(html.read_text(encoding="utf-8").replace("載入中...","讀取中..."),encoding="utf-8")
     print("FRT shared FR web revision:",SHA)
