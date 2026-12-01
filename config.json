@@ -1,8 +1,8 @@
 {
-  "fr_core_sha": "f12eea65033b3a3c11f048940163f6ac60f3f0b7",
+  "fr_core_sha": "a0d03f92cd55e79c4c554e80d71f654b5270d570",
   "scan_points_csv": "data/seeds/taiwan_scan_points_3km_land_only.csv",
   "hf_repo_id": "hub-google/Foodradar-TW",
   "hf_folder": "Raw",
   "hf_raw_retention_days": 60,
-  "fr_web_sha": "0283556dafca57a36c703972d16bd52b1cad2a75"
+  "fr_web_sha": "a0d03f92cd55e79c4c554e80d71f654b5270d570"
 }
