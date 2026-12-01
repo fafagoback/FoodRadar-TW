@@ -6,35 +6,11 @@ on:
     paths:
       - 'config.json'
       - 'frt/bootstrap.py'
-      - 'frt/compact_web_adapter.py'
-      - 'frt/build_serving_db.py'
-      - 'frt/tests/test_serving_db.py'
-      - 'frt/db_store_result.py'
-      - 'frt/raw_store_input.py'
-      - 'frt/tests/test_raw_store_input.py'
-      - 'frt/tests/test_db_store_result.py'
       - '.github/workflows/crawl.yml'
       - '.github/workflows/fr-retention.yml'
       - '.github/workflows/pages.yml'
       - 'frt/test_workflow_parity.py'
       - 'frt/hf_inventory.py'
-      - 'frt/hf_index.py'
-      - 'frt/bulk_input.py'
-      - 'frt/tests/test_bulk_input.py'
-      - 'frt/tests/test_hf_index.py'
-      - 'frt/state_pack.py'
-      - 'frt/tests/test_state_pack.py'
-      - 'frt/hf_plan.py'
-      - 'frt/tests/test_hf_plan.py'
-      - 'frt/db_worker.py'
-      - 'frt/tests/test_db_worker.py'
-      - 'frt/db_16.py'
-      - 'frt/tests/test_db_16.py'
-      - 'frt/prepare_release.py'
-      - 'frt/publish_release.py'
-      - 'frt/hf_cleanup.py'
-      - 'frt/tests/test_hf_cleanup.py'
-      - 'frt/recover_db.py'
       - 'frt/tests/pages_live_smoke.cjs'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
@@ -89,12 +65,16 @@ jobs:
           python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
           python -m unittest discover -s frt/tests -v
+          python -m unittest discover -s src/fr_db/tests -v
+          python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
           python -m unittest discover -s frt -p 'test_workflow_parity.py' -v
           node --check frt/tests/pages_live_smoke.cjs
       - name: 全量離線驗收
         if: ${{ github.event_name != 'push' }}
         run: |
           python -m unittest discover -s frt/tests -v
+          python -m unittest discover -s src/fr_db/tests -v
+          python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
           python -m unittest discover -s frt -p 'test_*.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
@@ -148,6 +128,8 @@ jobs:
       - name: 全台掃描合併前驗證 FRT 自有 Adapter（不發出 UE API）
         run: |
           python -m unittest discover -s frt/tests -v
+          python -m unittest discover -s src/fr_db/tests -v
+          python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
           python -m unittest discover -s frt -p 'test_adapter.py' -v
       - name: 確認新 HF Dataset 有效且可由本次 Token 存取
         env:
@@ -572,9 +554,9 @@ jobs:
           set -euo pipefail
           case "$MODE" in auto|bootstrap|incremental) ;; *) exit 1;; esac
           if [[ -n "$THROUGH" ]]; then
-            python frt/hf_plan.py plan --mode "$MODE" --through-batch "$THROUGH"
+            python src/fr_db/hf_plan.py plan --mode "$MODE" --through-batch "$THROUGH"
           else
-            python frt/hf_plan.py plan --mode "$MODE"
+            python src/fr_db/hf_plan.py plan --mode "$MODE"
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -607,118 +589,13 @@ jobs:
         with:
           name: frt-db-stage-plan
           path: data
-      - name: 每批 Raw 只下載一次並按完整店家分流至15個專屬資料包
-        run: python frt/bulk_input.py partition --batch "$BATCH" --directory "data/hf-stage/$BATCH"
+      - name: 每批 Raw 只串流驗證一次，建立共用店家區段索引
+        run: python src/fr_db/hf_index.py --batch "$BATCH"
       - uses: actions/upload-artifact@v4
         with:
           name: frt-hf-index-${{ matrix.batch }}
           path: data/hf-stage/${{ matrix.batch }}/receipt.json
           retention-days: 7
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-01-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/01/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-02-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/02/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-03-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/03/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-04-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/04/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-05-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/05/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-06-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/06/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-07-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/07/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-08-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/08/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-09-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/09/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-10-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/10/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-11-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/11/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-12-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/12/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-13-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/13/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-14-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/14/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-part-15-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/15/
-          compression-level: 0
-          retention-days: 3
           if-no-files-found: error
 
   db_seed:
@@ -745,7 +622,7 @@ jobs:
       - name: 核對封存檔、索引、店家名冊並以 Supabase 分批派工
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python frt/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/frt-index-receipts
+        run: python src/fr_db/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/frt-index-receipts
       - uses: actions/upload-artifact@v4
         with:
           name: frt-db-seeded-plan
@@ -775,24 +652,13 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 確認本工作機已分配的歷史資料
-        id: input_package
-        run: echo "pattern=frt-input-part-$(printf '%02d' "$INDEX")-*" >> "$GITHUB_OUTPUT"
-      - name: 下載已驗證的店家任務清單
+      - name: 下載共用 DB 計畫及驗證索引參考（不下載歷史資料包）
         uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan
           path: data/frt-input
-      - name: 一次批次下載本工作機所有歷史資料
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ${{ steps.input_package.outputs.pattern }}
-          path: data/frt-input
-          merge-multiple: false
-      - name: 核對歷史資料完整性後直接本機運算
-        run: python frt/bulk_input.py check --worker "$INDEX" --plan data/frt-input/frt-db-plan.json --directory data/frt-input
-      - name: 本機資料已齊備，只領取分配店家執行 FR 全部價格和 ABA
-        run: python frt/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
+      - name: 共用池動態領取；先解析 Raw，再讀取該店歷史及完成保留與 State 壓縮
+        run: python src/fr_db/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
       - name: 整理可驗證暫存成果
         id: receipt
         run: |
@@ -802,6 +668,7 @@ jobs:
           mkdir -p data/db-worker-upload
           cp "data/frt-db-worker-$padded/stores.jsonl.zst" data/db-worker-upload/
           cp "data/frt-db-worker-$padded/finalize.json" data/db-worker-upload/
+          cp "data/frt-db-worker-$padded/state.frames.zst" data/db-worker-upload/
       - name: 先上傳成果
         uses: actions/upload-artifact@v4
         with:
@@ -810,7 +677,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: 上傳完成後才確認 Supabase 任務
-        run: python frt/db_worker.py finalize --index "$INDEX"
+        run: python src/fr_db/db_worker.py finalize --index "$INDEX"
 
   db_recovery_plan:
     name: 只補失敗、未提交的店家
@@ -828,7 +695,7 @@ jobs:
       - run: python3 -m pip install -r requirements.txt
       - name: 檢查上傳後未確認或出錯店家（最多三次）
         id: check
-        run: python frt/recover_db.py
+        run: python src/fr_db/recover_db.py
 
   db_recovery_workers:
     name: 接手 DB 工作機 ${{ matrix.index }}｜只補店家任務
@@ -852,24 +719,13 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 確認本工作機已分配的歷史資料
-        id: input_package
-        run: echo "pattern=frt-input-part-$(printf '%02d' "$INDEX")-*" >> "$GITHUB_OUTPUT"
-      - name: 下載已驗證的店家任務清單
+      - name: 下載共用 DB 計畫及驗證索引參考（不下載歷史資料包）
         uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan
           path: data/frt-input
-      - name: 一次批次下載本工作機所有歷史資料
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ${{ steps.input_package.outputs.pattern }}
-          path: data/frt-input
-          merge-multiple: false
-      - name: 核對歷史資料完整性後直接本機運算
-        run: python frt/bulk_input.py check --worker "$INDEX" --plan data/frt-input/frt-db-plan.json --directory data/frt-input
       - name: 執行失敗店家接手
-        run: python frt/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
+        run: python src/fr_db/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
       - name: 整理接手成果
         id: receipt
         run: |
@@ -879,6 +735,7 @@ jobs:
           mkdir -p data/db-worker-upload
           cp "data/frt-db-worker-$padded/stores.jsonl.zst" data/db-worker-upload/
           cp "data/frt-db-worker-$padded/finalize.json" data/db-worker-upload/
+          cp "data/frt-db-worker-$padded/state.frames.zst" data/db-worker-upload/
       - name: 上傳接手成果
         uses: actions/upload-artifact@v4
         with:
@@ -887,7 +744,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: 暫存成果上傳後確認店家
-        run: python frt/db_worker.py finalize --index "$INDEX"
+        run: python src/fr_db/db_worker.py finalize --index "$INDEX"
 
   db_merge:
     name: DB 16｜驗收、合併、壓縮及 HF 發布
@@ -917,22 +774,32 @@ jobs:
           path: data/db-artifacts
           merge-multiple: false
       - name: 逐筆驗證店家、商品、歷史、SHA；不重算 Raw/價格/ABA
-        run: python frt/db_16.py
-      - name: 清除已驗證且已合併的本機工作機暫存檔
+        run: python src/fr_db/db_16.py
+      - name: 清除已驗證且已合併的工作機本機暫存
         run: |
           set -euo pipefail
           test -s data/db16/working.sqlite
           test -s data/db16/report.json
           rm -rf -- data/db-artifacts
           df -h .
-      - name: 整理 60 天歷史、建立增量索引及壓縮正式 SQLite
+      - name: 沿用前 15 台已清理與壓縮的歷史，建立全域字典及正式 SQLite
         run: |
           set -euo pipefail
-          python frt/prepare_release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
+          python src/fr_db/prepare_release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
           cp data/db16/report.json data/frt-release/db16-report.json
       - name: 驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State
-        run: python frt/publish_release.py --release data/frt-release --report data/frt-release/published.json
-      - name: 保存 DB16 驗收、正式壓縮及 HF 發布證據
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python src/fr_db/publish_release.py --release data/frt-release --report data/frt-release/published.json
+      - name: 保存正式批次供 02 網站部署
+        run: python -c 'import json; print(json.load(open("data/frt-release/state/receipt.json"))["batch_id"])' > data/fr-published-batch.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fr-published-batch
+          path: data/fr-published-batch.txt
+          retention-days: 3
+          if-no-files-found: error
+      - name: 保存正式壓縮及 HF 發布證據
         uses: actions/upload-artifact@v4
         with:
           name: frt-publish-report
@@ -943,7 +810,6 @@ jobs:
             data/frt-release/state/receipt.json
           retention-days: 14
           if-no-files-found: error
-
   final_gate:
     name: 01｜HF 正式 SQLite 完成後才啟動網站 02
     needs: [db_plan, db_merge]

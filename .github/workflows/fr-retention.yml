@@ -73,9 +73,9 @@ jobs:
           FRT_DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
           if [[ "$FRT_DRY_RUN" == true ]]; then
-            python frt/hf_cleanup.py
+            python src/fr_db/hf_cleanup.py
           else
-            python frt/hf_cleanup.py --apply
+            python src/fr_db/hf_cleanup.py --apply
           fi
       - name: 清理完成
         run: echo '03 完成受保護的清理，保留最新單一 SQLite、State 和 60 天 Raw。' >> "$GITHUB_STEP_SUMMARY"
