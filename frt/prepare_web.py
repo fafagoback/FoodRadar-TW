@@ -30,6 +30,8 @@ def main():
         if subprocess.check_output(["git","-C",str(checkout),"rev-parse","HEAD"],text=True).strip() != SHA:
             raise RuntimeError("FR revision mismatch")
         shutil.copytree(checkout/"web", ROOT/"web")
+        (ROOT/"tests").mkdir(exist_ok=True)
+        shutil.copy2(checkout/"tests"/"web_session_restore.cjs", ROOT/"tests"/"web_session_restore.cjs")
         (ROOT/"scripts").mkdir(exist_ok=True)
         for name in ("configure_sqlite_site.py", "build_sqlite_site_version.py"):
             shutil.copy2(checkout/"scripts"/name, ROOT/"scripts"/name)
@@ -71,9 +73,9 @@ def main():
       html:not(.frt-location-ready) #batch-time-text {display:none!important}
       #frt-data-notice.hidden {display:none!important}
     </style></head>""")
-    edit(web/"app.js", "  await loadDashboardData();\n  if (window.lucide)", "  if (frtHasLocation() && !window.FRT_DATA_PENDING) { const ok=await loadDashboardData(); if(ok!==false && !window.__FR_LAST_LOAD_ERROR__) frtShowDataNotice(null); }\n  if (window.lucide)")
+    edit(web/"app.js", "  await startDashboard();\n  if (window.lucide)", "  if (frtHasLocation() && !window.FRT_DATA_PENDING) { const ok=await startDashboard(); if(ok!==false && !window.__FR_LAST_LOAD_ERROR__) frtShowDataNotice(null); }\n  if (window.lucide)")
     edit(web/"app.js", "async function getCatalogClient() {", "async function getCatalogClient() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) throw Error('請先輸入有效經緯度並等待正式資料');")
-    edit(web/"app.js", "function showDatabaseUnavailable(error, gridId) {", "function showDatabaseUnavailable(error, gridId) {\n  frtShowDataNotice('error', error);")
+    edit(web/"app.js", "function showDatabaseUnavailable(error, gridId) {", "function showDatabaseUnavailable(error, gridId) {\n  if (!hasDashboardSnapshot()) frtShowDataNotice('error', error);")
     edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) return false;")
     # The common FR app already passes locationFilter to all five catalog queries.
     edit(web/"app.js", "  initEventListeners();\n  startVersionWatcher();", "  initEventListeners();\n  initFRTLocation();\n  startVersionWatcher();")
