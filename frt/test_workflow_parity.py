@@ -48,16 +48,6 @@ def strip_bootstrap_and_depth(job):
 class WorkflowParity(unittest.TestCase):
     def test_exactly_three_production_workflows(self):
         names = sorted(p.name for p in (ROOT / ".github/workflows").glob("*.yml"))
-        maintenance = "reset-obsolete-db.yml"
-        if maintenance in names:
-            reset = load(maintenance)
-            self.assertEqual(set(reset["on"]), {"push"})
-            self.assertEqual(reset["on"]["push"]["branches"], ["main"])
-            self.assertEqual(reset["on"]["push"]["paths"], [".github/workflows/" + maintenance])
-            self.assertEqual(set(reset["jobs"]), {"reset"})
-            self.assertEqual(reset["jobs"]["reset"]["if"],
-                             "${{ github.event.head_commit.message == 'FRT_RESET_OBSOLETE_DB_20261201' }}")
-            names.remove(maintenance)
         self.assertEqual(names, ["build-db.yml", "crawl.yml", "pages.yml"])
 
     def test_01_crawl_keeps_fr_pipeline_with_ue_discovery_only(self):
