@@ -17,6 +17,8 @@ on:
       - '.github/workflows/pages.yml'
       - 'frt/test_workflow_parity.py'
       - 'frt/hf_inventory.py'
+      - 'frt/hf_index.py'
+      - 'frt/tests/test_hf_index.py'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
