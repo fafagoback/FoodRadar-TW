@@ -121,6 +121,28 @@ def main():
             '    if len(collection.parts) != 1:\n        from compact_web_adapter import load_partitioned_source\n        return load_partitioned_source(collection)',
         )])
 
+        # Report bounded progress in the shared FR store loop without changing pricing.
+        replace_file("src/compact_direct.py", [(
+            "        for sid,value in by_store.items():",
+            "        from resource import RUSAGE_SELF, getrusage\n"
+            "        from shutil import disk_usage\n"
+            "        last_progress = perf_counter()\n"
+            "        for processed, (sid, value) in enumerate(by_store.items(), 1):",
+        ), (
+            "            if sid in part.ids:self.lookup[sid]=part",
+            "            if sid in part.ids:self.lookup[sid]=part\n"
+            "            now = perf_counter()\n"
+            "            if processed == 1 or processed == len(by_store) or now - last_progress >= 30:\n"
+            "                usage = getrusage(RUSAGE_SELF)\n"
+            "                print('FRT_SQLITE_STORE_PROGRESS=' + json.dumps({\n"
+            "                    'batch': batch, 'processed': processed, 'total': len(by_store),\n"
+            "                    'cpu_seconds': round(usage.ru_utime + usage.ru_stime, 2),\n"
+            "                    'peak_rss_kib': usage.ru_maxrss,\n"
+            "                    'disk_free_bytes': disk_usage(part.path.parent).free,\n"
+            "                }), flush=True)\n"
+            "                last_progress = now",
+        )])
+
         # Point FR's HF dataset references to the isolated FRT dataset.
         for path in (
             "src/raw_capture.py",
