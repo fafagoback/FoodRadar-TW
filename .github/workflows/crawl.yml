@@ -831,5 +831,5 @@ jobs:
           fi
           [[ "$PUBLISH" == success ]] || { echo "::error::DB16/壓縮/HF 發布失敗"; exit 1; }
           [[ "$GITHUB_REF_NAME" == main ]] || exit 0
-          gh workflow run pages.yml --ref main -f source_run_id="$GITHUB_RUN_ID"
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
           echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQLite 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"

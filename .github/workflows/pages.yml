@@ -32,7 +32,7 @@ jobs:
     steps:
       - name: 取得網站程式
         uses: actions/checkout@v4
-      - name: 等待獨立 02 成功結束
+      - name: 確認 01 完成或僅最後交接失敗
         if: ${{ inputs.source_run_id != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,7 +44,18 @@ jobs:
             data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
             jq -e '.path == ".github/workflows/crawl.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$data" >/dev/null
             if [[ $(jq -r .status <<< "$data") == completed ]]; then
-              jq -e '.conclusion == "success"' <<< "$data" >/dev/null
+              if [[ $(jq -r .conclusion <<< "$data") == success ]]; then
+                exit 0
+              fi
+              # Allow only a published DB whose sole failed job was the Pages handoff.
+              [[ $(jq -r .conclusion <<< "$data") == failure ]]
+              jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs?filter=latest&per_page=100" | jq -s '[.[].jobs[]]')
+              jq -e '
+                (map(select(.name == "01｜HF 正式 SQLite 完成後才啟動網站 02" and .conclusion == "failure")) | length) == 1
+                and (map(select(.conclusion != "success" and .conclusion != "skipped")) | length) == 1
+                and (map(select((.name == "01｜60 天保留、Gemini 壓縮與 HF 單一 SQLite 發布" or .name == "DB 16｜驗收、合併、壓縮及 HF 發布") and .conclusion == "success")) | length) == 1
+              ' <<< "$jobs" >/dev/null
+              echo "01 僅網站交接失敗；仍須驗證正式發布憑證及 HF 指標。" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             sleep 2
@@ -56,6 +67,14 @@ jobs:
         with:
           name: frt-db-stage-plan
           path: ${{ runner.temp }}/fr-source
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - name: 下載同批次正式 HF 發布憑證
+        if: ${{ inputs.source_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: frt-publish-report
+          path: ${{ runner.temp }}/fr-publish
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
       - name: 取得同版 FR 網站並加入 FRT 座標篩選
@@ -95,6 +114,9 @@ jobs:
           if [[ -n "$SOURCE_RUN" ]]; then
             export EXPECTED_BATCH=$(jq -r .batch_id "$RUNNER_TEMP/fr-source/frt-db-plan.json")
             [[ "$EXPECTED_BATCH" =~ ^[0-9]{14}$ ]]
+            jq -e --arg batch "$EXPECTED_BATCH" '.db.batch == $batch and (.db.sha256 | type == "string" and test("^[a-f0-9]{64}$")) and (.db.path | type == "string" and length > 0)' "$RUNNER_TEMP/fr-publish/published.json" >/dev/null
+            export EXPECTED_SHA=$(jq -r .db.sha256 "$RUNNER_TEMP/fr-publish/published.json")
+            export EXPECTED_PATH=$(jq -r .db.path "$RUNNER_TEMP/fr-publish/published.json")
           fi
           batch=$(python - <<'PY'
           import json,os
@@ -114,6 +136,8 @@ jobs:
           expected=os.environ.get("EXPECTED_BATCH","").strip()
           if expected and batch != expected:
               raise SystemExit(f"DB/current.json batch {batch!r} != expected_batch {expected!r}")
+          if expected and (meta.get("sha256") != os.environ["EXPECTED_SHA"] or meta.get("path") != os.environ["EXPECTED_PATH"]):
+              raise SystemExit("HF DB/current.json does not match the verified publication receipt")
           print(batch)
           PY
           )
@@ -233,5 +257,5 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$DEPLOY" == success && "$BROWSER" == success ]] || { echo "::error::網站部署或實測失敗，不啟動清理"; exit 1; }
-          gh workflow run fr-retention.yml --ref main -f source_run_id="$GITHUB_RUN_ID" -f dry_run=false
+          gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f dry_run=false
           echo "02 網站部署與實際 Chromium 截圖成功，交接 03。" >> "$GITHUB_STEP_SUMMARY"
