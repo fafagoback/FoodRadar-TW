@@ -1,216 +1,104 @@
-"""Executable proof that FRT keeps FR's 01/02/03 processing aligned."""
-import copy
+"""FRT contractual verification: FR remains the unique price/ABA source."""
 import unittest
 from pathlib import Path
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
-UPSTREAM = ROOT / "frt/.upstream-workflows"
+ROOT=Path(__file__).resolve().parents[1]
+PATH=ROOT/".github"/"workflows"
+UPSTREAM=ROOT/"frt"/".upstream-workflows"
 
-
-def load(filename, upstream=False):
-    path = (UPSTREAM if upstream else ROOT / ".github/workflows") / filename
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-
-
-def normalize_common(value):
-    if isinstance(value, str):
-        value = value.replace("FRT 01｜全台資料爬取與更新", "FoodRadar 01｜資料爬取與更新")
-        value = value.replace("FRT 02｜網站部署", "FoodRadar 02｜網站部署")
-        value = value.replace("FRT 03｜儲存空間清理", "FoodRadar 03｜儲存空間清理")
-        value = value.replace("## FRT 01 成功：15 台探索 → ", "## FR 01 成功：")
-        value = value.replace("## FRT 01", "## FR 01")
-        value = value.replace("Foodradar-TW/resolve/main/", "FoodRadar/resolve/main/")
-        value = value.replace("frt-hf-sqlite-", "fr-hf-sqlite-")
-        return value
-    if isinstance(value, dict):
-        return {k: normalize_common(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [normalize_common(v) for v in value]
-    return value
-
-
-def strip_bootstrap_and_depth(job):
-    job = copy.deepcopy(job)
-    job["steps"] = [
-        s for s in job["steps"]
-        if s.get("name") != "使用唯一 FR 核心程式"
-    ]
-    for step in job["steps"]:
-        if step.get("name") == "取得程式碼" or step.get("uses") == "actions/checkout@v4":
-            if step.get("with", {}).get("fetch-depth") == "1":
-                step["with"]["fetch-depth"] = "0"
-            elif step.get("with", {}).get("fetch-depth") == 1:
-                step["with"]["fetch-depth"] = 0
-    return job
-
+def load(filename,upstream=False):
+    return yaml.load(((UPSTREAM if upstream else PATH)/filename).read_text(encoding="utf-8"),
+                     Loader=yaml.BaseLoader)
 
 class WorkflowParity(unittest.TestCase):
-    def test_exactly_three_production_workflows(self):
-        names = sorted(p.name for p in (ROOT / ".github/workflows").glob("*.yml"))
-        self.assertEqual(names, ["crawl.yml", "fr-retention.yml", "pages.yml"])
+    def test_exactly_three_formal_workflows(self):
+        self.assertEqual(sorted(f.name for f in PATH.glob("*.yml")),
+                         ["build-db.yml","crawl.yml","pages.yml"])
 
-    def test_01_crawl_keeps_fr_pipeline_with_ue_discovery_only(self):
-        upstream = load("crawl.yml", upstream=True)["jobs"]
-        frt = load("crawl.yml")["jobs"]
-        self.assertEqual(set(frt) - set(upstream), {"discovery_plan", "national_discovery_workers", "resume_finalizers", "resume_gaps_plan", "resume_gaps_workers"})
-        self.assertEqual(set(upstream) - set(frt), set())
+    def test_01_15_crawlers_and_16_raw_archive_retained(self):
+        crawl=load("crawl.yml")
+        upstream=load("crawl.yml",upstream=True)
+        self.assertIn("crawl_shard",crawl["jobs"])
+        self.assertIn("ingest",crawl["jobs"])
+        self.assertIn("discovery_plan",crawl["jobs"])
+        self.assertIn("national_discovery_workers",crawl["jobs"])
+        self.assertEqual(crawl["jobs"]["crawl_shard"]["strategy"]["matrix"],
+                         upstream["jobs"]["crawl_shard"]["strategy"]["matrix"])
+        self.assertIn("fr-db-source",str(crawl["jobs"]["ingest"]))
+        self.assertIn("python src/stream_ingest.py",str(crawl["jobs"]["ingest"]))
+        self.assertNotIn("db_workers",crawl["jobs"])
 
-        # Downstream crawl, ingest, report, db_plan, db_workers, db_merge, final_gate
-        for name in (
-            "crawl_shard",
-            "plan_recovery",
-            "recover_shard",
-            "ingest",
-            "report",
-            "db_workers",
-            "db_recovery_plan",
-            "db_recovery_workers",
-        ):
-            self.assertEqual(
-                normalize_common(strip_bootstrap_and_depth(frt[name])),
-                upstream[name],
-                f"FRT {name} diverges from canonical FR",
-            )
+    def test_02_is_real_hf_history_index_and_15_plus_1_db(self):
+        second=load("build-db.yml")
+        crawl=load("crawl.yml")
+        self.assertEqual(second["on"]["workflow_run"]["workflows"],[crawl["name"]])
+        jobs=second["jobs"]
+        self.assertEqual(set(jobs),{"db_plan","raw_index","db_seed","db_workers",
+            "db_recovery_plan","db_recovery_workers","db_merge","final_gate"})
+        self.assertEqual([int(n) for n in jobs["db_workers"]["strategy"]["matrix"]["index"]],
+                         list(range(1,16)))
+        self.assertEqual(jobs["db_workers"]["strategy"]["max-parallel"],"15")
+        self.assertEqual(jobs["db_recovery_workers"]["strategy"]["max-parallel"],"15")
+        self.assertIn("python frt/hf_index.py",str(jobs["raw_index"]))
+        self.assertIn("python frt/hf_plan.py seed",str(jobs["db_seed"]))
+        self.assertIn("python frt/db_worker.py worker",str(jobs["db_workers"]))
+        self.assertIn("python frt/db_worker.py finalize",str(jobs["db_workers"]))
+        self.assertIn("python frt/recover_db.py",str(jobs["db_recovery_plan"]))
+        self.assertIn("python frt/db_16.py",str(jobs["db_merge"]))
+        self.assertIn("frt-single-sqlite",str(jobs["db_merge"]))
+        self.assertIn("gh workflow run pages.yml",str(jobs["final_gate"]))
+        self.assertNotIn("db_stage_merge.py",str(second))
+        self.assertNotIn("db_stage_worker.py worker",str(second))
+        self.assertNotIn("DB 17",str(second))
+        self.assertNotIn("resume_finalizers",jobs)
+        self.assertNotIn("FR_DB_RESUME_RUN",str(second))
+        self.assertNotIn("--activate",str(second))
+        self.assertNotIn("frt/build_serving_db.py",str(jobs["db_merge"]))
 
-        # db_plan adds only frt/test_adapter.py to the compatibility check step
-        db_plan = strip_bootstrap_and_depth(frt["db_plan"])
-        for step in db_plan["steps"]:
-            if step.get("name") == "每批 DB 前驗證跨店共用與未來 State 相容性":
-                self.assertIn("frt -p 'test_adapter.py'", step["run"])
-                step["run"] = step["run"].replace("python -m unittest discover -s frt -p 'test_adapter.py' -v\n", "")
-        self.assertEqual(db_plan, upstream["db_plan"])
+    def test_02_single_store_owns_all_prices_and_aba(self):
+        worker=(ROOT/"frt"/"db_worker.py").read_text(encoding="utf-8")
+        writer=(ROOT/"frt"/"db_16.py").read_text(encoding="utf-8")
+        price=(ROOT/"frt"/"db_store_result.py").read_text(encoding="utf-8")
+        self.assertIn("from db_store_result import compute_store",worker)
+        self.assertIn("from compact_direct import CompactCollection",price)
+        self.assertIn("state.apply_batch(",price)
+        self.assertIn("state.refresh_weekly(",price)
+        self.assertIn("part.put_shop(*shop)",writer)
+        self.assertNotIn("state.apply_batch(",writer)
+        self.assertNotIn("decode_store_task",writer)
+        self.assertNotIn("refresh_weekly(",writer)
+        self.assertIn("DBTaskPool().finalize_batch(",worker)
+        self.assertIn("actions/upload-artifact@v4",str(load("build-db.yml")["jobs"]["db_workers"]))
 
-        # FRT continuation is a narrowly-scoped extra entry to the very same
-        # stage-17 publisher. It must not replace the canonical DB steps.
-        resume = frt["resume_finalizers"]
-        self.assertEqual(resume["strategy"]["max-parallel"], "15")
-        self.assertIn("46377612279", resume["if"])
-        self.assertIn("FR_DB_RESUME_RUN", resume["env"])
-        self.assertIn("actions/download-artifact@v4", str(resume))
-        self.assertNotIn("db_stage_worker.py worker", str(resume))
-        self.assertIn("db_stage_worker.py finalize", str(resume))
+    def test_03_only_does_retention_compress_publish_and_post_deploy_cleanup(self):
+        pages=load("pages.yml")
+        jobs=pages["jobs"]
+        self.assertEqual(set(jobs),{"publish","release","smoke","cleanup"})
+        self.assertIn("frt/prepare_release.py",str(jobs["publish"]))
+        self.assertIn("frt/publish_release.py",str(jobs["publish"]))
+        self.assertIn("frt-single-sqlite",str(jobs["publish"]))
+        self.assertEqual(jobs["cleanup"]["needs"],["publish","release","smoke"])
+        self.assertIn("frt/hf_cleanup.py",str(jobs["cleanup"]))
+        self.assertIn("pages_live_smoke.cjs",str(jobs["smoke"]))
+        self.assertIn("frt-pages-live-screenshots",str(jobs["smoke"]))
+        self.assertIn("actions/deploy-pages@v4",str(jobs["release"]))
+        builder=(ROOT/"frt"/"prepare_release.py").read_text(encoding="utf-8")
+        self.assertIn("prune_price_history(state)",builder)
+        self.assertIn("prune_expired_entities(state)",builder)
+        self.assertIn("build_serving_db(state,serving)",builder)
+        self.assertNotIn("capacity_limit",builder)
 
-        gaps = frt["resume_gaps_workers"]
-        self.assertEqual(gaps["strategy"]["max-parallel"], "15")
-        self.assertEqual(gaps["env"]["FR_DB_RESUME_RUN"], "46377612279")
-        self.assertEqual(gaps["env"]["FR_DB_WAVE"], "2")
-        self.assertIn("db_stage_worker.py worker", str(gaps))
-        self.assertIn("db_stage_worker.py finalize", str(gaps))
-        self.assertIn("pool.requeue()", str(frt["resume_gaps_plan"]))
-        self.assertNotIn("batch_crawl.py", str(gaps))
+    def test_incremental_state_is_not_second_sqlite(self):
+        pack=(ROOT/"frt"/"state_pack.py").read_text(encoding="utf-8")
+        self.assertIn("zstd.ZstdCompressor",pack)
+        self.assertIn("load_shop(",pack)
+        self.assertIn("index[sid]",pack)
+        self.assertNotIn("State/current/working.db",pack)
+        self.assertIn('receipt["state"]', (ROOT/"frt"/"publish_release.py").read_text(encoding="utf-8"))
+        cleanup=(ROOT/"frt"/"hf_cleanup.py").read_text(encoding="utf-8")
+        self.assertIn("timedelta(days=60)",cleanup)
+        self.assertIn("FRT_HF_VERIFIED_ONE_LIVE_DB",cleanup)
 
-        db_merge = strip_bootstrap_and_depth(frt["db_merge"])
-        up_merge = upstream["db_merge"]
-        self.assertGreaterEqual(int(db_merge["timeout-minutes"]), int(up_merge["timeout-minutes"]))
-        db_merge["timeout-minutes"] = up_merge["timeout-minutes"]
-        self.assertIn("resume_finalizers", db_merge["needs"])
-        db_merge["needs"].remove("resume_finalizers")
-        self.assertIn("resume_gaps_workers", db_merge["needs"])
-        db_merge["needs"].remove("resume_gaps_plan")
-        db_merge["needs"].remove("resume_gaps_workers")
-        self.assertIn("needs.resume_finalizers.result == 'success'", db_merge["if"])
-        db_merge["if"] = up_merge["if"]
-        self.assertIn("FR_DB_RESUME_RUN", db_merge["env"])
-        db_merge["env"] = copy.deepcopy(up_merge["env"])
-        added = {
-            "接續舊 Run｜讀取既有 DB 名冊，不重新建立任務池",
-            "接續舊 Run｜讀取原本 15 台完整 DB Artifact",
-        }
-        self.assertEqual(len([step for step in db_merge["steps"]
-                              if step.get("name") in added]), 2)
-        db_merge["steps"] = [step for step in db_merge["steps"]
-                             if step.get("name") not in added]
-        for step in db_merge["steps"]:
-            if step.get("uses") == "actions/download-artifact@v4":
-                if "if" in step and "FRT_DB_RESUME_" in step["if"]:
-                    step["if"] = "${{ inputs.mode != 'rebuild_db' }}"
-        self.assertEqual(db_merge, up_merge)
-
-        gate = strip_bootstrap_and_depth(frt["final_gate"])
-        up_gate = upstream["final_gate"]
-        self.assertIn("resume_finalizers", gate["needs"])
-        gate["needs"].remove("resume_finalizers")
-        self.assertIn("resume_gaps_workers", gate["needs"])
-        gate["needs"].remove("resume_gaps_plan")
-        gate["needs"].remove("resume_gaps_workers")
-        self.assertIn("FR_DB_RESUME_ONLY", gate["env"])
-        self.assertIn("FR_DB_GAPS_ONLY", gate["env"])
-        self.assertIn("DB_GAPS", gate["env"])
-        self.assertIn("DB_RESUME", gate["env"])
-        self.assertIn('DB_RESUME DB_MERGE', gate["steps"][0]["run"])
-        self.assertIn("gh workflow run pages.yml", str(gate))
-        gate["if"] = up_gate["if"]
-        gate["env"] = copy.deepcopy(up_gate["env"])
-        gate["steps"][0]["run"] = up_gate["steps"][0]["run"]
-        self.assertEqual(normalize_common(gate), up_gate)
-
-        # discover_once swaps single-point scan for 15-way merge -> same dynamic_crawl.py init
-        disc = strip_bootstrap_and_depth(frt["discover_once"])
-        disc.pop("needs", None)
-        disc["name"] = upstream["discover_once"]["name"]
-        originals = upstream["discover_once"]["steps"]
-        scan_index = next(i for i, s in enumerate(originals) if s.get("name") == "掃描設定座標並儲存原始 HTTP")
-        added = {
-            "取得原 UE 全台點位計畫",
-            "取得15台的原始 Feed 與店家清單",
-            "合併全部掃描點，按店家 UUID 去重並輸出 FR 原生格式",
-        }
-        steps = [s for s in disc["steps"] if s.get("name") not in added]
-        steps.insert(scan_index, originals[scan_index])
-        disc["steps"] = steps
-        self.assertEqual(disc, upstream["discover_once"])
-
-    def test_02_and_03_match_canonical_fr(self):
-        # 02 pages.yml
-        up_pages = load("pages.yml", upstream=True)
-        frt_pages = load("pages.yml")
-        self.assertNotIn("workflow_run", frt_pages["on"])
-        self.assertEqual(frt_pages["on"]["workflow_dispatch"], up_pages["on"]["workflow_dispatch"])
-        self.assertEqual(frt_pages["permissions"], up_pages["permissions"])
-        self.assertIn("source_run_id", frt_pages["on"]["workflow_dispatch"]["inputs"])
-        self.assertNotIn(".github/workflows/pages.yml", frt_pages["on"]["push"]["paths"])
-        self.assertIn("gh workflow run pages.yml", str(load("crawl.yml")["jobs"]["final_gate"]))
-        self.assertIn("gh workflow run fr-retention.yml", str(frt_pages["jobs"]["release"]))
-        frt_rel = copy.deepcopy(frt_pages["jobs"]["release"])
-        up_rel = copy.deepcopy(up_pages["jobs"]["release"])
-        # Remove FRT's prepare_web.py step and explicit empty-DB guard before comparing
-        frt_rel["steps"] = [
-            s for s in frt_rel["steps"]
-            if s.get("name") != "取得同版 FR 網站並加入 FRT 座標篩選"
-        ]
-        for step in frt_rel["steps"]:
-            if step.get("name") == "讀取正式 DB 指標並設定網站版本":
-                # FRT alone supports a public site shell before its first
-                # national SQLite batch exists. Preserve this intentional
-                # behavior rather than testing for a misleading exact match.
-                script = step["run"]
-                self.assertIn("from urllib.error import HTTPError", script)
-                self.assertIn("window.FRT_DATA_PENDING = true", script)
-                self.assertIn('e.code != 404 or os.environ.get("EXPECTED_BATCH")', script)
-                self.assertIn('meta.get("format") != "foodradar-relational-overlay-v9"', script)
-                self.assertIn('if expected and batch != expected:', script)
-                self.assertIn('python scripts/build_sqlite_site_version.py --batch "$batch"', script)
-                canonical = next(
-                    item for item in up_rel["steps"]
-                    if item.get("name") == "讀取正式 DB 指標並設定網站版本"
-                )
-                self.assertEqual(step.get("env"), canonical.get("env"))
-                step["run"] = canonical["run"]
-        self.assertEqual(normalize_common(frt_rel), up_rel)
-
-        # 03 fr-retention.yml
-        up_ret = load("fr-retention.yml", upstream=True)
-        frt_ret = load("fr-retention.yml")
-        self.assertNotIn("workflow_run", frt_ret["on"])
-        self.assertEqual(frt_ret["on"]["workflow_dispatch"], up_ret["on"]["workflow_dispatch"])
-        self.assertEqual(frt_ret["permissions"], up_ret["permissions"])
-        self.assertIn("source_run_id", frt_ret["on"]["workflow_dispatch"]["inputs"])
-        self.assertEqual(
-            normalize_common(strip_bootstrap_and_depth(frt_ret["jobs"]["cleanup"])),
-            up_ret["jobs"]["cleanup"],
-        )
-
-
-if __name__ == "__main__":
+if __name__=="__main__":
     unittest.main()

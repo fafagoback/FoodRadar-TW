@@ -1,0 +1,320 @@
+name: FRT 02｜SQLite DB 製作
+run-name: 'FRT 02｜HF Raw 單店運算、16 寫入｜#${{ github.run_number }}'
+on:
+  workflow_run:
+    workflows: ['FRT 01｜全台資料爬取']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'auto=自動、bootstrap=現有 Raw 首建、incremental=僅新增批次'
+        type: choice
+        options: [auto, bootstrap, incremental]
+        default: auto
+      through_batch:
+        description: '首建可指定最後 Raw 批次（預設全部）'
+        required: false
+        type: string
+  push:
+    branches: [main]
+    paths: ['frt/db-build-request.json']
+permissions:
+  contents: read
+  actions: write
+  id-token: write
+concurrency:
+  group: frt-db-production
+  cancel-in-progress: false
+jobs:
+  db_plan:
+    name: 00｜核對 HF Raw 與既有 State（不重新爬取）
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.event == 'schedule' || (github.event.workflow_run.event == 'workflow_dispatch' && !contains(github.event.workflow_run.display_title, '離線測試')))) }}
+    runs-on: ubuntu-latest
+    outputs:
+      active: ${{ steps.plan.outputs.active }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      batch_id: ${{ steps.plan.outputs.batch_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r requirements.txt
+      - name: 取得 01 第16台的原始批次憑證
+        if: ${{ github.event_name == 'workflow_run' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-db-source
+          path: data/source-receipt
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: 驗證 01 交接來源與 SHA
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: python scripts/db_stage_source.py --path data/source-receipt/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
+      - name: 從既有 HF Raw 選擇首建或未入庫增量
+        id: plan
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODE: ${{ inputs.mode || 'auto' }}
+          THROUGH: ${{ inputs.through_batch || '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            MODE=$(jq -r '.mode // "auto"' frt/db-build-request.json)
+            THROUGH=$(jq -r '.through_batch // ""' frt/db-build-request.json)
+          fi
+          case "$MODE" in auto|bootstrap|incremental) ;; *) exit 1;; esac
+          if [[ -n "$THROUGH" ]]; then
+            python frt/hf_plan.py plan --mode "$MODE" --through-batch "$THROUGH"
+          else
+            python frt/hf_plan.py plan --mode "$MODE"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-db-stage-plan
+          path: data/frt-db-plan.json
+          retention-days: 7
+          if-no-files-found: error
+
+  raw_index:
+    name: 驗證歷史 HF Raw ${{ matrix.batch }}（只串流一次）
+    needs: [db_plan]
+    if: ${{ needs.db_plan.outputs.active == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.db_plan.outputs.matrix) }}
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      BATCH: ${{ matrix.batch }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r requirements.txt
+      - name: 驗證原始每筆 SHA 並建立可獨立讀取單店的暫存證據
+        run: python frt/hf_index.py --batch "$BATCH" --run-id "$GITHUB_RUN_ID"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-hf-index-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/receipt.json
+          retention-days: 7
+          if-no-files-found: error
+
+  db_seed:
+    name: 唯一店家任務池｜歷史及產品不跨工作機拆分
+    needs: [db_plan, raw_index]
+    if: ${{ needs.db_plan.outputs.active == 'true' && needs.raw_index.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-stage-plan
+          path: data
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frt-hf-index-*
+          path: data/frt-index-receipts
+          merge-multiple: false
+      - name: 核對封存檔、索引、店家名冊並以 Supabase 分批派工
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python frt/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/frt-index-receipts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-db-seeded-plan
+          path: data/frt-db-plan.json
+          retention-days: 7
+          if-no-files-found: error
+
+  db_workers:
+    name: DB 工作機 ${{ matrix.index }}｜FR 價格/ABA/上下架
+    needs: [db_seed]
+    if: ${{ needs.db_seed.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      INDEX: ${{ matrix.index }}
+      FR_DB_WAVE: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-seeded-plan
+          path: data
+      - name: 動態領一店、立即補領，執行 FR 全部價格和 ABA
+        run: python frt/db_worker.py worker --index "$INDEX"
+      - name: 整理可驗證暫存成果
+        id: receipt
+        run: |
+          set -euo pipefail
+          padded=$(printf '%02d' "$INDEX")
+          echo "artifact=frt-db-output-$GITHUB_RUN_ID-$padded" >> "$GITHUB_OUTPUT"
+          mkdir -p data/db-worker-upload
+          cp "data/frt-db-worker-$padded/stores.jsonl.zst" data/db-worker-upload/
+          cp "data/frt-db-worker-$padded/finalize.json" data/db-worker-upload/
+      - name: 先上傳成果
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.receipt.outputs.artifact }}
+          path: data/db-worker-upload/
+          retention-days: 7
+          if-no-files-found: error
+      - name: 上傳完成後才確認 Supabase 任務
+        run: python frt/db_worker.py finalize --index "$INDEX"
+
+  db_recovery_plan:
+    name: 只補失敗、未提交的店家
+    needs: [db_seed, db_workers]
+    if: ${{ always() && needs.db_seed.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure') }}
+    runs-on: ubuntu-latest
+    outputs:
+      active: ${{ steps.check.outputs.active }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r requirements.txt
+      - name: 檢查上傳後未確認或出錯店家（最多三次）
+        id: check
+        run: python frt/recover_db.py
+
+  db_recovery_workers:
+    name: 接手 DB 工作機 ${{ matrix.index }}｜只補店家任務
+    needs: [db_seed, db_recovery_plan]
+    if: ${{ needs.db_recovery_plan.outputs.active == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      INDEX: ${{ matrix.index }}
+      FR_DB_WAVE: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-seeded-plan
+          path: data
+      - name: 執行失敗店家接手
+        run: python frt/db_worker.py worker --index "$INDEX"
+      - name: 整理接手成果
+        id: receipt
+        run: |
+          set -euo pipefail
+          padded=$(printf '%02d' "$INDEX")
+          echo "artifact=frt-db-output-$GITHUB_RUN_ID-$padded-w02" >> "$GITHUB_OUTPUT"
+          mkdir -p data/db-worker-upload
+          cp "data/frt-db-worker-$padded/stores.jsonl.zst" data/db-worker-upload/
+          cp "data/frt-db-worker-$padded/finalize.json" data/db-worker-upload/
+      - name: 上傳接手成果
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.receipt.outputs.artifact }}
+          path: data/db-worker-upload/
+          retention-days: 7
+          if-no-files-found: error
+      - name: 暫存成果上傳後確認店家
+        run: python frt/db_worker.py finalize --index "$INDEX"
+
+  db_merge:
+    name: DB 16｜只驗證店家成果並寫入單一 SQLite
+    needs: [db_seed, db_workers, db_recovery_plan, db_recovery_workers]
+    if: ${{ always() && needs.db_seed.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-seeded-plan
+          path: data
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frt-db-output-*
+          path: data/db-artifacts
+          merge-multiple: false
+      - name: 逐筆驗證店家、商品、歷史、SHA；不重算 Raw/價格/ABA
+        run: python frt/db_16.py
+      - name: 交給 03 唯一工作中 SQLite
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-single-sqlite
+          path: |
+            data/db16/working.sqlite
+            data/db16/report.json
+            data/frt-db-plan.json
+          retention-days: 7
+          if-no-files-found: error
+
+  final_gate:
+    name: 02 完成｜主動啟動 03
+    needs: [db_plan, db_merge]
+    if: ${{ always() && needs.db_plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: DB 16 驗證成功才交接 03
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTIVE: ${{ needs.db_plan.outputs.active }}
+          MERGED: ${{ needs.db_merge.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACTIVE" == false ]]; then
+            echo "無新 Raw；保留既有 SQLite。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ "$MERGED" != success ]]; then
+            echo "DB16 未驗收，不准發布。" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME" != main ]]; then
+            echo "工作分支不能發布正式 HF 和 Pages。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh workflow run pages.yml --ref main -f source_run_id="$GITHUB_RUN_ID"
+          echo "02 成功：15 工作機及 DB16 已交接 03。" >> "$GITHUB_STEP_SUMMARY"
