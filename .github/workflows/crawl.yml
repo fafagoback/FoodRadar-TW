@@ -6,6 +6,7 @@ on:
       - 'config.json'
       - 'frt/bootstrap.py'
       - 'frt/compact_web_adapter.py'
+      - 'frt/build_serving_db.py'
       - 'frt/tests/test_compact_web_partitions.py'
       - '.github/workflows/crawl.yml'
       - '.github/workflows/pages.yml'
@@ -912,7 +913,7 @@ jobs:
           PY
       - name: 使用本機 State 直接製作最終 Compact SQLite
         run: |
-          python scripts/build_compact_web_db.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json --defer-final-validation
+          python frt/build_serving_db.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json
       - name: 驗證最終 SQLite 並發布 HF 正式資料庫
         id: db_release
         run: |

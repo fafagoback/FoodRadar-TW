@@ -10,6 +10,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts"), str(ROOT / "frt")]
 
+from build_serving_db import build_serving_db
 from compact_checkpoint import create, _pack, _unpack
 from compact_direct import open_collection
 from compact_web_v2 import build_direct_compact_web_v2
@@ -72,7 +73,7 @@ class TestPartitionedServing(unittest.TestCase):
                 state.close()
             state = open_collection(parts)
             try:
-                build_direct_compact_web_v2(state, result)
+                build_serving_db(state, result)
             finally:
                 state.close()
             validate(result)
