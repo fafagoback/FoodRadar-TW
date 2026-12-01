@@ -32,8 +32,8 @@ class HashingStream:
         return block
 
 
-def route_archive(source, manifest, output):
-    """Stream the original archive once and index independent evidence frames."""
+def manifest_tasks(manifest):
+    """Canonical store roster and evidence references, without reading Raw bodies."""
     if manifest.get("complete") is True:
         successful, failed = manifest["stores"], []
     elif manifest.get("complete") is False and manifest.get("partial_replayable") is True:
@@ -60,7 +60,25 @@ def route_archive(source, manifest, output):
     expected = manifest["responses"]
     if not needed.issubset(expected):
         raise ValueError("Store evidence is missing from the Raw manifest")
-    seen, frames = set(), {}
+    return stores, needed
+
+
+def route_archive(source, manifest, output, assignments=None):
+    """Read and hash Raw once; route each compressed frame to its assigned worker."""
+    stores, needed = manifest_tasks(manifest)
+    expected = manifest["responses"]
+    partitioned = assignments is not None
+    outputs = output if partitioned else {0: output}
+    owners = {}
+    for sid, task in stores.items():
+        worker = assignments[sid] if partitioned else 0
+        if worker not in outputs:
+            raise ValueError("Missing assigned evidence output")
+        for row in task["captures"]:
+            for name in evidence_paths(row):
+                owners.setdefault(name, set()).add(worker)
+    seen = set()
+    frames = {worker: {} for worker in outputs}
     archive_source = HashingStream(source)
     compressor = zstandard.ZstdCompressor(level=3)
     with tarfile.open(fileobj=archive_source, mode="r|gz") as archive:
@@ -73,15 +91,22 @@ def route_archive(source, manifest, output):
             seen.add(name)
             digest = hashlib.sha256()
             with archive.extractfile(member) as body:
-                offset = output.tell()
-                encoder = compressor.compressobj() if name in needed else None
+                targets = owners.get(name, ())
+                offsets = {worker: outputs[worker].tell() for worker in targets}
+                encoder = compressor.compressobj() if targets else None
                 for block in iter(lambda: body.read(1024 * 1024), b""):
                     digest.update(block)
                     if encoder is not None:
-                        output.write(encoder.compress(block))
+                        compressed = encoder.compress(block)
+                        for worker in targets:
+                            outputs[worker].write(compressed)
                 if encoder is not None:
-                    output.write(encoder.flush())
-                    frames[name] = [offset, output.tell() - offset, expected[name], member.size]
+                    tail = encoder.flush()
+                    for worker in targets:
+                        stream = outputs[worker]
+                        stream.write(tail)
+                        offset = offsets[worker]
+                        frames[worker][name] = [offset, stream.tell() - offset, expected[name], member.size]
             if digest.hexdigest() != expected[name]:
                 raise ValueError("HF Raw member checksum mismatch")
     while archive_source.read(1024 * 1024):
@@ -91,7 +116,8 @@ def route_archive(source, manifest, output):
 
     for task in stores.values():
         task["batch_id"] = manifest["batch_id"]
-        task["responses"] = {name: frames[name] for row in task["captures"] for name in sorted(evidence_paths(row))}
+        worker = assignments[sid] if partitioned else 0
+        task["responses"] = {name: frames[worker][name] for row in task["captures"] for name in sorted(evidence_paths(row))}
     return stores
 
 

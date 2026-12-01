@@ -19,6 +19,8 @@ on:
       - 'frt/test_workflow_parity.py'
       - 'frt/hf_inventory.py'
       - 'frt/hf_index.py'
+      - 'frt/bulk_input.py'
+      - 'frt/tests/test_bulk_input.py'
       - 'frt/tests/test_hf_index.py'
       - 'frt/state_pack.py'
       - 'frt/tests/test_state_pack.py'
@@ -53,7 +55,7 @@ on:
         description: 'HF Raw 截止批次，留空取全部未入庫 Raw'
         type: string
         required: false
-        default: crawl
+        default: ''
 permissions:
   contents: read
   actions: write
@@ -125,6 +127,11 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python frt/hf_inventory.py --report data/hf-inventory.json
+      - name: 一次性啟動正式 Raw 重建（離線測試通過後）
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT bulk input bootstrap replay 20261201' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run crawl.yml --ref main -f mode=replay -f db_mode=bootstrap -f through_batch=20261130191406
 
   discovery_plan:
     name: 全台掃描點位分工
@@ -584,7 +591,7 @@ jobs:
   raw_index:
     name: 驗證歷史 HF Raw ${{ matrix.batch }}（只串流一次）
     needs: [db_plan]
-    if: ${{ needs.db_plan.outputs.active == 'true' }}
+    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -601,19 +608,128 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 驗證原始每筆 SHA 並建立可獨立讀取單店的暫存證據
-        run: python frt/hf_index.py --batch "$BATCH" --run-id "$GITHUB_RUN_ID"
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-stage-plan
+          path: data
+      - name: 每批 Raw 只下載一次並按完整店家分流至15個專屬資料包
+        run: python frt/bulk_input.py partition --batch "$BATCH" --directory "data/hf-stage/$BATCH"
       - uses: actions/upload-artifact@v4
         with:
           name: frt-hf-index-${{ matrix.batch }}
           path: data/hf-stage/${{ matrix.batch }}/receipt.json
           retention-days: 7
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-01-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/01/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-02-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/02/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-03-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/03/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-04-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/04/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-05-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/05/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-06-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/06/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-07-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/07/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-08-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/08/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-09-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/09/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-10-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/10/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-11-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/11/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-12-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/12/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-13-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/13/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-14-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/14/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-part-15-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/15/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
 
   db_seed:
     name: 唯一店家任務池｜歷史及產品不跨工作機拆分
     needs: [db_plan, raw_index]
-    if: ${{ needs.db_plan.outputs.active == 'true' && needs.raw_index.result == 'success' }}
+    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.raw_index.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -642,10 +758,35 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  db_pack:
+    name: DB 資料包 ${{ matrix.index }}｜合併全部已分配歷史資料
+    needs: [db_plan, raw_index]
+    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.raw_index.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        index: ['01','02','03','04','05','06','07','08','09','10','11','12','13','14','15']
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frt-input-part-${{ matrix.index }}-*
+          path: data/frt-input
+          merge-multiple: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-input-${{ matrix.index }}
+          path: data/frt-input/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
   db_workers:
     name: DB 工作機 ${{ matrix.index }}｜FR 價格/ABA/上下架
-    needs: [db_seed]
-    if: ${{ needs.db_seed.result == 'success' }}
+    needs: [db_seed, db_pack]
+    if: ${{ always() && needs.db_seed.result == 'success' && needs.db_pack.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -668,7 +809,14 @@ jobs:
         with:
           name: frt-db-seeded-plan
           path: data
-      - name: 動態領一店、立即補領，執行 FR 全部價格和 ABA
+      - name: 確認本工作機唯一資料包
+        id: input_package
+        run: echo "name=frt-input-$(printf '%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.input_package.outputs.name }}
+          path: data/frt-input
+      - name: 本機資料已齊備，只領取分配店家執行 FR 全部價格和 ABA
         run: python frt/db_worker.py worker --index "$INDEX"
       - name: 整理可驗證暫存成果
         id: receipt
@@ -691,8 +839,8 @@ jobs:
 
   db_recovery_plan:
     name: 只補失敗、未提交的店家
-    needs: [db_seed, db_workers]
-    if: ${{ always() && needs.db_seed.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure') }}
+    needs: [db_seed, db_workers, db_pack]
+    if: ${{ always() && needs.db_seed.result == 'success' && needs.db_pack.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure') }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.check.outputs.active }}
@@ -710,7 +858,7 @@ jobs:
   db_recovery_workers:
     name: 接手 DB 工作機 ${{ matrix.index }}｜只補店家任務
     needs: [db_seed, db_recovery_plan]
-    if: ${{ needs.db_recovery_plan.outputs.active == 'true' }}
+    if: ${{ always() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -733,6 +881,13 @@ jobs:
         with:
           name: frt-db-seeded-plan
           path: data
+      - name: 確認本工作機唯一資料包
+        id: input_package
+        run: echo "name=frt-input-$(printf '%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.input_package.outputs.name }}
+          path: data/frt-input
       - name: 執行失敗店家接手
         run: python frt/db_worker.py worker --index "$INDEX"
       - name: 整理接手成果
@@ -757,7 +912,7 @@ jobs:
   db_merge:
     name: DB 16｜只驗證店家成果並寫入單一 SQLite
     needs: [db_seed, db_workers, db_recovery_plan, db_recovery_workers]
-    if: ${{ always() && needs.db_seed.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success') }}
+    if: ${{ always() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:

@@ -1,7 +1,7 @@
 """Plan HF Raw bootstrap/incremental batches and seed one store per DB task.
 
 The Supabase pool holds only store UUIDs and immutable input provenance.
-Each of 15 workers retrieves exactly that store's verified Raw frames.
+Each of 15 workers gets one preassigned input package; no remote reads during compute.
 """
 from __future__ import annotations
 import argparse
@@ -11,7 +11,9 @@ import re
 import sys
 from pathlib import Path
 from huggingface_hub import HfApi, hf_hub_download
-from hf_index import read_index, digest
+from hf_index import digest
+from raw_store_input import manifest_tasks, evidence_paths
+from bulk_input import balance, roster_digest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -69,12 +71,45 @@ def plan(mode, through_batch, target):
               "selected_batches":selected, "previous":previous,
               "batch_id":selected[-1] if selected else (previous or {}).get("batch_id"),
               "repo":repo}
+    if selected:
+        weights, rosters = {}, {}
+        for batch in selected:
+            mf = hf_hub_download(repo, f"Raw/{batch}/manifest.json", repo_type="dataset", token=token)
+            manifest = json.loads(Path(mf).read_text(encoding="utf-8"))
+            if manifest.get("batch_id") != batch or not manifest.get("archive_sha256"):
+                raise ValueError("Invalid HF Raw manifest identity")
+            tasks, _ = manifest_tasks(manifest)
+            rosters[batch] = set(tasks)
+            for sid, task in tasks.items():
+                # A large catalogue requires more decode and pricing work.
+                weight = sum(max(1, int(row.get("catalog_item_occurrences") or 0))
+                             + 8 * len(evidence_paths(row)) for row in task["captures"])
+                weights[sid] = weights.get(sid, 0) + max(1, weight)
+            del tasks, manifest, _
+        if previous:
+            from state_pack import read_index as read_state_index
+            item = previous["state"]["index"]
+            local = hf_hub_download(repo, item["path"], repo_type="dataset", token=token)
+            if digest(local) != item["sha256"]:
+                raise ValueError("Prior state index checksum mismatch")
+            old = read_state_index(Path(local).read_bytes())
+            rosters["prior"] = set(old)
+            for sid, frame in old.items():
+                weights[sid] = weights.get(sid, 0) + max(1, int(frame[1]) // 1024)
+        assignments, loads = balance(weights)
+        output.update({"assignments": assignments, "stores": len(assignments),
+                       "loads": loads, "source_rosters": {
+                           source: {str(i): roster_digest(sid for sid in ids if assignments[sid] == i)
+                                    for i in range(1, 16)}
+                           for source, ids in rosters.items()
+                       }})
+        print("FRT_BULK_ASSIGNMENTS="+json.dumps({"stores":len(assignments),"loads":loads}),flush=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
     if location := os.environ.get("GITHUB_OUTPUT"):
         with Path(location).open("a", encoding="utf-8") as stream:
             stream.write("active=" + ("true" if selected else "false") + "\n")
-            stream.write("matrix=" + json.dumps({"include":[{"batch":batch} for batch in selected]}) + "\n")
+            stream.write("matrix=" + json.dumps({"include":[{"batch":batch} for batch in (selected + (["prior"] if selected and previous else []))]}) + "\n")
             stream.write("batch_id=" + str(output["batch_id"]) + "\n")
     print("FRT_DB_HF_RAW_PLAN="+json.dumps({"selected_batches":selected,
              "prior_state":bool(previous),"source_run":run_id},ensure_ascii=False),flush=True)
@@ -89,70 +124,36 @@ def seed(target, receipts_dir):
     run_id = planned["source_run_id"]
     if run_id != os.environ.get("GITHUB_RUN_ID") or not batches:
         raise ValueError("DB seeding source mismatch")
-    seen = set()
-    receipts = []
-    weights = {}
-    for batch in batches:
-        file = Path(receipts_dir)/("frt-hf-index-"+batch)/"receipt.json"
+    assignments = planned["assignments"]
+    if len(assignments) != planned["stores"] or not assignments:
+        raise ValueError("Invalid assigned store roster")
+    for source, expected in planned["source_rosters"].items():
+        file = Path(receipts_dir)/("frt-hf-index-"+source)/"receipt.json"
         receipt = json.loads(file.read_text(encoding="utf-8"))
-        if (receipt.get("format") != "frt-raw-stage-receipt-v1"
-                or receipt.get("source_run") != run_id or receipt.get("batch_id") != batch
-                or receipt.get("published") is not True):
-            raise ValueError("Unverified indexed HF Raw receipt")
-        remote = receipt["index"]["path"]
-        expected_path = f"Stage/db/{run_id}/{batch}/evidence.index.json.zst"
-        if remote != expected_path or not receipt["frames"]["path"].endswith(
-                f"/{batch}/evidence.frames.zst"):
-            raise ValueError("Unexpected Raw stage provenance")
-        local = Path(hf_hub_download(repo, remote, repo_type="dataset", token=token))
-        if digest(local) != receipt["index"]["sha256"]:
-            raise ValueError("Uploaded store index SHA mismatch")
-        with local.open("rb") as stream:
-            index = read_index(stream)
-        if index["archive_sha256"] != receipt["raw_sha256"] or index["batch_id"] != batch:
-            raise ValueError("Raw store inventory does not match receipt")
-        for sid in index["stores"]:
-            seen.add(sid)
-            weights[sid] = weights.get(sid, 0) + 1
-        receipts.append(receipt)
-        print("FRT_HF_BATCH_INDEX_VERIFIED="+json.dumps({
-            "batch":batch,"shops":len(index["stores"]),"bytes":local.stat().st_size}),flush=True)
-    prior = planned.get("previous")
-    if prior:
-        from state_pack import read_index as read_state_index
-        path = prior["state"]["index"]["path"]
-        file = hf_hub_download(repo, path, repo_type="dataset", token=token)
-        if digest(file) != prior["state"]["index"]["sha256"]:
-            raise ValueError("Prior incremental state checksum mismatch")
-        previous_ids = read_state_index(Path(file).read_bytes())
-        seen.update(previous_ids)
-    if not seen:
-        raise RuntimeError("No verified store identifiers")
+        if (receipt.get("format") != "frt-bulk-partition-v1"
+                or receipt.get("source_run") != run_id or receipt.get("source") != source
+                or receipt.get("rosters") != expected):
+            raise ValueError("Missing or incorrect verified input partition: "+source)
     pool = DBTaskPool()
     pool.purge()
+    ordered = sorted(assignments)
     counter = 0
-    ordered = sorted(seen)
     for start in range(0, len(ordered), 1000):
         group = ordered[start:start+1000]
         rows = [{"store_uuid":sid,
-                 "source":{"artifact":f"frt-hf-{run_id}","source_run_id":run_id,
-                           "batch_id":planned["batch_id"]},
-                 "priority":weights.get(sid, 0)} for sid in group]
+                 "source":{"artifact":f"frt-package-{run_id}-{assignments[sid]:02d}",
+                           "source_run_id":run_id,"batch_id":planned["batch_id"]},
+                 "priority":0} for sid in group]
         result = pool.command("seed", rows=rows)
         added = int(result["inserted"])
         if added != len(rows):
             raise RuntimeError("Duplicate/missing seeded DB shop")
         counter += added
-        if counter % 10000 < len(group):
-            print("FRT_STORE_TASKS_SEEDED="+json.dumps({"completed":counter,"total":len(seen)}),flush=True)
     status = pool.status()
-    if counter != len(seen) or int(status.get("pending",0)) != counter:
-        raise RuntimeError("Supabase task pool did not retain the complete unique roster")
-    planned["stores"] = counter
-    planned["receipts"] = receipts
-    Path(target).write_text(json.dumps(planned,ensure_ascii=False,indent=2),encoding="utf-8")
+    if counter != len(assignments) or int(status.get("pending",0)) != counter:
+        raise RuntimeError("Supabase task pool did not retain complete assigned roster")
     print("FRT_VERIFIED_STORE_TASK_POOL="+json.dumps({
-        "stores":counter,"batches":batches,"prior_state":bool(prior)}),flush=True)
+        "stores":counter,"batches":batches,"prior_state":bool(planned.get("previous"))}),flush=True)
     return planned
 
 

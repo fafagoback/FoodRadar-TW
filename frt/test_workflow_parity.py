@@ -38,7 +38,11 @@ class WorkflowParity(unittest.TestCase):
                          list(range(1,16)))
         self.assertEqual(jobs["db_workers"]["strategy"]["max-parallel"],"15")
         self.assertEqual(jobs["db_recovery_workers"]["strategy"]["max-parallel"],"15")
-        self.assertIn("python frt/hf_index.py",str(jobs["raw_index"]))
+        self.assertIn("python frt/bulk_input.py partition",str(jobs["raw_index"]))
+        self.assertIn("db_pack",jobs)
+        for name in ("raw_index","db_seed","db_pack","db_workers","db_recovery_workers"):
+            self.assertIn("always()",jobs[name]["if"])
+        self.assertIn("frt-input-",str(jobs["db_workers"]))
         self.assertIn("python frt/hf_plan.py seed",str(jobs["db_seed"]))
         self.assertIn("python frt/db_worker.py worker",str(jobs["db_workers"]))
         self.assertIn("python frt/db_worker.py finalize",str(jobs["db_workers"]))

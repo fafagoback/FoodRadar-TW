@@ -29,7 +29,7 @@ def recover(pool):
     if permanent:
         raise RuntimeError(f"{permanent} store tasks exhausted three tries; need Raw fix")
     status=pool.status()
-    active=restarted+retried>0
+    active=restarted+retried>0 or int(status.get("pending",0))>0
     if destination:=os.environ.get("GITHUB_OUTPUT"):
         with Path(destination).open("a",encoding="utf-8") as output:
             output.write("active="+("true" if active else "false")+"\n")

@@ -20,38 +20,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "frt")]
 import zstandard as zstd
-from huggingface_hub import hf_hub_download
 from db_task_pool import DBTaskPool
 from db_store_result import compute_store
-from hf_index import RemoteRange, read_index, digest
-from state_pack import read_index as read_state_index, load_shop
+from bulk_input import load_local_inputs
+from state_pack import load_shop
 from raw_store_input import decode_store_task
-
-
-def load_verified_inputs(plan, token=None):
-    repo = plan["repo"]
-    indices, readers = {}, {}
-    for receipt in plan["receipts"]:
-        batch = receipt["batch_id"]
-        source = receipt["index"]
-        file = hf_hub_download(repo, source["path"], repo_type="dataset", token=token)
-        if digest(file) != source["sha256"]:
-            raise ValueError("Indexed Raw evidence checksum mismatch")
-        with open(file, "rb") as fp:
-            index = read_index(fp)
-        if index["batch_id"] != batch or index["archive_sha256"] != receipt["raw_sha256"]:
-            raise ValueError("Raw batch/source mismatch")
-        indices[batch] = index["stores"]
-        readers[batch] = RemoteRange(repo, receipt["frames"]["path"], token=token)
-    prior, history_index, history_reader = plan.get("previous"), None, None
-    if prior:
-        index_file = hf_hub_download(repo, prior["state"]["index"]["path"],
-                                     repo_type="dataset", token=token)
-        if digest(index_file) != prior["state"]["index"]["sha256"]:
-            raise ValueError("Prior state index mismatch")
-        history_index = read_state_index(Path(index_file).read_bytes())
-        history_reader = RemoteRange(repo, prior["state"]["pack"]["path"], token=token)
-    return indices, readers, prior, history_index, history_reader
 
 
 def compute_task(store_id, batches, indices, readers, prior=None,
@@ -81,8 +54,7 @@ def work(index, plan):
         raise RuntimeError("Task plan refers to another GitHub run")
     threads = max(1, min(8, int(os.environ.get("FRT_DB_THREADS", "8"))))
     batches = plan["selected_batches"]
-    indices, readers, prior, history_index, history_reader = load_verified_inputs(
-        plan, os.environ.get("HF_TOKEN"))
+    indices, readers, prior, history_index, history_reader = load_local_inputs(plan, index, ROOT / "data/frt-input")
     folder = ROOT / "data" / f"frt-db-worker-{index:02d}"
     folder.mkdir(parents=True, exist_ok=False)
     wave = int(os.environ.get("FR_DB_WAVE","0"))
@@ -100,7 +72,7 @@ def work(index, plan):
         with zstd.ZstdCompressor(level=3).stream_writer(file, closefd=False) as stream:
             while True:
                 while len(active) < threads:
-                    response = pool.claim(index, f"frt-hf-{run_id}")
+                    response = pool.claim(index, f"frt-package-{run_id}-{index:02d}")
                     claim = response.get("claimed")
                     if claim is None:
                         if "ready" not in response:
@@ -110,6 +82,8 @@ def work(index, plan):
                     if claim["source"].get("source_run_id") != run_id:
                         raise RuntimeError("Store task belongs to another verified Raw run")
                     sid = claim["store_uuid"]
+                    if plan["assignments"].get(sid) != index:
+                        raise RuntimeError("Claim crossed the predownloaded worker package")
                     active[executor.submit(compute_task, sid, batches, indices, readers,
                                            prior, history_index, history_reader)] = claim
                 if not active:
