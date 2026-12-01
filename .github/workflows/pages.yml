@@ -94,6 +94,7 @@ jobs:
               f.write("\nwindow.FRT_DATA_PENDING = true;\n")
           (web/"version.json").write_text(json.dumps({"version":version,"batch":"","commit":sha,"data_revision":"pending"}))
           PY
+            python scripts/build_sqlite_site_version.py --assets-only
             echo "## 02：首次正式 DB 尚未發布；只部署真實網站外殼，不提供商品查詢" >> "$GITHUB_STEP_SUMMARY"
           else
             python scripts/build_sqlite_site_version.py --batch "$batch"

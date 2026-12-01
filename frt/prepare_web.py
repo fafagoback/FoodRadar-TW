@@ -88,7 +88,7 @@ def main():
     edit(web/"app.js", "function showDatabaseUnavailable(error, gridId) {", "function showDatabaseUnavailable(error, gridId) {\n  if (!hasDashboardSnapshot()) frtShowDataNotice('error', error);")
     edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) return false;")
     # The common FR app already passes locationFilter to all five catalog queries.
-    edit(web/"app.js", "  initEventListeners();\n  startVersionWatcher();", "  initEventListeners();\n  initFRTLocation();\n  startVersionWatcher();")
+    edit(web/"app.js", "  initEventListeners();\n  if (frtHasLocation()", "  initEventListeners();\n  initFRTLocation();\n  if (frtHasLocation()")
     edit(web/"app.js", "client.metadata(), client.fastSummary()", "client.metadata(APP_STATE.locationFilter), client.fastSummary(APP_STATE.locationFilter)")
     edit(html, '<script src="app.js"></script>', '<script src="app.js"></script>\n  <script src="frt-location.js"></script>')
     # app.js may bootstrap synchronously only after DOMContentLoaded; load
@@ -151,7 +151,6 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     edit(web/"app.js", "  if (restored && automaticPageRestore()) return true;\n  const active=APP_STATE.currentTab;", "  if (restored && automaticPageRestore() && !frtExplicitSearch) return true;\n  delete window.__FR_RESTORE_SQLITE_META__;\n  APP_STATE.loadedTabs.clear();\n  if (frtExplicitSearch) APP_STATE.discountsPage=1;\n  return frtRunDashboard(async()=>{\n  const active=APP_STATE.currentTab;")
     edit(web/"app.js", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n  }\n  return ok;\n}", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n    else return false;\n  }\n  return ok;\n  },restored?'refresh':'initial');\n}")
     edit(web/"app.js", "  const page=view?APP_STATE[view.page]:1;", "  const page=frtLoading?.mode==='location'?1:(view?APP_STATE[view.page]:1);")
-    edit(web/"app.js", "if (label) label.textContent = '有新資料';", "if (label && !frtLoading) label.textContent = '有新資料';")
     html.write_text(html.read_text(encoding="utf-8").replace("載入中...","讀取中..."),encoding="utf-8")
     print("FRT shared FR web revision:",SHA)
 
