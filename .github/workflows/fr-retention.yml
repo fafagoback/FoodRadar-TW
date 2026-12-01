@@ -62,6 +62,11 @@ jobs:
         run: |
           python3 frt/bootstrap.py
           python3 -m pip install -r requirements-retention.txt
+      - name: 刪除已廢止 build-db 和臨時 Workflow 的舊執行紀錄
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prune_legacy_fr_workflows.py
       - name: 清理無用 SQLite、60 天前 Raw、歷史 State 及暫存成果
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
