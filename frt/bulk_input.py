@@ -1,4 +1,4 @@
-"""Plan and stage one complete verified input package per DB worker.
+"""Plan and stage verified input partitions per DB worker.
 
 Every Raw archive is downloaded once per batch and routed to fifteen
 temporary worker partitions. Workers read only their local, verified files.
@@ -197,7 +197,7 @@ def load_local_inputs(plan, worker, directory):
                 or any(plan["assignments"].get(sid) != worker for sid in rows)):
             raise ValueError("Worker package contains missing or cross-assigned stores")
     print("FRT_DB_LOCAL_INPUT_READY="+json.dumps({"worker":worker,"sources":len(paths),
-          "download_mode":"one_artifact","input_bytes":input_bytes,"remote_reads_during_compute":0}),flush=True)
+          "download_mode":"batch_artifacts","input_bytes":input_bytes,"remote_reads_during_compute":0}),flush=True)
     return indices, readers, plan.get("previous"), history_index, history_reader
 
 

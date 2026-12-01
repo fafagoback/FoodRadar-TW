@@ -39,10 +39,25 @@ class WorkflowParity(unittest.TestCase):
         self.assertEqual(jobs["db_workers"]["strategy"]["max-parallel"],"15")
         self.assertEqual(jobs["db_recovery_workers"]["strategy"]["max-parallel"],"15")
         self.assertIn("python frt/bulk_input.py partition",str(jobs["raw_index"]))
-        self.assertIn("db_pack",jobs)
-        for name in ("raw_index","db_seed","db_pack","db_workers","db_recovery_workers"):
+        self.assertNotIn("db_pack",jobs)
+        self.assertEqual(jobs["db_workers"]["needs"],["db_seed"])
+        self.assertEqual(jobs["db_recovery_plan"]["needs"],["db_seed","db_workers"])
+        for name in ("raw_index","db_seed","db_workers","db_recovery_workers"):
             self.assertIn("always()",jobs[name]["if"])
-        self.assertIn("frt-input-",str(jobs["db_workers"]))
+        for name in ("db_workers","db_recovery_workers"):
+            steps=jobs[name]["steps"]
+            downloads=[s["with"] for s in steps if s.get("uses")=="actions/download-artifact@v4"]
+            self.assertEqual(len(downloads),2)
+            self.assertEqual(downloads[0]["name"],"frt-db-seeded-plan")
+            self.assertEqual(downloads[0]["path"],"data/frt-input")
+            self.assertEqual(downloads[1]["pattern"],"${{ steps.input_package.outputs.pattern }}")
+            self.assertEqual(downloads[1]["path"],"data/frt-input")
+            self.assertEqual(downloads[1]["merge-multiple"],"false")
+            self.assertIn("frt-input-part-",str(steps))
+            self.assertIn("python frt/bulk_input.py check",str(steps))
+            self.assertFalse(any(s.get("uses")=="actions/upload-artifact@v4"
+                                 and s["with"].get("path","").startswith("data/frt-input")
+                                 for s in steps))
         self.assertIn("python frt/hf_plan.py seed",str(jobs["db_seed"]))
         self.assertIn("python frt/db_worker.py worker",str(jobs["db_workers"]))
         self.assertIn("python frt/db_worker.py finalize",str(jobs["db_workers"]))

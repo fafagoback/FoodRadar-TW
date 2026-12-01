@@ -753,54 +753,10 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  db_pack:
-    name: DB 資料包 ${{ matrix.index }}｜合併全部已分配歷史資料
-    needs: [db_plan, raw_index]
-    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.raw_index.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      max-parallel: 15
-      matrix:
-        index: ['01','02','03','04','05','06','07','08','09','10','11','12','13','14','15']
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: frt-input-part-${{ matrix.index }}-*
-          path: data/frt-input
-          merge-multiple: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: frt-db-stage-plan
-          path: data/frt-input
-      - name: 檢查本機完整歷史包及任務清單
-        env:
-          INDEX: ${{ matrix.index }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          root = Path("data/frt-input")
-          plan = json.loads((root/"frt-db-plan.json").read_text())
-          expected = {f"frt-input-part-{os.environ['INDEX']}-{source}" for source in plan["source_rosters"]}
-          actual = {p.name for p in root.iterdir() if p.is_dir()}
-          if actual != expected:
-              raise SystemExit(f"Missing={expected-actual}; extra={actual-expected}")
-          print(f"Worker {os.environ['INDEX']} has all {len(expected)} input partitions")
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-input-${{ matrix.index }}
-          path: data/frt-input/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-
   db_workers:
     name: DB 工作機 ${{ matrix.index }}｜FR 價格/ABA/上下架
-    needs: [db_seed, db_pack]
-    if: ${{ always() && needs.db_seed.result == 'success' && needs.db_pack.result == 'success' }}
+    needs: [db_seed]
+    if: ${{ always() && needs.db_seed.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -819,13 +775,22 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 確認本工作機唯一資料包
+      - name: 確認本工作機已分配的歷史資料
         id: input_package
-        run: echo "name=frt-input-$(printf '%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
+        run: echo "pattern=frt-input-part-$(printf '%02d' "$INDEX")-*" >> "$GITHUB_OUTPUT"
+      - name: 下載已驗證的店家任務清單
+        uses: actions/download-artifact@v4
         with:
-          name: ${{ steps.input_package.outputs.name }}
+          name: frt-db-seeded-plan
           path: data/frt-input
+      - name: 一次批次下載本工作機所有歷史資料
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ steps.input_package.outputs.pattern }}
+          path: data/frt-input
+          merge-multiple: false
+      - name: 核對歷史資料完整性後直接本機運算
+        run: python frt/bulk_input.py check --worker "$INDEX" --plan data/frt-input/frt-db-plan.json --directory data/frt-input
       - name: 本機資料已齊備，只領取分配店家執行 FR 全部價格和 ABA
         run: python frt/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
       - name: 整理可驗證暫存成果
@@ -849,8 +814,8 @@ jobs:
 
   db_recovery_plan:
     name: 只補失敗、未提交的店家
-    needs: [db_seed, db_workers, db_pack]
-    if: ${{ always() && needs.db_seed.result == 'success' && needs.db_pack.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure') }}
+    needs: [db_seed, db_workers]
+    if: ${{ always() && needs.db_seed.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure') }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.check.outputs.active }}
@@ -887,13 +852,22 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 確認本工作機唯一資料包
+      - name: 確認本工作機已分配的歷史資料
         id: input_package
-        run: echo "name=frt-input-$(printf '%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
+        run: echo "pattern=frt-input-part-$(printf '%02d' "$INDEX")-*" >> "$GITHUB_OUTPUT"
+      - name: 下載已驗證的店家任務清單
+        uses: actions/download-artifact@v4
         with:
-          name: ${{ steps.input_package.outputs.name }}
+          name: frt-db-seeded-plan
           path: data/frt-input
+      - name: 一次批次下載本工作機所有歷史資料
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ steps.input_package.outputs.pattern }}
+          path: data/frt-input
+          merge-multiple: false
+      - name: 核對歷史資料完整性後直接本機運算
+        run: python frt/bulk_input.py check --worker "$INDEX" --plan data/frt-input/frt-db-plan.json --directory data/frt-input
       - name: 執行失敗店家接手
         run: python frt/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
       - name: 整理接手成果
