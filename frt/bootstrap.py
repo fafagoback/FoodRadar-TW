@@ -187,6 +187,8 @@ def main():
 
         replace_file("tests/test_db_stage_worker_parallel.py", [
             (".github/workflows/crawl.yml", ".github/workflows/build-db.yml"),
+            ('"python scripts/db_stage_worker.py finalize"',
+             '"python frt/db_worker.py finalize"'),
         ])
 
         # FR-only historical Git commit test & FR-only workflow name wiring test.
