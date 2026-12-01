@@ -1,4 +1,4 @@
-"""Compare the new partition adapter with the pinned Gemini single-file encoder."""
+"""Compare the FRT serving output with the pinned Gemini encoder."""
 import contextlib
 from pathlib import Path
 import sqlite3
@@ -18,7 +18,7 @@ from publish_relational_overlay_v9 import validate
 from serving_state import ensure_schema_and_migrations
 
 
-class TestPartitionedServing(unittest.TestCase):
+class TestServingDB(unittest.TestCase):
     def test_global_tokens_and_history_masks_match_single_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -19,7 +19,7 @@ CFG = ROOT / "config.json"
 ORIGIN = "https://github.com/fafagoback/FoodRadar.git"
 EXPECTED_POINTS = 1558
 FRT_CURRENT_CONTRACT_DIGEST = "73999c831d541318c7c14377aa17b459e2394ff7549d991a17ceb50d334809d6"
-FRT_PRIOR_RESHARD_DIGESTS = (
+FRT_PRIOR_CHECKPOINT_DIGESTS = (
     "2d1aa8346acc8190b8fa5b4a8fb9dca1f9a0d931f51bfe72e4e627fb5d61a174",
     "f00f062980735e9a2de115caeeb02d120cf1633b4a87f76a5a7976a6642933f8",
 )
@@ -136,8 +136,8 @@ def main():
                 '        "f00f062980735e9a2de115caeeb02d120cf1633b4a87f76a5a7976a6642933f8",\n'
                 "    ),\n"
                 f'    "{FRT_CURRENT_CONTRACT_DIGEST}": (\n'
-                f'        "{FRT_PRIOR_RESHARD_DIGESTS[0]}",\n'
-                f'        "{FRT_PRIOR_RESHARD_DIGESTS[1]}",\n'
+                f'        "{FRT_PRIOR_CHECKPOINT_DIGESTS[0]}",\n'
+                f'        "{FRT_PRIOR_CHECKPOINT_DIGESTS[1]}",\n'
                 "    ),",
             ),
             (

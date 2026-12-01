@@ -1,4 +1,4 @@
-"""Read FRT's verified compact partitions as one logical serving source.
+"""Read the verified FRT checkpoint for the single serving SQLite.
 
 The pinned FR v3 serving encoder remains the only encoder. This adapter
 does not change canonical State, create another DB, or re-evaluate prices.
@@ -54,11 +54,11 @@ class HistoryRows:
                 for ordinal, variants in part.payload_codec.unpack(part._payload(sid, "price_history"))}
 
 
-def load_partitioned_source(collection):
+def load_serving_source(collection):
     first = collection.parts[0]
     sc, pc = first.sc, first.pc
     if any(p.sc != sc or p.pc != pc for p in collection.parts):
-        raise ValueError("Inconsistent compact partition schema")
+        raise ValueError("Inconsistent checkpoint schema")
     # The projection uses dictionaries only for global product identity
     # counts and never writes to the supplied collection.
     tokens = {field: sorted({v for part in collection.parts for v in part.d.get(field, [])})

@@ -12,14 +12,14 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
 
 from build_relational_db import load_checkpoint
 from compact_web_v2 import _compact_from_source
-from compact_web_adapter import load_partitioned_source
+from compact_web_adapter import load_serving_source
 
 
 def build_serving_db(collection, output):
     output = Path(output)
     if output.exists():
         raise FileExistsError(f"Refusing to overwrite {output}")
-    source, store_rows = load_partitioned_source(collection)
+    source, store_rows = load_serving_source(collection)
     encoder = zstd.ZstdCompressor(level=22, write_content_size=True)
     return _compact_from_source(output, source, encoder, store_full_rows=store_rows)
 
