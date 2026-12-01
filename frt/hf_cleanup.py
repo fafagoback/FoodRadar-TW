@@ -57,8 +57,8 @@ def selection(paths,db_pointer,state_pointer,source_run,now=None):
     return sorted(targets)
 
 
-def cleanup(source_run,api=None,apply=False):
-    if not source_run.isdecimal():
+def cleanup(source_run=None,api=None,apply=False):
+    if source_run is not None and not str(source_run).isdecimal():
         raise ValueError("Invalid DB source run")
     api=api or HfApi(token=os.environ["HF_TOKEN"])
     revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
@@ -69,6 +69,9 @@ def cleanup(source_run,api=None,apply=False):
         file=hf_hub_download(REPO,name,repo_type="dataset",revision=revision,token=api.token)
         return json.loads(Path(file).read_text(encoding="utf-8"))
     db,state=read(POINTER),read(STATE_POINTER)
+    source_run=source_run or state.get("source_run_id")
+    if not isinstance(source_run,str) or not source_run.isdecimal():
+        raise ValueError("Current active State does not declare its verified 01 source run")
     targets=selection(paths,db,state,source_run)
     if state.get("source_run_id")!=source_run:
         raise ValueError("Cleanup source run differs from currently deployed release")
@@ -97,7 +100,7 @@ def cleanup(source_run,api=None,apply=False):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("--source-run",required=True)
+    p.add_argument("--source-run")
     p.add_argument("--apply",action="store_true")
     a=p.parse_args()
     cleanup(a.source_run,apply=a.apply)
