@@ -56,7 +56,7 @@ env:
   FR_QUEUE_BACKEND: sb
 jobs:
   offline_verify:
-    name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
+    name: 離線驗證｜15＋1 工作機、單一 SQLite、三階段接線（不爬取）
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') }}
     runs-on: ubuntu-latest
     steps:
@@ -76,10 +76,9 @@ jobs:
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
-          python -m unittest discover -s frt/tests -p 'test_serving_db.py' -v
-          python -m unittest discover -s frt/tests -p 'test_db_store_result.py' -v
-          python -m unittest discover -s frt/tests -p 'test_raw_store_input.py' -v
+          python -m unittest discover -s frt/tests -v
           python -m unittest discover -s frt -p 'test_workflow_parity.py' -v
+          node --check frt/tests/pages_live_smoke.cjs
       - name: 全量離線驗收
         if: ${{ github.event_name != 'push' }}
         run: |
