@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from discovery_coverage import get_points, validate_points, merge_store_points
+from discovery_evidence import FeedEvidence,pack_feed
 from distributed_crawl import latest_raw_workload_weights
 from feed_core import scan_single_point
 from menu_core import canonical_store_uuid
@@ -40,13 +41,17 @@ def digest(path):
 
 def checksums(root):
     root = Path(root)
-    return {p.relative_to(root).as_posix(): digest(p) for p in sorted(root.rglob("*.body"))}
+    if not (root/"feed-packs").exists():
+        return {p.relative_to(root).as_posix(): digest(p) for p in sorted(root.rglob("*.body"))}
+    with FeedEvidence(root) as evidence:
+        return {name:hashlib.sha256(evidence.read(name)).hexdigest() for name in sorted(evidence.sources)}
 
 
 def identity():
     return {
         "run_id": os.getenv("GITHUB_RUN_ID", "local"),
         "source_sha": os.getenv("GITHUB_SHA", "local"),
+        "run_attempt": int(os.getenv("GITHUB_RUN_ATTEMPT","1")),
     }
 
 
@@ -120,6 +125,7 @@ def worker(config, index, root=ROOT):
     raw_hashes = checksums(raw)
     if {p["id"] for p in points} != {p.split("/")[2] for p in raw_hashes}:
         raise ValueError("Missing original HTTP capture from one or more UE points")
+    pack_feed(raw,f"shard-{index:02d}")
     write(
         base / "part.json",
         {
@@ -204,13 +210,22 @@ def merge(config, root=ROOT):
         pages += obj["pages"]
         # Both directories are in the same Actions workspace: rename is atomic.
         # The input bytes were already hashed and verified above.
-        os.replace(part_raw / "feed" / f"shard-{index:02d}", raw / "feed" / f"shard-{index:02d}")
+        shard=f"shard-{index:02d}"
+        if (part_raw/"feed-packs").exists():
+            target=raw/"feed-packs"
+            target.mkdir(exist_ok=True)
+            for suffix in (".frames.zst",".index.json.zst"):
+                filename=shard+suffix
+                os.replace(part_raw/"feed-packs"/filename,target/filename)
+        else:
+            os.replace(part_raw/"feed"/shard,raw/"feed"/shard)
     if not stores or set(reports) != {p["id"] for p in points}:
         raise ValueError("Incomplete FRT nationwide store roster")
     # Verify the final path inventory without reading and hashing all Feed
     # HTTP bodies for a second time. Atomic renames preserve verified bytes.
-    if {p.relative_to(raw).as_posix() for p in raw.rglob("*.body")} != set(bodies):
-        raise ValueError("FRT Feed Raw inventory changed during merge")
+    with FeedEvidence(raw) as evidence:
+        if set(evidence.sources)!=set(bodies):
+            raise ValueError("FRT Feed Raw inventory changed during merge")
     section_weights = {}
     estimates = latest_raw_workload_weights(config, section_weights)
     feed = {
@@ -232,6 +247,8 @@ def merge(config, root=ROOT):
             "reports": [reports[p["id"]] for p in points],
         },
     }
+    if os.getenv("FR_QUEUE_BACKEND")=="sb":
+        feed["roster_source"]="sb"
     location = folder / "discovery.json"
     # The shared manifest is downloaded by all 15 crawl workers; compact
     # JSON keeps its identical content/contract with fewer transferred bytes.

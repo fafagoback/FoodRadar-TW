@@ -74,10 +74,10 @@ class WorkflowParity(unittest.TestCase):
     def test_02_pages_only_and_03_cleanup_only(self):
         pages=load("pages.yml")
         jobs=pages["jobs"]
-        self.assertEqual(set(jobs),{"release","smoke","final_gate"})
+        self.assertEqual(set(jobs),{"release"})
         self.assertIn("actions/deploy-pages@v4",str(jobs["release"]))
-        self.assertIn("pages_live_smoke.cjs",str(jobs["smoke"]))
-        self.assertIn("gh workflow run fr-retention.yml",str(jobs["final_gate"]))
+        self.assertNotIn("pages_live_smoke.cjs",str(jobs))
+        self.assertIn("gh workflow run fr-retention.yml",str(jobs["release"]))
         self.assertNotIn("src/fr_db/prepare_release.py",str(pages))
         self.assertNotIn("src/fr_db/hf_cleanup.py",str(pages))
         crawl=load("crawl.yml")

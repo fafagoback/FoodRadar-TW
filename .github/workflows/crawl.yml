@@ -6,6 +6,8 @@ on:
     paths:
       - 'config.json'
       - 'frt/bootstrap.py'
+      - 'frt/national_discovery.py'
+      - 'frt/tests/**'
       - '.github/workflows/crawl.yml'
       - '.github/workflows/fr-retention.yml'
       - '.github/workflows/pages.yml'
@@ -59,6 +61,7 @@ jobs:
         if: ${{ github.event_name == 'push' }}
         run: |
           python -m py_compile src/oidc_rpc.py src/batch_crawl.py tests/test_sb_task_pool_transport.py tests/test_batch_crawl.py
+          python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
           python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
@@ -185,7 +188,7 @@ jobs:
           path: data/national-worker
           if-no-files-found: error
           retention-days: 3
-          compression-level: 1
+          compression-level: 0
 
   discover_once:
     name: 全台店家去重，建立 15 台共用任務池
@@ -431,7 +434,7 @@ jobs:
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
     needs: [discover_once, crawl_shard, plan_recovery, recover_shard]
-    if: ${{ always() && needs.plan_recovery.result == 'success' && (needs.plan_recovery.outputs.missing_count == '0' || needs.recover_shard.result == 'success') }}
+    if: ${{ always() && !cancelled() && needs.plan_recovery.result == 'success' && (needs.plan_recovery.outputs.missing_count == '0' || needs.recover_shard.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     concurrency:
