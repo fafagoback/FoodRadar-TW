@@ -179,11 +179,7 @@ def main():
             ("## FoodRadar 03｜儲存空間清理", "## FRT 03｜儲存空間清理"),
         ])
 
-        # The upstream mock stores HTML and text separately, unlike a browser.
-        replace_file("tests/web_interactions.cjs", [(
-            "assert.equal(element('modal-store-name').textContent,'店家');",
-            "assert.match(element('modal-store-name').innerHTML,/店家/);",
-        )])
+        # Shared FR frontend tests now verify the actual store map hyperlink.
 
         # FR-only historical Git commit test & FR-only workflow name wiring test.
         test_file = ROOT / "tests/test_incremental_checkpoint.py"
