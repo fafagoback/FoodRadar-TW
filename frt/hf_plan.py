@@ -93,7 +93,7 @@ def seed(target, receipts_dir):
     receipts = []
     weights = {}
     for batch in batches:
-        file = Path(receipts_dir)/batch/"receipt.json"
+        file = Path(receipts_dir)/("frt-hf-index-"+batch)/"receipt.json"
         receipt = json.loads(file.read_text(encoding="utf-8"))
         if (receipt.get("format") != "frt-raw-stage-receipt-v1"
                 or receipt.get("source_run") != run_id or receipt.get("batch_id") != batch
