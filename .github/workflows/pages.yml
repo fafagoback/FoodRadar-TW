@@ -23,59 +23,50 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    name: 驗證並發布正式 SQLite
+    name: 03｜60 天保留、Gemini 無損壓縮與原子發布
     if: ${{ inputs.source_run_id != '' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
-      - name: 等待獨立 02 成功結束
-        if: ${{ inputs.source_run_id != '' }}
+      - name: 確認獨立 02 全面完成
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.source_run_id }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
-          for i in {1..60}; do
-            data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
-            jq -e '.path == ".github/workflows/build-db.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$data" >/dev/null
-            if [[ $(jq -r .status <<< "$data") == completed ]]; then
-              jq -e '.conclusion == "success"' <<< "$data" >/dev/null
-              exit 0
-            fi
-            sleep 2
-          done
-          exit 1
-      - name: 取得 02 SQLite 與批次
-        if: ${{ inputs.source_run_id != '' }}
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
+          jq -e '.path == ".github/workflows/build-db.yml" and .head_branch == "main" and .status == "completed" and .conclusion == "success"' <<< "$info" >/dev/null
+      - name: 取得 DB 16 已驗證的單一 SQLite
         uses: actions/download-artifact@v4
         with:
-          name: fr-sqlite-candidate
+          name: frt-single-sqlite
           path: ${{ runner.temp }}/fr-source
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
-      - name: 準備正式 DB 發布程式
-        if: ${{ inputs.source_run_id != '' }}
+      - name: 使用釘選 FR Gemini 壓縮與 60 天保留
         run: |
           python3 frt/bootstrap.py
           python3 -m pip install -r requirements.txt
-      - name: 驗證並發布唯一 SQLite
-        if: ${{ inputs.source_run_id != '' }}
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      - name: 整理 60 天原生歷史並只編碼一次正式 SQLite
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/fr-source"
-          batch=$(cat "$dir/fr-published-batch.txt")
-          [[ "$batch" =~ ^[0-9]{14}$ ]]
-          python3 scripts/publish_relational_overlay_v9.py --file "$dir/relational-release.db" --activate --expected-batch "$batch" --report "$dir/relational-published.json"
-      - name: 保存發布報告
-        if: ${{ inputs.source_run_id != '' }}
+          python frt/prepare_release.py --working-db "$RUNNER_TEMP/fr-source/db16/working.sqlite" --plan "$RUNNER_TEMP/fr-source/frt-db-plan.json" --output data/frt-release
+      - name: 驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python frt/publish_release.py --release data/frt-release --report data/frt-release/published.json
+      - name: 保存正式壓縮及 HF 發布證據
         uses: actions/upload-artifact@v4
         with:
-          name: fr-db-publish-report
-          path: ${{ runner.temp }}/fr-source/relational-published.json
-          retention-days: 5
+          name: frt-publish-report
+          path: |
+            data/frt-release/report.json
+            data/frt-release/published.json
+            data/frt-release/state/receipt.json
+          retention-days: 14
+          if-no-files-found: error
   release:
     needs: [publish]
     if: ${{ !cancelled() && (needs.publish.result == 'success' || (inputs.source_run_id == '' && needs.publish.result == 'skipped')) }}
@@ -110,7 +101,7 @@ jobs:
         if: ${{ inputs.source_run_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: fr-published-batch
+          name: frt-single-sqlite
           path: ${{ runner.temp }}/fr-source
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
@@ -147,7 +138,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$SOURCE_RUN" ]]; then
-            export EXPECTED_BATCH=$(cat "$RUNNER_TEMP/fr-source/fr-published-batch.txt")
+            export EXPECTED_BATCH=$(jq -r .batch_id "$RUNNER_TEMP/fr-source/frt-db-plan.json")
             [[ "$EXPECTED_BATCH" =~ ^[0-9]{14}$ ]]
           fi
           batch=$(python - <<'PY'
@@ -237,21 +228,56 @@ jobs:
         with:
           artifact_name: frt-hf-sqlite-${{ github.run_attempt }}
 
-  cleanup:
-    name: 清理已被取代的 SQLite
-    needs: [release]
-    if: ${{ inputs.source_run_id != '' && needs.release.result == 'success' }}
+  smoke:
+    name: 真實 Pages 經緯度查詢、店家和商品截圖
+    needs: [publish, release]
+    if: ${{ inputs.source_run_id != '' && needs.publish.result == 'success' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: 載入 FR 清理工具
+      - name: 下載同批次 02 憑證避免驗到舊網站
+        uses: actions/download-artifact@v4
+        with:
+          name: frt-single-sqlite
+          path: ${{ runner.temp }}/fr-source
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 安裝實際 Chromium
+        run: |
+          npm install --no-save playwright@1.55.1
+          npx playwright install --with-deps chromium
+      - name: 在正式網站輸入經緯度、驗證附近店家和商品
+        run: |
+          set -euo pipefail
+          export EXPECTED_BATCH=$(jq -r .batch_id "$RUNNER_TEMP/fr-source/frt-db-plan.json")
+          node frt/tests/pages_live_smoke.cjs
+      - name: 上傳網頁實測截圖與失敗畫面
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-pages-live-screenshots
+          path: screenshots/
+          retention-days: 14
+          if-no-files-found: warn
+
+  cleanup:
+    name: 網頁實測成功後才刪除舊 SQLite、過期 Raw 和暫存
+    needs: [publish, release, smoke]
+    if: ${{ inputs.source_run_id != '' && needs.publish.result == 'success' && needs.release.result == 'success' && needs.smoke.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: 載入 HF 清理相依套件
         run: |
           python3 frt/bootstrap.py
           python3 -m pip install -r requirements-retention.txt
-      - name: 驗證清理範圍
-        run: python3 -m unittest discover -s tests -p 'test_cleanup_sqlite_previews.py' -v
-      - name: 清理不再使用的 HF SQLite
+      - name: 驗證唯一正式 .db、保留 60 天 Raw、清掉過期版本
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python3 scripts/cleanup_sqlite_previews.py --apply
+          SOURCE_RUN: ${{ inputs.source_run_id }}
+        run: python frt/hf_cleanup.py --source-run "$SOURCE_RUN" --apply

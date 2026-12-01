@@ -32,6 +32,7 @@ on:
       - 'frt/hf_cleanup.py'
       - 'frt/tests/test_hf_cleanup.py'
       - 'frt/recover_db.py'
+      - 'frt/tests/pages_live_smoke.cjs'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
