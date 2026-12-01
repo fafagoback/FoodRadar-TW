@@ -1,0 +1,19 @@
+name: FRT｜一次性接續 02（46569567442）
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/recover-pages-46569567442.yml'
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    if: ${{ github.event.head_commit.message == 'Resume FRT Pages from published run 46569567442' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 只啟動 02，保留原始 DB Run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id=46569567442
