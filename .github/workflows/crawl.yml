@@ -72,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: 一次性觸發既有 HF Raw 首次正式 DB 建置
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT: dispatch existing HF Raw bootstrap 20261201' }}
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT dispatch existing HF Raw bootstrap 20261201' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run crawl.yml --ref main -f mode=replay -f db_mode=bootstrap -f through_batch=20261130191406
