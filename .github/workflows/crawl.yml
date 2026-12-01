@@ -915,7 +915,7 @@ jobs:
           merge-multiple: false
       - name: 逐筆驗證店家、商品、歷史、SHA；不重算 Raw/價格/ABA
         run: python frt/db_16.py
-      - name: 交給 03 唯一工作中 SQLite
+      - name: 上傳已驗證 SQLite，交給 01 壓縮及 HF 發布工作機
         uses: actions/upload-artifact@v4
         with:
           name: frt-single-sqlite
