@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts"), str(ROOT / "frt")]
@@ -77,6 +78,19 @@ class TestServingDB(unittest.TestCase):
             finally:
                 state.close()
             validate(result)
+            # DB 16 produces a single working CompactStore SQLite; 03 packs it.
+            direct, report = root / "direct.db", root / "direct.json"
+            from build_serving_db import main as builder_main
+            with patch("sys.argv", ["build_serving_db.py", "--working-db", str(single),
+                                    "--output", str(direct), "--report", str(report)]):
+                builder_main()
+            validate(direct)
+            with contextlib.closing(sqlite3.connect(direct)) as a, contextlib.closing(sqlite3.connect(baseline)) as b:
+                for table in ("relational_stores", "relational_prices", "dictionary",
+                              "relational_frontend_index", "uuid_chunks", "shop_chunks", "history_chunks"):
+                    self.assertEqual(a.execute(f"SELECT * FROM {table}").fetchall(),
+                                     b.execute(f"SELECT * FROM {table}").fetchall(), table)
+            self.assertTrue(report.is_file())
             with contextlib.closing(sqlite3.connect(baseline)) as a, contextlib.closing(sqlite3.connect(result)) as b:
                 for table in ("relational_stores", "relational_prices", "dictionary", "relational_frontend_index",
                               "uuid_chunks", "shop_chunks", "history_chunks"):

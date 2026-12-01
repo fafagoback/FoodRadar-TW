@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
 
 from build_relational_db import load_checkpoint
+from compact_direct import open_collection
 from compact_web_v2 import _compact_from_source
 from compact_web_adapter import load_serving_source
 
@@ -26,13 +27,20 @@ def build_serving_db(collection, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, required=True)
+    sources = parser.add_mutually_exclusive_group(required=True)
+    sources.add_argument("--checkpoint", type=Path)
+    sources.add_argument("--working-db", type=Path, help="Verified single CompactStore SQLite from DB 16")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    state, _ = load_checkpoint(args.checkpoint)
+    if args.working_db:
+        if not args.working_db.is_file():
+            raise FileNotFoundError(args.working_db)
+        state = open_collection([args.working_db])
+    else:
+        state, _ = load_checkpoint(args.checkpoint)
     try:
         report = build_serving_db(state, args.output)
     finally:
