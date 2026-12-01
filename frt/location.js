@@ -17,12 +17,85 @@ function frtShowDataNotice(kind,error){
     :'目前無法讀取商品資料，請稍後再試或點選重新檢查資料。';
   box.classList.remove('hidden');
 }
+// Loading feedback is independent of the data query and never changes text color.
+const FRT_LOADING_IDS=['batch-time-text','stat-big-discounts','stat-max-savings',
+  'stat-new-stores','stat-total-stores','stat-new-products','stat-promotions',
+  'new-stores-counter','new-products-counter','promos-counter','global-counter','discounts-counter'];
+let frtLoading=null;
+function initFRTLoading(){
+  for(const id of FRT_LOADING_IDS){
+    const el=document.getElementById(id);
+    if(!el)continue;
+    const sync=()=>el.classList.toggle('frt-loading-text',/^(?:讀取|載入|計算)中[.…]*$/.test(el.textContent.trim()));
+    sync();
+    new MutationObserver(sync).observe(el,{childList:true,characterData:true,subtree:true});
+  }
+}
+function frtBeginLoading(mode){
+  const button=document.getElementById('btn-refresh');
+  const status=document.getElementById('frt-load-status');
+  const seconds=document.getElementById('frt-load-seconds');
+  const label=button?.querySelector('span');
+  const form=document.getElementById('frt-location-form');
+  const controls=Array.from(form?.elements||[]).map(el=>[el,el.disabled]);
+  const previous=APP_STATE.stats?.latest_batch||null;
+  const started=performance.now();
+  const message=mode==='refresh'?'更新中（保留原資料）':'讀取中';
+  if(mode==='location'){
+    document.documentElement.classList.add('frt-location-loading');
+    for(const id of FRT_LOADING_IDS.slice(0,7)){
+      const el=document.getElementById(id);
+      if(el)el.textContent='讀取中…';
+    }
+  }
+  const state={mode,previous,controls,button,label,status,seconds,started,timer:null};
+  frtLoading=state;
+  if(button){button.disabled=true;button.classList.add('frt-refresh-running');button.setAttribute('aria-busy','true');}
+  for(const [el] of controls)el.disabled=true;
+  if(status){status.textContent=message;status.classList.add('frt-loading-text');}
+  const tick=()=>{
+    const elapsed=Math.floor((performance.now()-started)/1000);
+    if(seconds)seconds.textContent='（'+elapsed+' 秒）';
+    if(label)label.textContent=(mode==='refresh'?'更新中':'讀取中')+'（'+elapsed+' 秒）';
+  };
+  tick();state.timer=setInterval(tick,1000);
+  return state;
+}
+function frtEndLoading(state,ok){
+  clearInterval(state.timer);
+  if(frtLoading!==state)return;
+  frtLoading=null;
+  document.documentElement.classList.remove('frt-location-loading');
+  const {button,label,status,seconds,controls,mode,previous}=state;
+  const success=ok===true&&!window.__FR_LAST_LOAD_ERROR__;
+  const same=success&&mode==='refresh'&&previous&&previous===APP_STATE.stats?.latest_batch;
+  if(button){button.disabled=false;button.classList.remove('frt-refresh-running');button.removeAttribute('aria-busy');}
+  for(const [el,disabled] of controls)el.disabled=disabled;
+  if(label)label.textContent=RELEASE_AVAILABLE?'有新資料':'更新資料';
+  if(status){
+    status.classList.remove('frt-loading-text');
+    status.textContent=success?(same?'已是最新資料':mode==='refresh'?'更新完成':'讀取完成'):(mode==='refresh'?'更新失敗，請重試':'讀取失敗，請重試');
+  }
+  if(seconds)seconds.textContent='';
+  // A refresh error may occur after partial stats are rendered. Restore the
+  // last complete snapshot rather than leaving a mixed-batch dashboard.
+  if(!success&&mode==='refresh'&&hasDashboardSnapshot())restoreDashboardSnapshot();
+}
+async function frtRunDashboard(task,mode){
+  const state=frtBeginLoading(mode);
+  let ok=false;
+  try{ok=await task();return ok;}
+  finally{frtEndLoading(state,ok);}
+}
 function initFRTLocation(){
   const form=document.getElementById('frt-location-form');
   const lat=document.getElementById('frt-lat'),lon=document.getElementById('frt-lon'),radius=document.getElementById('frt-radius');
   const status=document.getElementById('frt-location-status');
   const locate=document.getElementById('frt-geolocate');
   const key='frt-location-v1';
+  const tabKey='frt-location-tab-v1';
+  const remember=document.getElementById('frt-remember-location');
+  initFRTLoading();
   const valid=(a,b,r)=>[a,b,r].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&r>=0.1&&r<=100;
   function sync(){
     const f=APP_STATE.locationFilter;
@@ -33,9 +106,23 @@ function initFRTLocation(){
     status.textContent='';
   }
   try{
-    const f=JSON.parse(localStorage.getItem(key)||'null');
+    const saved=JSON.parse(localStorage.getItem(key)||'null');
+    const tab=JSON.parse(sessionStorage.getItem(tabKey)||'null');
+    remember.checked=Boolean(saved?.enabled&&valid(saved.latitude,saved.longitude,saved.radiusKm));
+    const f=tab?.enabled&&valid(tab.latitude,tab.longitude,tab.radiusKm)?tab:saved;
     if(f?.enabled&&valid(f.latitude,f.longitude,f.radiusKm))APP_STATE.locationFilter=f;
   }catch{}
+  function saveLocation(f){
+    try{sessionStorage.setItem(tabKey,JSON.stringify(f));}catch{}
+    try{
+      if(remember.checked)localStorage.setItem(key,JSON.stringify(f));
+      else localStorage.removeItem(key);
+    }catch{}
+  }
+  remember.addEventListener('change',()=>{
+    if(frtHasLocation())saveLocation(APP_STATE.locationFilter);
+    else if(!remember.checked){try{localStorage.removeItem(key);}catch{}}
+  });
   sync();
   if(window.FRT_DATA_PENDING)frtShowDataNotice('pending');
   document.getElementById('frt-data-retry')?.addEventListener('click',()=>window.location.reload());
@@ -46,23 +133,24 @@ function initFRTLocation(){
   }
   let changing=false;
   async function apply(next){
-    if(changing||!next.enabled||!valid(next.latitude,next.longitude,next.radiusKm))return;
+    if(changing||frtLoading||!next.enabled||!valid(next.latitude,next.longitude,next.radiusKm))return;
     // Applying the same valid location must not clear working views or query again.
     const current=APP_STATE.locationFilter;
     if(current?.enabled&&current.latitude===next.latitude&&current.longitude===next.longitude&&
       current.radiusKm===next.radiusKm&&APP_STATE.loadedTabs.has('tab-discounts')&&
       !window.__FR_LAST_LOAD_ERROR__&&!window.FRT_DATA_PENDING){
-      feedback('經緯度已記住，沿用目前資料。');
+      saveLocation(next);
+      feedback('已搜尋相同範圍，沿用目前資料。');
       return;
     }
     changing=true;
     feedback('');
     for(const el of form.elements)el.disabled=true;
     APP_STATE.locationFilter=next;
-    try{localStorage.setItem(key,JSON.stringify(next));}catch{}
+    saveLocation(next);
     sync();
     if(window.FRT_DATA_PENDING){
-      feedback('正式資料尚未發布，經緯度已記住。');
+      feedback('正式資料尚未發布，已設定搜尋位置。');
       changing=false;for(const el of form.elements)el.disabled=false;
       return;
     }
@@ -71,11 +159,15 @@ function initFRTLocation(){
     ++promotionsRequestSequence;++globalSearchSequence;
     APP_STATE.loadedTabs.clear();
     try{
-      const ok=await loadDashboardData();
-      const active=APP_STATE.currentTab;
-      const loader={'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts}[active];
-      if(ok!==false&&loader&&(await loader(1))!==false)APP_STATE.loadedTabs.add(active);
-      if(ok===false){feedback('資料暫時無法取得');if(document.getElementById('frt-data-notice')?.classList.contains('hidden'))frtShowDataNotice('error');}else if(!window.__FR_LAST_LOAD_ERROR__)frtShowDataNotice(null);
+      const ok=await frtRunDashboard(async()=>{
+        const loaded=await loadDashboardData();
+        if(loaded!==true)return false;
+        const active=APP_STATE.currentTab;
+        const loader={'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts}[active];
+        if(loader){if((await loader(1))!==true)return false;APP_STATE.loadedTabs.add(active);}
+        return true;
+      },'location');
+      if(ok!==true){feedback('資料暫時無法取得');if(document.getElementById('frt-data-notice')?.classList.contains('hidden'))frtShowDataNotice('error');}else if(!window.__FR_LAST_LOAD_ERROR__)frtShowDataNotice(null);
     }finally{
       changing=false;for(const el of form.elements)el.disabled=false;
     }
@@ -87,7 +179,7 @@ function initFRTLocation(){
     apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
   });
   locate.addEventListener('click',()=>{
-    if(changing)return;
+    if(changing||frtLoading)return;
     if(!navigator.geolocation){feedback('此瀏覽器不支援定位，請手動輸入經緯度。');return;}
     locate.disabled=true;
     feedback('正在取得目前位置…');
@@ -96,7 +188,7 @@ function initFRTLocation(){
       const a=Number(position.coords.latitude.toFixed(6));
       const b=Number(position.coords.longitude.toFixed(6));
       const r=radius.valueAsNumber;
-      if(changing)return;
+      if(changing||frtLoading)return;
       if(!valid(a,b,r)){feedback('請輸入有效的搜尋半徑（0.1–100 公里）。');return;}
       lat.value=a;lon.value=b;
       apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
