@@ -58,11 +58,18 @@ class WorkflowParity(unittest.TestCase):
             self.assertEqual(reset["jobs"]["reset"]["if"],
                              "${{ github.event.head_commit.message == 'FRT_RESET_OBSOLETE_DB_20261201' }}")
             names.remove(maintenance)
-        self.assertEqual(names, ["crawl.yml", "fr-retention.yml", "pages.yml"])
+        self.assertEqual(names, ["build-db.yml", "crawl.yml", "fr-retention.yml", "pages.yml"])
 
     def test_01_crawl_keeps_fr_pipeline_with_ue_discovery_only(self):
         upstream = load("crawl.yml", upstream=True)["jobs"]
-        frt = load("crawl.yml")["jobs"]
+        crawl = load("crawl.yml")
+        build = load("build-db.yml")
+        self.assertEqual(build["on"]["workflow_run"]["workflows"], [crawl["name"]])
+        self.assertNotIn("db_workers", crawl["jobs"])
+        self.assertNotIn("crawl_shard", build["jobs"])
+        self.assertIn("fr-db-source", str(build["jobs"]["db_plan"]))
+        frt = {**crawl["jobs"], **build["jobs"]}
+        frt.pop("raw_gate")
         self.assertEqual(set(frt) - set(upstream), {"discovery_plan", "national_discovery_workers", "resume_finalizers", "resume_gaps_plan", "resume_gaps_workers"})
         self.assertEqual(set(upstream) - set(frt), set())
 
@@ -83,13 +90,9 @@ class WorkflowParity(unittest.TestCase):
                 f"FRT {name} diverges from canonical FR",
             )
 
-        # db_plan adds only frt/test_adapter.py to the compatibility check step
-        db_plan = strip_bootstrap_and_depth(frt["db_plan"])
-        for step in db_plan["steps"]:
-            if step.get("name") == "每批 DB 前驗證跨店共用與未來 State 相容性":
-                self.assertIn("frt -p 'test_adapter.py'", step["run"])
-                step["run"] = step["run"].replace("python -m unittest discover -s frt -p 'test_adapter.py' -v\n", "")
-        self.assertEqual(db_plan, upstream["db_plan"])
+        self.assertIn("github.event.workflow_run.id", str(frt["db_plan"]))
+        self.assertIn("scripts/db_stage_hf.py", str(frt["db_plan"]))
+        self.assertIn("scripts/db_stage_plan.py", str(frt["db_plan"]))
 
         # FRT continuation is a narrowly-scoped extra entry to the very same
         # stage-17 publisher. It must not replace the canonical DB steps.
@@ -159,6 +162,9 @@ class WorkflowParity(unittest.TestCase):
         self.assertIn("DB_RESUME", gate["env"])
         self.assertIn('DB_RESUME DB_MERGE', gate["steps"][0]["run"])
         self.assertIn("gh workflow run pages.yml", str(gate))
+        gate["needs"] = copy.deepcopy(up_gate["needs"])
+        gate["steps"][-1]["name"] = up_gate["steps"][-1]["name"]
+        gate["name"] = up_gate["name"]
         gate["if"] = up_gate["if"]
         gate["env"] = copy.deepcopy(up_gate["env"])
         gate["steps"][0]["run"] = up_gate["steps"][0]["run"]
@@ -185,11 +191,11 @@ class WorkflowParity(unittest.TestCase):
         up_pages = load("pages.yml", upstream=True)
         frt_pages = load("pages.yml")
         self.assertNotIn("workflow_run", frt_pages["on"])
-        self.assertEqual(frt_pages["on"]["workflow_dispatch"], up_pages["on"]["workflow_dispatch"])
+        self.assertEqual(set(frt_pages["on"]["workflow_dispatch"]["inputs"]), {"source_run_id"})
         self.assertEqual(frt_pages["permissions"], up_pages["permissions"])
         self.assertIn("source_run_id", frt_pages["on"]["workflow_dispatch"]["inputs"])
         self.assertNotIn(".github/workflows/pages.yml", frt_pages["on"]["push"]["paths"])
-        self.assertIn("gh workflow run pages.yml", str(load("crawl.yml")["jobs"]["final_gate"]))
+        self.assertIn("gh workflow run pages.yml", str(load("build-db.yml")["jobs"]["final_gate"]))
         self.assertIn("gh workflow run fr-retention.yml", str(frt_pages["jobs"]["release"]))
         frt_rel = copy.deepcopy(frt_pages["jobs"]["release"])
         up_rel = copy.deepcopy(up_pages["jobs"]["release"])
@@ -216,6 +222,11 @@ class WorkflowParity(unittest.TestCase):
                 )
                 self.assertEqual(step.get("env"), canonical.get("env"))
                 step["run"] = canonical["run"]
+        for step, canonical in zip(frt_rel["steps"], up_rel["steps"], strict=True):
+            if ".github/workflows/build-db.yml" in step.get("run", ""):
+                step["run"] = step["run"].replace(".github/workflows/build-db.yml", ".github/workflows/crawl.yml")
+            if step.get("name") in {"等待獨立 02 成功結束", "取得 02 正式批次"}:
+                step["name"] = canonical["name"]
         self.assertEqual(normalize_common(frt_rel), up_rel)
 
         # 03 fr-retention.yml

@@ -10,12 +10,13 @@ This is **FoodRadar with nationwide Taiwan coordinates and independent storage**
 - `data/seeds/taiwan_scan_points_3km_land_only.csv` is the 1,558-point nationwide scan grid.
 - `frt/national_discovery.py` is the **only FRT functional adapter**: 15 discovery workers scan the 1,558 coordinates via FR's `scan_single_point` and `worker_threads.run_fixed` (fixed max 8 threads), deduplicate by canonical UUID, and emit `foodradar-shared-feed-v1`. From `dynamic_crawl.py init` onward, FR's unified crawl, `stream_ingest.py`, 15-worker DB stage, `frt/build_serving_db.py`, `publish_relational_overlay_v9.py`, Pages deploy, and 60-day retention share FR code.
 - FRT resources: Hugging Face `hub-google/Foodradar-TW` (`Raw/`, `State/current/`, `DB/current.json`), `frt-task-pool` / shared OIDC `foodradar-db-pool`, and GitHub Pages (`https://fafagoback.github.io/FoodRadar-TW/`).
-- **Three production workflows only**:
-  1. `FRT 01｜全台資料爬取與更新` (`.github/workflows/crawl.yml`)
-  2. `FRT 02｜網站部署` (`.github/workflows/pages.yml`)
-  3. `FRT 03｜儲存空間清理` (`.github/workflows/fr-retention.yml`)
+- **Production workflow entry points**:
+  1. `FRT 01｜全台資料爬取` (`.github/workflows/crawl.yml`)
+  2. `FRT 02｜SQLite DB 製作` (`.github/workflows/build-db.yml`)
+  3. `FRT 02｜網站部署` (`.github/workflows/pages.yml`)
+  4. `FRT 03｜儲存空間清理` (`.github/workflows/fr-retention.yml`)
 
-01 explicitly dispatches 02 with `source_run_id`; 02 waits for the successful 01 and checks its published batch, then explicitly dispatches 03 with its own run ID. 03 checks the successful upstream deployment before cleanup. All three remain independent workflows; offline verification does not dispatch 02.
+02 runs after a successful 01 and reads its verified HF Raw receipt. The publishing workflow receives the completed DB build run and checks its released batch before deploying.
 
 **Production SQLite:** FRT calls `frt/build_serving_db.py` directly. This selects the Gemini compact-web-v2 v3 format and uses the pinned FR encoder with the verified nationwide checkpoint as its input. The publisher validates the resulting single SQLite before activation.
 

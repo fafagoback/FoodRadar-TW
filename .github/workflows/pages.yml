@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: '01 正式爬蟲 Run ID（留空只部署網站）'
+        description: '02 正式 DB Run ID（留空只部署網站）'
         type: string
         required: false
   push:
@@ -32,7 +32,7 @@ jobs:
     steps:
       - name: 取得網站程式
         uses: actions/checkout@v4
-      - name: 等待獨立 01 成功結束
+      - name: 等待獨立 02 成功結束
         if: ${{ inputs.source_run_id != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,7 +42,7 @@ jobs:
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
           for i in {1..60}; do
             data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
-            jq -e '.path == ".github/workflows/crawl.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$data" >/dev/null
+            jq -e '.path == ".github/workflows/build-db.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$data" >/dev/null
             if [[ $(jq -r .status <<< "$data") == completed ]]; then
               jq -e '.conclusion == "success"' <<< "$data" >/dev/null
               exit 0
@@ -50,7 +50,7 @@ jobs:
             sleep 2
           done
           exit 1
-      - name: 取得 01 正式批次
+      - name: 取得 02 正式批次
         if: ${{ inputs.source_run_id != '' }}
         uses: actions/download-artifact@v4
         with:
