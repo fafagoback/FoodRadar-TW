@@ -6,6 +6,8 @@ on:
     paths:
       - 'config.json'
       - 'frt/bootstrap.py'
+      - 'frt/national_discovery.py'
+      - 'frt/tests/**'
       - '.github/workflows/crawl.yml'
       - '.github/workflows/fr-retention.yml'
       - '.github/workflows/pages.yml'
@@ -18,10 +20,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'crawl=爬蟲與 DB；replay=既有 HF Raw 建 DB；verify=離線驗證'
+        description: 'crawl=爬蟲與 DB；resume=接續第16台；replay=既有 HF Raw 建 DB；rebuild_db=State 重建；verify=離線驗證'
         type: choice
         required: true
-        options: [crawl, replay, verify]
+        options: [crawl, resume, replay, rebuild_db, verify]
+        default: crawl
+      source_run_id:
+        description: 'resume 的原始 01 Run ID'
+        type: string
+        required: false
       db_mode:
         description: 'auto/首建/增量'
         type: choice
@@ -59,6 +66,7 @@ jobs:
         if: ${{ github.event_name == 'push' }}
         run: |
           python -m py_compile src/oidc_rpc.py src/batch_crawl.py tests/test_sb_task_pool_transport.py tests/test_batch_crawl.py
+          python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
           python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
@@ -185,7 +193,7 @@ jobs:
           path: data/national-worker
           if-no-files-found: error
           retention-days: 3
-          compression-level: 1
+          compression-level: 0
 
   discover_once:
     name: 全台店家去重，建立 15 台共用任務池
@@ -431,7 +439,7 @@ jobs:
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
     needs: [discover_once, crawl_shard, plan_recovery, recover_shard]
-    if: ${{ always() && needs.plan_recovery.result == 'success' && (needs.plan_recovery.outputs.missing_count == '0' || needs.recover_shard.result == 'success') }}
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || (needs.plan_recovery.result == 'success' && (needs.plan_recovery.outputs.missing_count == '0' || needs.recover_shard.result == 'success'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     concurrency:
@@ -464,6 +472,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: "${{ secrets.HF_TOKEN }}"
           HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
+          RESUME_SOURCE: ${{ inputs.mode == 'resume' && inputs.source_run_id || '' }}
+          RESUME_MODE: ${{ inputs.mode == 'resume' && '1' || '0' }}
         run: |
           set -euo pipefail
           df -h
@@ -471,15 +481,26 @@ jobs:
             sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
             df -h
           fi
-          python src/stream_ingest.py
+          if [[ "$RESUME_MODE" == 1 ]]; then
+            [[ "$RESUME_SOURCE" =~ ^[0-9]+$ && "$RESUME_SOURCE" != "$GITHUB_RUN_ID" ]]
+            python src/stream_ingest.py --source-run-id "$RESUME_SOURCE"
+          else
+            python src/stream_ingest.py
+          fi
           df -h
 
       - name: 核對同一 Run 已驗證來源、SHA 與批次
         id: receipt
         env:
-          SOURCE_RUN: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.mode == 'resume' && inputs.source_run_id || github.run_id }}
           SOURCE_SHA: ${{ github.sha }}
-        run: python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          if [[ "$SOURCE_RUN" != "$GITHUB_RUN_ID" ]]; then
+            SOURCE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq .head_sha)
+          fi
+          python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
       - name: 在同一 Run 保存來源憑證（供 DB 第 00 台）
         uses: actions/upload-artifact@v4
         with:
@@ -529,7 +550,7 @@ jobs:
   db_plan:
     needs: [ingest]
     name: 00｜核對 HF Raw 與既有 State（不重新爬取）
-    if: ${{ always() && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'replay')) }}
+    if: ${{ always() && !cancelled() && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.plan.outputs.active }}
@@ -544,27 +565,36 @@ jobs:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
       - name: 核對同一次 01 已封存 HF Raw 的憑證
-        if: ${{ inputs.mode != 'replay' }}
+        if: ${{ inputs.mode != 'replay' && inputs.mode != 'rebuild_db' }}
         uses: actions/download-artifact@v4
         with:
           name: fr-db-source
           path: data/source-receipt
       - name: 驗證本 Run 的 Raw 憑證與 Git Commit
-        if: ${{ inputs.mode != 'replay' }}
+        if: ${{ inputs.mode != 'replay' && inputs.mode != 'rebuild_db' }}
         env:
-          SOURCE_RUN: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.mode == 'resume' && inputs.source_run_id || github.run_id }}
           SOURCE_SHA: ${{ github.sha }}
-        run: python scripts/db_stage_source.py --path data/source-receipt/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          if [[ "$SOURCE_RUN" != "$GITHUB_RUN_ID" ]]; then
+            SOURCE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq .head_sha)
+          fi
+          python scripts/db_stage_source.py --path data/source-receipt/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
       - name: 從既有 HF Raw 選擇首建或未入庫增量
         id: plan
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           MODE: ${{ inputs.db_mode || 'auto' }}
-          THROUGH: ${{ inputs.through_batch || '' }}
+          THROUGH: ${{ inputs.mode == 'replay' && inputs.through_batch || needs.ingest.outputs.batch_id }}
+          RUN_MODE: ${{ inputs.mode || 'crawl' }}
         run: |
           set -euo pipefail
           case "$MODE" in auto|bootstrap|incremental) ;; *) exit 1;; esac
-          if [[ -n "$THROUGH" ]]; then
+          if [[ "$RUN_MODE" == rebuild_db ]]; then
+            python src/fr_db/hf_plan.py plan --rebuild
+          elif [[ -n "$THROUGH" ]]; then
             python src/fr_db/hf_plan.py plan --mode "$MODE" --through-batch "$THROUGH"
           else
             python src/fr_db/hf_plan.py plan --mode "$MODE"
@@ -686,6 +716,7 @@ jobs:
         with:
           name: ${{ steps.receipt.outputs.artifact }}
           path: data/db-worker-upload/
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: 上傳完成後才確認 Supabase 任務
@@ -753,6 +784,7 @@ jobs:
         with:
           name: ${{ steps.receipt.outputs.artifact }}
           path: data/db-worker-upload/
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: 暫存成果上傳後確認店家
@@ -824,8 +856,8 @@ jobs:
           if-no-files-found: error
   final_gate:
     name: 01｜HF 正式 SQLite 完成後才啟動網站 02
-    needs: [db_plan, db_merge]
-    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
+    needs: [discover_once, plan_recovery, ingest, db_plan, db_workers, db_recovery_workers, db_merge]
+    if: ${{ always() && !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
     steps:
       - name: 本 Run SQLite 驗證及發布成功才進行 Pages
@@ -834,9 +866,23 @@ jobs:
           PLAN: ${{ needs.db_plan.result }}
           ACTIVE: ${{ needs.db_plan.outputs.active }}
           PUBLISH: ${{ needs.db_merge.result }}
+          DISCOVERY: ${{ needs.discover_once.result }}
+          RECOVERY_PLAN: ${{ needs.plan_recovery.result }}
+          INGEST: ${{ needs.ingest.result }}
+          DB_WORKERS: ${{ needs.db_workers.result }}
+          DB_RECOVERY_WORKERS: ${{ needs.db_recovery_workers.result }}
+          RUN_MODE: ${{ inputs.mode || 'crawl' }}
         run: |
           set -euo pipefail
           [[ "$PLAN" == success ]] || { echo "::error::DB 計畫失敗"; exit 1; }
+          if [[ "$RUN_MODE" == crawl ]]; then
+            [[ "$DISCOVERY" == success && "$RECOVERY_PLAN" == success && "$INGEST" == success ]]
+          elif [[ "$RUN_MODE" == resume ]]; then
+            [[ "$INGEST" == success ]]
+          fi
+          if [[ "$ACTIVE" == true && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
+            echo "::error::DB 工作機及接手失敗"; exit 1
+          fi
           if [[ "$ACTIVE" == false ]]; then
             echo "無新 HF Raw，維持現有正式 SQLite" >> "$GITHUB_STEP_SUMMARY"
             exit 0
