@@ -66,8 +66,11 @@ def load_shop(sid, index, read_range):
     if offset < 0 or size <= 0:
         raise ValueError("Unsafe store state range")
     compressed = read_range(offset, size)
-    with zstd.ZstdDecompressor().stream_reader(io.BytesIO(compressed)) as reader:
-        decoded = reader.read()
+    try:
+        with zstd.ZstdDecompressor().stream_reader(io.BytesIO(compressed)) as reader:
+            decoded = reader.read()
+    except zstd.ZstdError as error:
+        raise ValueError("Incremental store state checksum mismatch: corrupted zstd frame") from error
     if hash_bytes(decoded) != sha:
         raise ValueError("Incremental store state checksum mismatch")
     data = json.loads(decoded)
