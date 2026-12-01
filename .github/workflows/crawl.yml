@@ -890,9 +890,12 @@ jobs:
         run: python frt/db_worker.py finalize --index "$INDEX"
 
   db_merge:
-    name: DB 16｜只驗證店家成果並寫入單一 SQLite
-    needs: [db_seed, db_workers, db_recovery_plan, db_recovery_workers]
-    if: ${{ always() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success') }}
+    name: DB 16｜驗收、合併、壓縮及 HF 發布
+    needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers]
+    if: ${{ always() && !cancelled() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success') }}
+    concurrency:
+      group: foodradar-database-publisher
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -915,58 +918,35 @@ jobs:
           merge-multiple: false
       - name: 逐筆驗證店家、商品、歷史、SHA；不重算 Raw/價格/ABA
         run: python frt/db_16.py
-      - name: 上傳已驗證 SQLite，交給 01 壓縮及 HF 發布工作機
-        uses: actions/upload-artifact@v4
-        with:
-          name: frt-single-sqlite
-          path: |
-            data/db16/working.sqlite
-            data/db16/report.json
-            data/frt-db-plan.json
-          retention-days: 7
-          if-no-files-found: error
-
-  db_publish:
-    needs: [db_plan, db_merge]
-    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_merge.result == 'success' }}
-    concurrency:
-      group: foodradar-database-publisher
-      cancel-in-progress: false
-    name: 01｜60 天保留、Gemini 壓縮與 HF 單一 SQLite 發布
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v4
-      - name: 取得 DB 16 已驗證的單一 SQLite
-        uses: actions/download-artifact@v4
-        with:
-          name: frt-single-sqlite
-          path: ${{ runner.temp }}/fr-source
-      - name: 使用釘選 FR Gemini 壓縮與 60 天保留
-        run: |
-          python3 frt/bootstrap.py
-          python3 -m pip install -r requirements.txt
-      - name: 整理 60 天原生歷史並只編碼一次正式 SQLite
+      - name: 清除已驗證且已合併的本機工作機暫存檔
         run: |
           set -euo pipefail
-          python frt/prepare_release.py --working-db "$RUNNER_TEMP/fr-source/db16/working.sqlite" --plan "$RUNNER_TEMP/fr-source/frt-db-plan.json" --output data/frt-release
+          test -s data/db16/working.sqlite
+          test -s data/db16/report.json
+          rm -rf -- data/db-artifacts
+          df -h .
+      - name: 整理 60 天歷史、建立增量索引及壓縮正式 SQLite
+        run: |
+          set -euo pipefail
+          python frt/prepare_release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
+          cp data/db16/report.json data/frt-release/db16-report.json
       - name: 驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python frt/publish_release.py --release data/frt-release --report data/frt-release/published.json
-      - name: 保存正式壓縮及 HF 發布證據
+      - name: 保存 DB16 驗收、正式壓縮及 HF 發布證據
         uses: actions/upload-artifact@v4
         with:
           name: frt-publish-report
           path: |
+            data/frt-release/db16-report.json
             data/frt-release/report.json
             data/frt-release/published.json
             data/frt-release/state/receipt.json
           retention-days: 14
           if-no-files-found: error
+
   final_gate:
     name: 01｜HF 正式 SQLite 完成後才啟動網站 02
-    needs: [db_plan, db_publish]
+    needs: [db_plan, db_merge]
     if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
     steps:
@@ -975,7 +955,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.db_plan.result }}
           ACTIVE: ${{ needs.db_plan.outputs.active }}
-          PUBLISH: ${{ needs.db_publish.result }}
+          PUBLISH: ${{ needs.db_merge.result }}
         run: |
           set -euo pipefail
           [[ "$PLAN" == success ]] || { echo "::error::DB 計畫失敗"; exit 1; }

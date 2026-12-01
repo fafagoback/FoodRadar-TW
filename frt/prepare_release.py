@@ -1,4 +1,4 @@
-"""FRT Workflow 03: deterministic 60-day retention + one Gemini serving DB.
+"""FRT Workflow 01 / DB16: deterministic 60-day retention + one compact serving DB.
 
 No per-run compression experiments or arbitrary capacity target.
 """

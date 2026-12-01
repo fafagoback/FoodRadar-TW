@@ -33,7 +33,7 @@ class WorkflowParity(unittest.TestCase):
         crawl=load("crawl.yml")
         jobs=crawl["jobs"]
         self.assertTrue({"db_plan","raw_index","db_seed","db_workers",
-            "db_recovery_plan","db_recovery_workers","db_merge","db_publish","final_gate"}.issubset(jobs))
+            "db_recovery_plan","db_recovery_workers","db_merge","final_gate"}.issubset(jobs))
         self.assertEqual([int(n) for n in jobs["db_workers"]["strategy"]["matrix"]["index"]],
                          list(range(1,16)))
         self.assertEqual(jobs["db_workers"]["strategy"]["max-parallel"],"15")
@@ -63,7 +63,30 @@ class WorkflowParity(unittest.TestCase):
         self.assertIn("python frt/db_worker.py finalize",str(jobs["db_workers"]))
         self.assertIn("python frt/recover_db.py",str(jobs["db_recovery_plan"]))
         self.assertIn("python frt/db_16.py",str(jobs["db_merge"]))
-        self.assertIn("frt-single-sqlite",str(jobs["db_merge"]))
+        self.assertNotIn("db_publish",jobs)
+        self.assertNotIn("frt-single-sqlite",str(crawl))
+        self.assertTrue(jobs["db_merge"]["name"].startswith("DB 16｜"))
+        self.assertEqual(jobs["db_merge"]["concurrency"]["group"],"foodradar-database-publisher")
+        self.assertIn("!cancelled()",jobs["db_merge"]["if"])
+        self.assertIn("needs.db_plan.outputs.active == 'true'",jobs["db_merge"]["if"])
+        self.assertEqual(jobs["final_gate"]["needs"],["db_plan","db_merge"])
+        self.assertEqual(jobs["final_gate"]["steps"][0]["env"]["PUBLISH"],"${{ needs.db_merge.result }}")
+        commands="\n".join(step.get("run","") for step in jobs["db_merge"]["steps"])
+        for command in ("python frt/db_16.py","rm -rf -- data/db-artifacts",
+                        "python frt/prepare_release.py","python frt/publish_release.py"):
+            self.assertEqual(commands.count(command),1)
+        positions=[commands.index(command) for command in (
+            "python frt/db_16.py","rm -rf -- data/db-artifacts",
+            "python frt/prepare_release.py","python frt/publish_release.py")]
+        self.assertEqual(positions,sorted(positions))
+        self.assertIn("--working-db data/db16/working.sqlite",commands)
+        self.assertIn("--plan data/frt-db-plan.json",commands)
+        self.assertIn("frt-publish-report",str(jobs["db_merge"]))
+        upstream=load("crawl.yml",upstream=True)["jobs"]
+        self.assertNotIn("db_publish",upstream)
+        upstream_commands="\n".join(step.get("run","") for step in upstream["db_merge"]["steps"])
+        self.assertIn("db_stage_merge.py",upstream_commands)
+        self.assertIn("publish_relational_overlay_v9.py",upstream_commands)
         self.assertIn("gh workflow run pages.yml",str(jobs["final_gate"]))
         self.assertNotIn("db_stage_merge.py",str(crawl))
         self.assertNotIn("db_stage_worker.py worker",str(crawl))
@@ -98,8 +121,8 @@ class WorkflowParity(unittest.TestCase):
         self.assertNotIn("frt/prepare_release.py",str(pages))
         self.assertNotIn("frt/hf_cleanup.py",str(pages))
         crawl=load("crawl.yml")
-        self.assertIn("frt/prepare_release.py",str(crawl["jobs"]["db_publish"]))
-        self.assertIn("frt/publish_release.py",str(crawl["jobs"]["db_publish"]))
+        self.assertIn("frt/prepare_release.py",str(crawl["jobs"]["db_merge"]))
+        self.assertIn("frt/publish_release.py",str(crawl["jobs"]["db_merge"]))
         self.assertIn("gh workflow run pages.yml",str(crawl["jobs"]["final_gate"]))
         self.assertIn("frt/hf_cleanup.py",str(load("fr-retention.yml")))
         builder=(ROOT/"frt"/"prepare_release.py").read_text(encoding="utf-8")
