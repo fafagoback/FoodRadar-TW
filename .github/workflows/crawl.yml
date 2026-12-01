@@ -9,6 +9,8 @@ on:
       - 'frt/build_serving_db.py'
       - 'frt/tests/test_serving_db.py'
       - 'frt/db_store_result.py'
+      - 'frt/raw_store_input.py'
+      - 'frt/tests/test_raw_store_input.py'
       - 'frt/tests/test_db_store_result.py'
       - '.github/workflows/crawl.yml'
       - '.github/workflows/build-db.yml'
@@ -59,6 +61,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
           python -m unittest discover -s frt/tests -p 'test_serving_db.py' -v
           python -m unittest discover -s frt/tests -p 'test_db_store_result.py' -v
+          python -m unittest discover -s frt/tests -p 'test_raw_store_input.py' -v
           python -m unittest discover -s frt -p 'test_workflow_parity.py' -v
       - name: 全量離線驗收
         if: ${{ github.event_name != 'push' }}
