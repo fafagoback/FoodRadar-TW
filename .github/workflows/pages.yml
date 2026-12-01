@@ -36,8 +36,18 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
-          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
-          jq -e '.path == ".github/workflows/build-db.yml" and .head_branch == "main" and .status == "completed" and .conclusion == "success"' <<< "$info" >/dev/null
+          # 02 dispatches 03 from its final job, so 02 may still be finishing.
+          for i in {1..120}; do
+            info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
+            jq -e '.path == ".github/workflows/build-db.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$info" >/dev/null
+            if [[ $(jq -r .status <<< "$info") == completed ]]; then
+              jq -e '.conclusion == "success"' <<< "$info" >/dev/null
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "02 final gate did not finish; refuse HF production publish" >&2
+          exit 1
       - name: 取得 DB 16 已驗證的單一 SQLite
         uses: actions/download-artifact@v4
         with:
