@@ -28,6 +28,9 @@ on:
       - 'frt/db_16.py'
       - 'frt/tests/test_db_16.py'
       - 'frt/prepare_release.py'
+      - 'frt/publish_release.py'
+      - 'frt/hf_cleanup.py'
+      - 'frt/tests/test_hf_cleanup.py'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
