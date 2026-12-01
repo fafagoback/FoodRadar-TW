@@ -147,7 +147,9 @@ class WorkflowParity(unittest.TestCase):
         expected_run = canonical_step["run"].replace(previous_builder, production_builder)
         self.assertEqual(builder_step["run"], expected_run.replace(" --defer-final-validation", ""))
         builder_step["run"] = canonical_step["run"]
-        self.assertEqual(db_merge, up_merge)
+        self.assertIn("data/relational-release.db", str(db_merge))
+        self.assertNotIn("--activate", str(db_merge))
+        self.assertIn("publish_relational_overlay_v9.py", str(load("pages.yml")["jobs"]["publish"]))
 
         gate = strip_bootstrap_and_depth(frt["final_gate"])
         up_gate = upstream["final_gate"]
@@ -225,8 +227,10 @@ class WorkflowParity(unittest.TestCase):
         for step, canonical in zip(frt_rel["steps"], up_rel["steps"], strict=True):
             if ".github/workflows/build-db.yml" in step.get("run", ""):
                 step["run"] = step["run"].replace(".github/workflows/build-db.yml", ".github/workflows/crawl.yml")
-            if step.get("name") in {"等待獨立 02 成功結束", "取得 02 正式批次"}:
+            if step.get("name") in {"等待獨立 02 成功結束", "取得 02 SQLite 與批次"}:
                 step["name"] = canonical["name"]
+        self.assertEqual(frt_rel.pop("needs"), ["publish"])
+        self.assertIn("needs.publish.result", frt_rel.pop("if"))
         self.assertEqual(normalize_common(frt_rel), up_rel)
 
         # 03 fr-retention.yml

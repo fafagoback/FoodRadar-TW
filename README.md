@@ -13,10 +13,10 @@ This is **FoodRadar with nationwide Taiwan coordinates and independent storage**
 - **Production workflow entry points**:
   1. `FRT 01｜全台資料爬取` (`.github/workflows/crawl.yml`)
   2. `FRT 02｜SQLite DB 製作` (`.github/workflows/build-db.yml`)
-  3. `FRT 02｜網站部署` (`.github/workflows/pages.yml`)
+  3. `FRT 03｜SQLite 發布與網站部署` (`.github/workflows/pages.yml`)
   4. `FRT 03｜儲存空間清理` (`.github/workflows/fr-retention.yml`)
 
-02 runs after a successful 01 and reads its verified HF Raw receipt. The publishing workflow receives the completed DB build run and checks its released batch before deploying.
+02 runs after a successful 01 and reads its verified HF Raw receipt. 03 downloads the SQLite from the successful 02 run, verifies and publishes it, then checks the active batch before deploying.
 
 **Production SQLite:** FRT calls `frt/build_serving_db.py` directly. This selects the Gemini compact-web-v2 v3 format and uses the pinned FR encoder with the verified nationwide checkpoint as its input. The publisher validates the resulting single SQLite before activation.
 

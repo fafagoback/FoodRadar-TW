@@ -447,32 +447,26 @@ jobs:
       - name: 使用本機 State 直接製作最終 Compact SQLite
         run: |
           python frt/build_serving_db.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json
-      - name: 驗證最終 SQLite 並發布 HF 正式資料庫
-        id: db_release
-        run: |
-          python scripts/publish_relational_overlay_v9.py --file data/relational-release.db --activate --expected-batch "$BATCH" --report data/relational-published.json
-          echo "batch=$BATCH" >> "$GITHUB_OUTPUT"
-      - name: 保存正式批次供獨立 02 讀取
-        run: echo "$BATCH" > data/fr-published-batch.txt
+      - name: 保存本次唯一的 SQLite 及批次資料
+        run: printf '%s\n' "$BATCH" > data/fr-published-batch.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fr-sqlite-candidate
+          path: |
+            data/fr-published-batch.txt
+            data/relational-release.db
+            data/relational-build.json
+          retention-days: 5
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: fr-published-batch
           path: data/fr-published-batch.txt
-          retention-days: 3
-          if-no-files-found: error
-      - name: 保存 DB 製作報告（不保存重複 DB）
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fr-db-build-audit
-          path: |
-            data/relational-build.json
-            data/relational-published.json
-          if-no-files-found: ignore
           retention-days: 5
+          if-no-files-found: error
 
   final_gate:
-    name: 02｜確認正式 DB 已發布
+    name: 02｜確認 SQLite 已交接
     needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers,resume_finalizers,resume_gaps_plan,resume_gaps_workers,db_merge]
     if: ${{ always() && (needs.db_plan.result != 'skipped' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RESUME_46377612279') || (github.event_name == 'push' && github.event.head_commit.message == 'FRT_DB_RECOVER_46377612279')) }}
     runs-on: ubuntu-latest
