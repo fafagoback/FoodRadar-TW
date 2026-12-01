@@ -114,7 +114,7 @@ def route_archive(source, manifest, output, assignments=None):
     if archive_source.digest.hexdigest() != manifest["archive_sha256"] or seen != set(expected):
         raise ValueError("HF Raw archive checksum or member inventory mismatch")
 
-    for task in stores.values():
+    for sid, task in stores.items():
         task["batch_id"] = manifest["batch_id"]
         worker = assignments[sid] if partitioned else 0
         task["responses"] = {name: frames[worker][name] for row in task["captures"] for name in sorted(evidence_paths(row))}
