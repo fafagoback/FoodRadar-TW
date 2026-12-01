@@ -1,5 +1,5 @@
-name: FRT 03｜SQLite 發布與網站部署
-run-name: 'FRT 03｜SQLite 發布與網站部署｜#${{ github.run_number }}'
+name: FRT 03｜SQLite 發布、網站部署與清理
+run-name: 'FRT 03｜SQLite 發布、網站部署與清理｜#${{ github.run_number }}'
 on:
   workflow_dispatch:
     inputs:
@@ -237,9 +237,21 @@ jobs:
         with:
           artifact_name: frt-hf-sqlite-${{ github.run_attempt }}
 
-
-      - name: 啟動獨立 03 儲存空間清理
-        if: ${{ inputs.source_run_id != '' }}
+  cleanup:
+    name: 清理已被取代的 SQLite
+    needs: [release]
+    if: ${{ inputs.source_run_id != '' && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 載入 FR 清理工具
+        run: |
+          python3 frt/bootstrap.py
+          python3 -m pip install -r requirements-retention.txt
+      - name: 驗證清理範圍
+        run: python3 -m unittest discover -s tests -p 'test_cleanup_sqlite_previews.py' -v
+      - name: 清理不再使用的 HF SQLite
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python3 scripts/cleanup_sqlite_previews.py --apply

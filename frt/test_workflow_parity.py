@@ -58,7 +58,7 @@ class WorkflowParity(unittest.TestCase):
             self.assertEqual(reset["jobs"]["reset"]["if"],
                              "${{ github.event.head_commit.message == 'FRT_RESET_OBSOLETE_DB_20261201' }}")
             names.remove(maintenance)
-        self.assertEqual(names, ["build-db.yml", "crawl.yml", "fr-retention.yml", "pages.yml"])
+        self.assertEqual(names, ["build-db.yml", "crawl.yml", "pages.yml"])
 
     def test_01_crawl_keeps_fr_pipeline_with_ue_discovery_only(self):
         upstream = load("crawl.yml", upstream=True)["jobs"]
@@ -198,9 +198,12 @@ class WorkflowParity(unittest.TestCase):
         self.assertIn("source_run_id", frt_pages["on"]["workflow_dispatch"]["inputs"])
         self.assertNotIn(".github/workflows/pages.yml", frt_pages["on"]["push"]["paths"])
         self.assertIn("gh workflow run pages.yml", str(load("build-db.yml")["jobs"]["final_gate"]))
-        self.assertIn("gh workflow run fr-retention.yml", str(frt_pages["jobs"]["release"]))
+        self.assertEqual(frt_pages["jobs"]["cleanup"]["needs"], ["release"])
+        self.assertIn("cleanup_sqlite_previews.py --apply", str(frt_pages["jobs"]["cleanup"]))
+        self.assertNotIn("hf_retention.py cleanup", str(frt_pages["jobs"]["cleanup"]))
         frt_rel = copy.deepcopy(frt_pages["jobs"]["release"])
         up_rel = copy.deepcopy(up_pages["jobs"]["release"])
+        up_rel["steps"] = [step for step in up_rel["steps"] if "gh workflow run fr-retention.yml" not in step.get("run", "")]
         # Remove FRT's prepare_web.py step and explicit empty-DB guard before comparing
         frt_rel["steps"] = [
             s for s in frt_rel["steps"]
@@ -232,19 +235,6 @@ class WorkflowParity(unittest.TestCase):
         self.assertEqual(frt_rel.pop("needs"), ["publish"])
         self.assertIn("needs.publish.result", frt_rel.pop("if"))
         self.assertEqual(normalize_common(frt_rel), up_rel)
-
-        # 03 fr-retention.yml
-        up_ret = load("fr-retention.yml", upstream=True)
-        frt_ret = load("fr-retention.yml")
-        self.assertNotIn("workflow_run", frt_ret["on"])
-        self.assertEqual(frt_ret["on"]["workflow_dispatch"], up_ret["on"]["workflow_dispatch"])
-        self.assertEqual(frt_ret["permissions"], up_ret["permissions"])
-        self.assertIn("source_run_id", frt_ret["on"]["workflow_dispatch"]["inputs"])
-        self.assertEqual(
-            normalize_common(strip_bootstrap_and_depth(frt_ret["jobs"]["cleanup"])),
-            up_ret["jobs"]["cleanup"],
-        )
-
 
 if __name__ == "__main__":
     unittest.main()
