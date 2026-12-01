@@ -1,0 +1,19 @@
+name: FRT｜一次性接續 02 與 03（46569567442）
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/recover-pages-46569567442.yml'
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    if: ${{ github.event.head_commit.message == 'Run simplified FRT deployment and cleanup' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 啟動新版 02 部署並接續 03
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id=46569567442
