@@ -1,3 +1,4 @@
+# 與 FR 相同：01 爬蟲 + DB；02 網站；03 清理。push 僅離線驗證、不呼叫 UE。
 name: FRT 01｜資料爬取與更新
 run-name: 'FRT 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
