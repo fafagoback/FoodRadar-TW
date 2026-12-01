@@ -127,11 +127,6 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python frt/hf_inventory.py --report data/hf-inventory.json
-      - name: 一次性啟動正式 Raw 重建（離線測試通過後）
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT bulk input bootstrap replay 20261201' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run crawl.yml --ref main -f mode=replay -f db_mode=bootstrap -f through_batch=20261130191406
 
   discovery_plan:
     name: 全台掃描點位分工
