@@ -90,9 +90,12 @@ def main():
     edit(catalog, "export async function metadata(){return (await load()).meta;}\nexport async function fastSummary(){return (await load()).summary;}", '''async function scopedOverview(location){
   const d=await load();
   if(!location?.enabled)throw Error('Location required');
+  const scope=scopeFor(d,location);
+  if(scope.overview)return scope.overview;
+  scope.overview=(async()=>{
+  await ensureScopeFirstSeen(d,scope);
   const c={stores:0,products:0,current:0,ref:0,promos:0,newStores:0,newProducts:0,deals:0,maxSavings:0};
-  for(const s of d.shops){
-    if(!s[8]||!nearby(s,location))continue;
+  for(const s of scope.shops){
     c.stores++;
     if(newStore(s,d.cutoff,d.latest))c.newStores++;
     for(const p of s[11]){
@@ -111,9 +114,28 @@ def main():
     active_products:c.products,current_verified_products:c.current,active_comparable_products:c.ref,
     seven_day_reference_products:c.ref,active_platform_promotions:c.promos},
     summary:{stores:c.newStores,newProducts:c.newProducts,promotions:c.promos,maxSavings:c.maxSavings,deals:c.deals}};
+  })().catch(error=>{scope.overview=null;throw error;});
+  return scope.overview;
 }
+export {scopedOverview};
 export async function metadata(location){return (await scopedOverview(location)).meta;}
 export async function fastSummary(location){return (await scopedOverview(location)).summary;}''')
+    # Phase 1: frontend-only geographic scope, lazy canonical dates, and early counts.
+    edit(catalog, "    const firstSeenContext={db,d,shops,ids,compactMeta,compactV3:isV3,cjkPair,\n      firstEqListed:Boolean(isV3&&rawIndex.first_eq_listed),cache:new Map(),detailDictionaries:null};\n    const productFirstSeen=await readProductFirstSeen(firstSeenContext,cutoff);\n    const count={products:0,current:0,ref:0,promos:0,newProducts:0,deals:0,stores:0,maxSavings:0};\n    for(const s of shops){\n      if(!s[8])continue;\n      count.stores++;\n      for(const p of s[11]){\n        if(!(p[4]&1))continue;\n        count.products++;\n        if(p[4]&8)count.current++;\n        if(p[4]&2)count.deals++;\n        if(p[10])count.promos++;\n        if(oldStoreNewProduct(s,p,cutoff,latestTime,productFirstSeen))count.newProducts++;\n        if(p[5]>0)count.ref++;\n        count.maxSavings=Math.max(count.maxSavings,money(p[6]));\n      }\n    }\n", "    // FRT computes counts and canonical first_seen only for the selected scope.\n    const productFirstSeen=new Map();\n    const count={products:0,current:0,ref:0,promos:0,newProducts:0,deals:0,stores:0,maxSavings:0};\n")
+    edit(catalog, "      productFirstSeen,sharedDescsPromise:null,sharedDescs:null,uuidChunkCache:new Map(),", "      productFirstSeen,firstEqListed:Boolean(isV3&&rawIndex.first_eq_listed),scopes:new Map(),sharedDescsPromise:null,sharedDescs:null,uuidChunkCache:new Map(),")
+    edit(catalog, "        stores:shops.filter(s=>newStore(s,cutoff,latest)).length,", "        stores:0,")
+    edit(catalog, "async function readProductFirstSeen(d,cutoff){", "async function readProductFirstSeen(d,cutoff,shops=d.shops){")
+    edit(catalog, "  const oldShops=d.shops.filter(s=>s[8]&&s[11].some(p=>p[4]&1));", "  const oldShops=shops.filter(s=>oldStore(s,cutoff)&&s[11].some(p=>p[4]&1));")
+    edit(catalog, "function priceOf(d,p){return d.prices.get(Number(p[3]))||null;}", "// Cache geographic membership once per DB instance and exact location.\nfunction scopeFor(d,location){\n  const key=JSON.stringify(location?.enabled?[Number(location.latitude),Number(location.longitude),Number(location.radiusKm)]:null);\n  if(!d.scopes.has(key)){\n    if(d.scopes.size>=4)d.scopes.delete(d.scopes.keys().next().value);\n    d.scopes.set(key,{shops:d.shops.filter(s=>s[8]&&nearby(s,location)),firstSeen:null,overview:null});\n  }\n  return d.scopes.get(key);\n}\nasync function ensureScopeFirstSeen(d,scope){\n  if(!scope.firstSeen){\n    scope.firstSeen=readProductFirstSeen(d,d.cutoff,scope.shops).then(result=>{\n      for(const [p,date] of result)d.productFirstSeen.set(p,date);\n    }).catch(error=>{scope.firstSeen=null;throw error;});\n  }\n  return scope.firstSeen;\n}\nfunction priceOf(d,p){return d.prices.get(Number(p[3]))||null;}")
+    edit(catalog, "  if(!s[8]||!(p[4]&1)||!nearby(s,opts.location))return false;", "  if(!s[8]||!(p[4]&1))return false;")
+    edit(catalog, "  for(const s of d.shops)for(const p of s[11])\n    if(matchProduct(d,s,p,filter))total++;", "  for(const s of scopeFor(d,opts.location).shops)for(const p of s[11])\n    if(matchProduct(d,s,p,filter))total++;")
+    edit(catalog, "  const found=[];\n  for(const s of d.shops)for(const p of s[11])if(matchProduct(d,s,p,opts))found.push([s,p]);", "  const scope=scopeFor(d,opts.location);\n  if(opts.kind===\"newProducts\")await ensureScopeFirstSeen(d,scope);\n  const found=[];\n  for(const s of scope.shops)for(const p of s[11])if(matchProduct(d,s,p,opts))found.push([s,p]);")
+    edit(catalog, "  const found=d.shops.filter(s=>s[8]&&s[1]&&nearby(s,location)&&", "  const found=scopeFor(d,location).shops.filter(s=>s[1]&&")
+    edit(web/"app.js", "    const [meta, summary] = await Promise.all([client.metadata(APP_STATE.locationFilter), client.fastSummary(APP_STATE.locationFilter)]);\n    const exactDiscountCount = await client.discountCount({\n      keyword: APP_STATE.filters.discountSearch.trim(),\n      minDiscount: APP_STATE.filters.discountMinPct,\n      minSavings: APP_STATE.filters.discountMinSavings,\n      location: APP_STATE.locationFilter\n    });\n    if (await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;\n    APP_STATE.discountsTotal = exactDiscountCount;\n    APP_STATE.loadedTabs = new Set(['tab-discounts']);", "    const scope = dashboardScope();\n    const {meta, summary} = await client.scopedOverview(APP_STATE.locationFilter);\n    if (scope !== dashboardScope()) return false;")
+    edit(web/"app.js", "      big_discounts_count: Number(APP_STATE.discountsTotal || 0),", "      big_discounts_count: 0,")
+    edit(web/"app.js", "    rememberDashboard();\n    return true;\n  } catch (error) {\n    return showDatabaseUnavailable(error);\n  }", "    // Show independent summary cards before loading visible product details.\n    document.getElementById('stat-big-discounts').textContent = '計算中…';\n    const publishCount = count => {\n      if (scope !== dashboardScope()) return;\n      APP_STATE.stats.big_discounts_count = count;\n      document.getElementById('stat-big-discounts').textContent = count.toLocaleString();\n    };\n    if (await fetchDiscounts(APP_STATE.discountsPage || 1, publishCount) !== true) return false;\n    if (scope !== dashboardScope()) return false;\n    publishCount(APP_STATE.discountsTotal);\n    APP_STATE.loadedTabs.add('tab-discounts');\n    rememberDashboard();\n    return true;\n  } catch (error) {\n    return showDatabaseUnavailable(error);\n  }")
+    edit(web/"app.js", "async function fetchDiscounts(page = 1) {", "async function fetchDiscounts(page = 1, onCount = null) {")
+    edit(web/"app.js", "      sort: discountSort,\n      location: APP_STATE.locationFilter\n    });", "      sort: discountSort,\n      location: APP_STATE.locationFilter,\n      onCount: typeof onCount === 'function' ? onCount : undefined,\n      shouldCount: () => requestId === discountsSearchSequence\n    });")
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":
