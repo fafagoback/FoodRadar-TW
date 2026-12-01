@@ -47,6 +47,14 @@ function initFRTLocation(){
   let changing=false;
   async function apply(next){
     if(changing||!next.enabled||!valid(next.latitude,next.longitude,next.radiusKm))return;
+    // Applying the same valid location must not clear working views or query again.
+    const current=APP_STATE.locationFilter;
+    if(current?.enabled&&current.latitude===next.latitude&&current.longitude===next.longitude&&
+      current.radiusKm===next.radiusKm&&APP_STATE.loadedTabs.has('tab-discounts')&&
+      !window.__FR_LAST_LOAD_ERROR__&&!window.FRT_DATA_PENDING){
+      feedback('經緯度已記住，沿用目前資料。');
+      return;
+    }
     changing=true;
     feedback('');
     for(const el of form.elements)el.disabled=true;
