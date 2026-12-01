@@ -185,6 +185,10 @@ def main():
             "assert.match(element('modal-store-name').innerHTML,/店家/);",
         )])
 
+        replace_file("tests/test_db_stage_worker_parallel.py", [
+            (".github/workflows/crawl.yml", ".github/workflows/build-db.yml"),
+        ])
+
         # FR-only historical Git commit test & FR-only workflow name wiring test.
         test_file = ROOT / "tests/test_incremental_checkpoint.py"
         source = test_file.read_text(encoding="utf-8")
