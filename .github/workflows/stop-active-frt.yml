@@ -1,0 +1,36 @@
+name: FRT Temporary Stop All Runs
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/stop-active-frt.yml']
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+jobs:
+  stop:
+    name: Cancel active FRT Actions before workflow reorganization
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Repeatedly cancel all other running and pending workflows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for pass in $(seq 1 18); do
+            active=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" --jq '.workflow_runs[] | select(.status != "completed") | .id')
+            count=0
+            for run in $active; do
+              [[ "$run" == "$GITHUB_RUN_ID" ]] && continue
+              count=$((count+1))
+              echo "Cancel $run"
+              gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$run/cancel" >/dev/null 2>&1 || gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$run/force-cancel" >/dev/null 2>&1 || true
+            done
+            echo "Pass $pass: $count other active"
+            if [[ "$count" -eq 0 ]]; then exit 0; fi
+            sleep 8
+          done
+          echo "Some runs could not stop" >&2
+          exit 1
