@@ -3,7 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from bulk_input import balance, roster_digest, LocalRange
+import sys
+ROOT=Path(__file__).resolve().parents[2]
+sys.path[:0]=[str(ROOT/"src"),str(ROOT/"frt"),str(ROOT/"frt/tests")]
+from bulk_input import balance, roster_digest, LocalRange, load_local_inputs, write_index, file_info
 from raw_store_input import route_archive
 from test_raw_store_input import fixture
 
@@ -40,5 +43,35 @@ class BulkInputTests(unittest.TestCase):
             self.assertEqual(set(task["responses"]),set(reference[sid]["responses"]))
             for offset,size,_,_ in task["responses"].values():
                 self.assertLessEqual(offset+size,len(outputs[mapping[sid]].getvalue()))
+
+    def test_package_is_verified_and_never_needs_hf(self):
+        import json
+        from state_pack import read_index as read_state_index
+        import zstandard as zstd
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            folder=root/"frt-input-part-01-prior"
+            folder.mkdir()
+            data=b"verified historical state"
+            (folder/"frames.zst").write_bytes(data)
+            packed={"format":"frt-store-state-pack-v1","stores":{"s":[0,len(data),"unused"]}}
+            write_index(folder/"index.zst",packed)
+            roster=roster_digest(["s"])
+            plan={"source_run_id":"123","source_rosters":{"prior":{"1":roster}},
+                  "assignments":{"s":1},"previous":{"state":{"pack":{"sha256":"prior-hash"}}}}
+            receipt={"format":"frt-bulk-input-v1","source":"prior","source_run":"123","worker":1,
+                     "roster":roster,"archive_sha256":"prior-hash","index":file_info(folder/"index.zst"),
+                     "frames":file_info(folder/"frames.zst")}
+            (folder/"receipt.json").write_text(json.dumps(receipt))
+            with patch("bulk_input.hf_hub_download",side_effect=AssertionError("Worker must not call HF")):
+                _,_,_,index,reader=load_local_inputs(plan,1,root)
+                try:
+                    self.assertEqual(index,packed["stores"])
+                    self.assertEqual(reader(0,len(data)),data)
+                finally:
+                    reader.close()
+                (folder/"frames.zst").write_bytes(b"x")
+                with self.assertRaisesRegex(ValueError,"checksum"):
+                    load_local_inputs(plan,1,root)
 
 if __name__=="__main__":unittest.main()

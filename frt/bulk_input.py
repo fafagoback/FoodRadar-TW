@@ -69,6 +69,11 @@ class LocalRange:
 
 
 def write_index(path, value):
+    if value.get("format") == "frt-store-state-pack-v1":
+        # State reader expects a zstd frame with a known uncompressed content size.
+        path.write_bytes(zstd.ZstdCompressor(level=6).compress(
+            json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")))
+        return
     with path.open("wb") as output:
         with zstd.ZstdCompressor(level=6).stream_writer(output, closefd=False) as compressed:
             with io.TextIOWrapper(compressed, encoding="utf-8", write_through=True) as stream:
@@ -165,6 +170,7 @@ def load_local_inputs(plan, worker, directory):
     paths = package_paths(plan, worker, directory)
     indices, readers = {}, {}
     history_index = history_reader = None
+    input_bytes = 0
     for source, folder in paths.items():
         receipt = json.loads((folder/"receipt.json").read_text(encoding="utf-8"))
         if (receipt.get("format") != "frt-bulk-input-v1" or receipt.get("worker") != worker
@@ -173,6 +179,7 @@ def load_local_inputs(plan, worker, directory):
             raise ValueError("Local worker input identity mismatch")
         check_file(folder/"index.zst", receipt["index"])
         check_file(folder/"frames.zst", receipt["frames"])
+        input_bytes += receipt["frames"]["bytes"] + receipt["index"]["bytes"]
         if source == "prior":
             if receipt["archive_sha256"] != plan["previous"]["state"]["pack"]["sha256"]:
                 raise ValueError("Prior state source mismatch")
@@ -190,7 +197,7 @@ def load_local_inputs(plan, worker, directory):
                 or any(plan["assignments"].get(sid) != worker for sid in rows)):
             raise ValueError("Worker package contains missing or cross-assigned stores")
     print("FRT_DB_LOCAL_INPUT_READY="+json.dumps({"worker":worker,"sources":len(paths),
-          "download_mode":"one_artifact","remote_reads_during_compute":0}),flush=True)
+          "download_mode":"one_artifact","input_bytes":input_bytes,"remote_reads_during_compute":0}),flush=True)
     return indices, readers, plan.get("previous"), history_index, history_reader
 
 

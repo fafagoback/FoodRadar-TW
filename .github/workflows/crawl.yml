@@ -775,6 +775,25 @@ jobs:
           pattern: frt-input-part-${{ matrix.index }}-*
           path: data/frt-input
           merge-multiple: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-stage-plan
+          path: data/frt-input
+      - name: 檢查本機完整歷史包及任務清單
+        env:
+          INDEX: ${{ matrix.index }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path("data/frt-input")
+          plan = json.loads((root/"frt-db-plan.json").read_text())
+          expected = {f"frt-input-part-{os.environ['INDEX']}-{source}" for source in plan["source_rosters"]}
+          actual = {p.name for p in root.iterdir() if p.is_dir()}
+          if actual != expected:
+              raise SystemExit(f"Missing={expected-actual}; extra={actual-expected}")
+          print(f"Worker {os.environ['INDEX']} has all {len(expected)} input partitions")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: frt-input-${{ matrix.index }}
@@ -805,10 +824,6 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: frt-db-seeded-plan
-          path: data
       - name: 確認本工作機唯一資料包
         id: input_package
         run: echo "name=frt-input-$(printf '%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
@@ -817,7 +832,7 @@ jobs:
           name: ${{ steps.input_package.outputs.name }}
           path: data/frt-input
       - name: 本機資料已齊備，只領取分配店家執行 FR 全部價格和 ABA
-        run: python frt/db_worker.py worker --index "$INDEX"
+        run: python frt/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
       - name: 整理可驗證暫存成果
         id: receipt
         run: |
@@ -877,10 +892,6 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: frt-db-seeded-plan
-          path: data
       - name: 確認本工作機唯一資料包
         id: input_package
         run: echo "name=frt-input-$(printf '%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
@@ -889,7 +900,7 @@ jobs:
           name: ${{ steps.input_package.outputs.name }}
           path: data/frt-input
       - name: 執行失敗店家接手
-        run: python frt/db_worker.py worker --index "$INDEX"
+        run: python frt/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
       - name: 整理接手成果
         id: receipt
         run: |
