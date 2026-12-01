@@ -22,6 +22,8 @@ const FRT_LOADING_IDS=['batch-time-text','stat-big-discounts','stat-max-savings'
   'stat-new-stores','stat-total-stores','stat-new-products','stat-promotions',
   'new-stores-counter','new-products-counter','promos-counter','global-counter','discounts-counter'];
 let frtLoading=null;
+let frtExplicitSearch=false;
+const FRT_SEARCH_RELOAD_KEY='frt-explicit-search-v1';
 function initFRTLoading(){
   for(const id of FRT_LOADING_IDS){
     const el=document.getElementById(id);
@@ -74,7 +76,8 @@ function frtEndLoading(state,ok){
   if(label)label.textContent=RELEASE_AVAILABLE?'有新資料':'更新資料';
   if(status){
     status.classList.remove('frt-loading-text');
-    status.textContent=success?(same?'已是最新資料':mode==='refresh'?'更新完成':'讀取完成'):(mode==='refresh'?'更新失敗，請重試':'讀取失敗，請重試');
+    const noStores=success&&Number(APP_STATE.stats?.total_monitored_stores)===0;
+    status.textContent=success?(noStores?'搜尋完成：此範圍內沒有收錄店家，請確認經緯度或擴大半徑。':same?'已是最新資料':mode==='refresh'?'更新完成':'讀取完成'):(mode==='refresh'?'更新失敗，請重試':'讀取失敗，請重試');
   }
   if(seconds)seconds.textContent='';
   // A refresh error may occur after partial stats are rendered. Restore the
@@ -82,7 +85,8 @@ function frtEndLoading(state,ok){
   if(!success&&mode==='refresh'&&hasDashboardSnapshot())restoreDashboardSnapshot();
 }
 async function frtRunDashboard(task,mode){
-  const state=frtBeginLoading(mode);
+  const state=frtBeginLoading(frtExplicitSearch?'location':mode);
+  frtExplicitSearch=false;
   let ok=false;
   try{ok=await task();return ok;}
   finally{frtEndLoading(state,ok);}
@@ -96,6 +100,7 @@ function initFRTLocation(){
   const tabKey='frt-location-tab-v1';
   const remember=document.getElementById('frt-remember-location');
   initFRTLoading();
+  try{frtExplicitSearch=sessionStorage.getItem(FRT_SEARCH_RELOAD_KEY)==='1';sessionStorage.removeItem(FRT_SEARCH_RELOAD_KEY);}catch{}
   const valid=(a,b,r)=>[a,b,r].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&r>=0.1&&r<=100;
   function sync(){
     const f=APP_STATE.locationFilter;
@@ -132,45 +137,29 @@ function initFRTLocation(){
     if(header)header.textContent=message;
   }
   let changing=false;
-  async function apply(next){
+  function apply(next){
     if(changing||frtLoading||!next.enabled||!valid(next.latitude,next.longitude,next.radiusKm))return;
-    // Applying the same valid location must not clear working views or query again.
-    const current=APP_STATE.locationFilter;
-    if(current?.enabled&&current.latitude===next.latitude&&current.longitude===next.longitude&&
-      current.radiusKm===next.radiusKm&&APP_STATE.loadedTabs.has('tab-discounts')&&
-      !window.__FR_LAST_LOAD_ERROR__&&!window.FRT_DATA_PENDING){
-      saveLocation(next);
-      feedback('已搜尋相同範圍，沿用目前資料。');
-      return;
-    }
+    // A deliberate search always starts a new document/SQLite worker and
+    // fetches the latest HF pointer, even for the exact same coordinates.
     changing=true;
     feedback('');
-    for(const el of form.elements)el.disabled=true;
     APP_STATE.locationFilter=next;
     saveLocation(next);
     sync();
-    if(window.FRT_DATA_PENDING){
-      feedback('正式資料尚未發布，已設定搜尋位置。');
-      changing=false;for(const el of form.elements)el.disabled=false;
+    try{
+      const stored=JSON.parse(sessionStorage.getItem(tabKey)||'null');
+      if(!stored||stored.latitude!==next.latitude||stored.longitude!==next.longitude||stored.radiusKm!==next.radiusKm)
+        throw Error('Location session unavailable');
+      sessionStorage.setItem(FRT_SEARCH_RELOAD_KEY,'1');
+    }catch(error){
+      changing=false;
+      feedback('瀏覽器無法儲存本次搜尋位置，請允許網站儲存後再試。');
+      const visible=document.getElementById('frt-load-status');
+      if(visible)visible.textContent='無法開始搜尋：請允許瀏覽器網站儲存。';
       return;
     }
-    // Invalidate outstanding responses from other tabs and their lazy caches.
-    ++discountsSearchSequence;++storeSearchSequence;++newProductsSearchSequence;
-    ++promotionsRequestSequence;++globalSearchSequence;
-    APP_STATE.loadedTabs.clear();
-    try{
-      const ok=await frtRunDashboard(async()=>{
-        const loaded=await loadDashboardData();
-        if(loaded!==true)return false;
-        const active=APP_STATE.currentTab;
-        const loader={'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts}[active];
-        if(loader){if((await loader(1))!==true)return false;APP_STATE.loadedTabs.add(active);}
-        return true;
-      },'location');
-      if(ok!==true){feedback('資料暫時無法取得');if(document.getElementById('frt-data-notice')?.classList.contains('hidden'))frtShowDataNotice('error');}else if(!window.__FR_LAST_LOAD_ERROR__)frtShowDataNotice(null);
-    }finally{
-      changing=false;for(const el of form.elements)el.disabled=false;
-    }
+    frtBeginLoading('location');
+    window.location.reload();
   }
   form.addEventListener('submit',e=>{
     e.preventDefault();
