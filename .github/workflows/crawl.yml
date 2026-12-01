@@ -258,6 +258,8 @@ jobs:
         run: python src/national_discovery.py merge
       - name: 建立本次共用店家任務池
         run: python src/dynamic_crawl.py init
+      - name: 產生精簡工作機請求清單
+        run: python src/discovery_evidence.py data/discovery/discovery.json --roster-output data/worker-roster/worker-roster.json.zst
       - name: 啟動固定 15 台工作機（固定 8 執行緒）
         id: plan
         env:
@@ -269,6 +271,14 @@ jobs:
           epoch=$(sha256sum data/discovery/discovery.json | cut -c1-16)
           printf 'batch_count=%s\nmatrix=%s\nepoch=%s\n' "$count" "$matrix" "$epoch" >> "$GITHUB_OUTPUT"
           echo "共用任務池由固定 $count 台工作機動態領取，每台最多 8 個執行緒，不使用學習值" >> "$GITHUB_STEP_SUMMARY"
+      - name: 上傳精簡工作機請求清單
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-worker-roster-${{ steps.plan.outputs.epoch }}
+          path: data/worker-roster/worker-roster.json.zst
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
       - name: 上傳全機器共用店家清單
         uses: actions/upload-artifact@v4
         with:
@@ -305,19 +315,19 @@ jobs:
           cache-dependency-path: requirements-crawl.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements-crawl.txt
-      - name: 下載同一份店家清單
+      - name: 下載精簡工作機請求清單
         uses: actions/download-artifact@v4
         with:
-          name: foodradar-shared-feed-${{ needs.discover_once.outputs.epoch }}
+          name: fr-worker-roster-${{ needs.discover_once.outputs.epoch }}
           path: data/discovery
-      - name: 動態爬取、本機保存全部原始資料
+      - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
         env:
           FR_CRAWL_WAVE: '0'
           FOODRADAR_CATALOG_429_RETRIES: '10'
           FOODRADAR_STORE_RETRIES: '9'
           FOODRADAR_PARALLEL_SECTIONS: '1'
           FOODRADAR_SECTION_THREADS: '4'
-        run: python src/batch_crawl.py worker --index ${{ matrix.shard }}
+        run: python src/batch_crawl.py worker --index ${{ matrix.shard }} --discovery-file data/discovery/worker-roster.json.zst
       - name: 全部完成後合併上傳一次
         if: ${{ always() }}
         id: batch_upload
@@ -328,13 +338,13 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           overwrite: true
-          compression-level: 1
+          compression-level: 0
       - name: 一次確認本台全部店家已持久保存
         if: ${{ always() && steps.batch_upload.outcome == 'success' }}
         env:
           FR_CRAWL_WAVE: '0'
           BATCH_ARTIFACT_ID: ${{ steps.batch_upload.outputs.artifact-id }}
-        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID"
+        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID" --discovery-file data/discovery/worker-roster.json.zst
 
   plan_recovery:
     name: 檢查是否需要故障接手
@@ -387,19 +397,19 @@ jobs:
           cache-dependency-path: requirements-crawl.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements-crawl.txt
-      - name: 下載同一份店家清單
+      - name: 下載精簡工作機請求清單
         uses: actions/download-artifact@v4
         with:
-          name: foodradar-shared-feed-${{ needs.discover_once.outputs.epoch }}
+          name: fr-worker-roster-${{ needs.discover_once.outputs.epoch }}
           path: data/discovery
-      - name: 動態爬取、本機保存全部原始資料
+      - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
         env:
           FR_CRAWL_WAVE: '1'
           FOODRADAR_CATALOG_429_RETRIES: '10'
           FOODRADAR_STORE_RETRIES: '9'
           FOODRADAR_PARALLEL_SECTIONS: '1'
           FOODRADAR_SECTION_THREADS: '4'
-        run: python src/batch_crawl.py worker --index ${{ matrix.shard }}
+        run: python src/batch_crawl.py worker --index ${{ matrix.shard }} --discovery-file data/discovery/worker-roster.json.zst
       - name: 全部完成後合併上傳一次
         if: ${{ always() }}
         id: batch_upload
@@ -410,13 +420,13 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           overwrite: true
-          compression-level: 1
+          compression-level: 0
       - name: 一次確認本台全部店家已持久保存
         if: ${{ always() && steps.batch_upload.outcome == 'success' }}
         env:
           FR_CRAWL_WAVE: '1'
           BATCH_ARTIFACT_ID: ${{ steps.batch_upload.outputs.artifact-id }}
-        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID"
+        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID" --discovery-file data/discovery/worker-roster.json.zst
 
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
@@ -517,12 +527,13 @@ jobs:
         run: python scripts/action_summary.py crawl
 
   db_plan:
-    needs: [ingest, report]
+    needs: [ingest]
     name: 00｜核對 HF Raw 與既有 State（不重新爬取）
-    if: ${{ always() && ((needs.ingest.result == 'success' && needs.report.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'replay')) }}
+    if: ${{ always() && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'replay')) }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.plan.outputs.active }}
+      needs_raw_index: ${{ steps.plan.outputs.needs_raw_index }}
       matrix: ${{ steps.plan.outputs.matrix }}
       batch_id: ${{ steps.plan.outputs.batch_id }}
     steps:
@@ -568,7 +579,7 @@ jobs:
   raw_index:
     name: 驗證歷史 HF Raw ${{ matrix.batch }}（只串流一次）
     needs: [db_plan]
-    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' }}
+    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_plan.outputs.needs_raw_index == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -601,7 +612,7 @@ jobs:
   db_seed:
     name: 唯一店家任務池｜歷史及產品不跨工作機拆分
     needs: [db_plan, raw_index]
-    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.raw_index.result == 'success' }}
+    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && (needs.db_plan.outputs.needs_raw_index != 'true' || needs.raw_index.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -615,6 +626,7 @@ jobs:
           name: frt-db-stage-plan
           path: data
       - uses: actions/download-artifact@v4
+        if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
         with:
           pattern: frt-hf-index-*
           path: data/frt-index-receipts

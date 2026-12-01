@@ -49,7 +49,8 @@ def main():
                 "shops": len(rows), "successful_shops": successful,
                 "responses": len(metadata.get("responses", {})),
                 "archive_path": metadata.get("archive_path"),
-                "archive_sha256_present": bool(metadata.get("archive_sha256")),
+                "archive_sha256_present": bool(metadata.get("frames_sha256") or metadata.get("archive_sha256")),
+                "index_path": metadata.get("index_path"),
                 "sample_store_fields": sorted(rows[0]) if rows else []
             })
         except Exception as error:
