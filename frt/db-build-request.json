@@ -1,0 +1,6 @@
+{
+  "mode": "bootstrap",
+  "through_batch": "20261127071423",
+  "purpose": "Initial verified HF Raw bootstrap; keep 20261130191406 for independent incremental acceptance",
+  "retain_raw": true
+}
