@@ -97,6 +97,21 @@ jobs:
             echo "## 02：首次正式 DB 尚未發布；只部署真實網站外殼，不提供商品查詢" >> "$GITHUB_STEP_SUMMARY"
           else
             python scripts/build_sqlite_site_version.py --batch "$batch"
+            python - <<'PY'
+          import json,re
+          from pathlib import Path
+          from urllib.request import Request,urlopen
+          url="https://huggingface.co/datasets/hub-google/Foodradar-TW/resolve/main/DB/current.json"
+          with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
+              meta=json.load(response)
+          path=Path("web/version.json")
+          version=json.loads(path.read_text())
+          if meta["batch"]!=version["batch"] or not re.fullmatch(r"[a-f0-9]{64}",meta["sha256"]):
+              raise RuntimeError("HF release changed while building Pages")
+          version["db_sha256"]=meta["sha256"]
+          version["db_path"]=meta["path"]
+          path.write_text(json.dumps(version,ensure_ascii=False),encoding="utf-8")
+          PY
             echo "## 02：只讀 HF DB $batch，不製作、不上傳 DB" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: 配置 Pages
