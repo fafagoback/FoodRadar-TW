@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -19,6 +20,9 @@ from urllib.parse import quote
 import requests
 import zstandard as zstd
 from huggingface_hub import HfApi, hf_hub_download
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
 from raw_store_input import route_archive
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +72,8 @@ def read_index(index_file):
 class RemoteRange:
     """HTTP range reader for one immutable, checksum-addressed staging pack."""
     def __init__(self, repo, path, token=None, session=None):
-        if not path.startswith("Stage/db/") or ".." in path or not path.endswith(".zst"):
+        if (not (path.startswith("Stage/db/") or path.startswith("State/versions/"))
+                or ".." in path or not path.endswith(".zst")):
             raise ValueError("Unsafe staging path")
         self.url = "https://huggingface.co/datasets/" + quote(repo, safe="/") + "/resolve/main/" + quote(path, safe="/")
         self.session = session or requests.Session()

@@ -68,11 +68,10 @@ def compute_task(store_id, batches, indices, readers, prior=None,
             snapshots.append((batch, document, excluded))
     # FR single-store operations can emit a timing line per batch; aggregate
     # outside to keep nationwide Actions logs bounded, never skip the logic.
-    with contextlib.redirect_stdout(io.StringIO()):
-        result = compute_store(store_id, snapshots,
-                               prior_shop=old,
-                               prior_metadata=prior.get("metadata") if prior else None,
-                               prior_batches=prior.get("batches", ()) if prior else ())
+    result = compute_store(store_id, snapshots,
+                           prior_shop=old,
+                           prior_metadata=prior.get("metadata") if prior else None,
+                           prior_batches=prior.get("batches", ()) if prior else ())
     return result
 
 
