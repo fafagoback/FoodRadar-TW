@@ -211,7 +211,7 @@ jobs:
     name: 真實 Pages 經緯度查詢、店家和商品截圖
     needs: [release]
     if: ${{ inputs.source_run_id != '' && needs.release.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
