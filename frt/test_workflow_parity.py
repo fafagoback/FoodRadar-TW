@@ -135,6 +135,15 @@ class WorkflowParity(unittest.TestCase):
             if step.get("uses") == "actions/download-artifact@v4":
                 if "if" in step and "FRT_DB_RESUME_" in step["if"]:
                     step["if"] = "${{ inputs.mode != 'rebuild_db' }}"
+        previous_builder = "python scripts/build_compact_web_db.py"
+        production_builder = "python frt/build_serving_db.py"
+        canonical_step = next(step for step in up_merge["steps"]
+                              if previous_builder in step.get("run", ""))
+        builder_step = next(step for step in db_merge["steps"]
+                            if production_builder in step.get("run", ""))
+        expected_run = canonical_step["run"].replace(previous_builder, production_builder)
+        self.assertEqual(builder_step["run"], expected_run.replace(" --defer-final-validation", ""))
+        builder_step["run"] = canonical_step["run"]
         self.assertEqual(db_merge, up_merge)
 
         gate = strip_bootstrap_and_depth(frt["final_gate"])
