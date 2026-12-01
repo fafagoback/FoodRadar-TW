@@ -49,9 +49,11 @@ def main():
         <label class="flex items-center gap-2 flex-1 min-w-[150px] whitespace-nowrap text-xs font-semibold">經度<input id="frt-lon" type="number" step="any" min="-180" max="180" placeholder="121.5654" class="min-w-0 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
         <label class="flex items-center gap-2 shrink-0 whitespace-nowrap text-xs font-semibold">半徑（公里）<input id="frt-radius" type="number" min="0.1" max="100" step="any" value="5" class="w-16 px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
         <button type="button" id="frt-geolocate" class="inline-flex items-center gap-1 px-4 py-2 text-sm font-semibold rounded-xl border border-slate-200 dark:border-slate-700"><i data-lucide="locate-fixed" class="w-4 h-4"></i>自動取得經緯度</button>
-        <button type="submit" class="px-4 py-2 text-sm font-semibold rounded-xl bg-emerald-600 text-white">記住經緯度</button>
+        <label class="inline-flex shrink-0 items-center gap-2 text-sm font-semibold whitespace-nowrap"><input id="frt-remember-location" type="checkbox" class="w-4 h-4 accent-emerald-600">記住經緯度</label>
+        <button type="submit" id="frt-search-location" class="px-4 py-2 text-sm font-semibold rounded-xl bg-emerald-600 text-white">搜尋</button>
       </form>
       <span id="frt-location-status" class="sr-only" role="status" aria-live="polite"></span>
+      <div class="frt-load-feedback text-xs mt-2" aria-atomic="false"><span id="frt-load-status" role="status" aria-live="polite"></span><span id="frt-load-seconds" aria-hidden="true"></span></div>
     </section>
     '''
     notice='''<section id="frt-data-notice" class="hidden border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 sm:p-6" role="status" aria-live="polite">
@@ -72,6 +74,14 @@ def main():
       html:not(.frt-location-ready) #btn-refresh,
       html:not(.frt-location-ready) #batch-time-text {display:none!important}
       #frt-data-notice.hidden {display:none!important}
+      @keyframes frt-loading-pulse {0%,100% {opacity:1} 50% {opacity:.42}}
+      @keyframes frt-refresh-spin {to {transform:rotate(360deg)}}
+      .frt-loading-text {animation:frt-loading-pulse 1.5s ease-in-out infinite}
+      .frt-refresh-running #refresh-icon {animation:frt-refresh-spin 1s linear infinite;transform-origin:center}
+      .frt-refresh-running span {animation:frt-loading-pulse 1.5s ease-in-out infinite}
+      .frt-load-feedback:not(:has(#frt-load-status:not(:empty))) {display:none}
+      html.frt-location-loading :is(#discounts-grid,#new-stores-grid,#new-products-grid,#promos-grid,#global-products-grid) {visibility:hidden}
+      @media(prefers-reduced-motion:reduce) {.frt-loading-text,.frt-refresh-running #refresh-icon,.frt-refresh-running span {animation:none}}
     </style></head>""")
     edit(web/"app.js", "  await startDashboard();\n  if (window.lucide)", "  if (frtHasLocation() && !window.FRT_DATA_PENDING) { const ok=await startDashboard(); if(ok!==false && !window.__FR_LAST_LOAD_ERROR__) frtShowDataNotice(null); }\n  if (window.lucide)")
     edit(web/"app.js", "async function getCatalogClient() {", "async function getCatalogClient() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) throw Error('請先輸入有效經緯度並等待正式資料');")
@@ -136,6 +146,12 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     edit(web/"app.js", "    rememberDashboard();\n    return true;\n  } catch (error) {\n    return showDatabaseUnavailable(error);\n  }", "    // Show independent summary cards before loading visible product details.\n    document.getElementById('stat-big-discounts').textContent = '計算中…';\n    const publishCount = count => {\n      if (scope !== dashboardScope()) return;\n      APP_STATE.stats.big_discounts_count = count;\n      document.getElementById('stat-big-discounts').textContent = count.toLocaleString();\n    };\n    if (await fetchDiscounts(APP_STATE.discountsPage || 1, publishCount) !== true) return false;\n    if (scope !== dashboardScope()) return false;\n    publishCount(APP_STATE.discountsTotal);\n    APP_STATE.loadedTabs.add('tab-discounts');\n    rememberDashboard();\n    return true;\n  } catch (error) {\n    return showDatabaseUnavailable(error);\n  }")
     edit(web/"app.js", "async function fetchDiscounts(page = 1) {", "async function fetchDiscounts(page = 1, onCount = null) {")
     edit(web/"app.js", "      sort: discountSort,\n      location: APP_STATE.locationFilter\n    });", "      sort: discountSort,\n      location: APP_STATE.locationFilter,\n      onCount: typeof onCount === 'function' ? onCount : undefined,\n      shouldCount: () => requestId === discountsSearchSequence\n    });")
+    # Explicit reloads requery the latest HF pointer, while browser-discard
+    # restoration remains immediate and does not restart a successful query.
+    edit(web/"app.js", "  if (restored && automaticPageRestore()) return true;\n  const active=APP_STATE.currentTab;", "  if (restored && automaticPageRestore()) return true;\n  return frtRunDashboard(async()=>{\n  const active=APP_STATE.currentTab;")
+    edit(web/"app.js", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n  }\n  return ok;\n}", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n    else return false;\n  }\n  return ok;\n  },restored?'refresh':'initial');\n}")
+    edit(web/"app.js", "if (label) label.textContent = '有新資料';", "if (label && !frtLoading) label.textContent = '有新資料';")
+    html.write_text(html.read_text(encoding="utf-8").replace("載入中...","讀取中..."),encoding="utf-8")
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":
