@@ -16,6 +16,7 @@ on:
       - '.github/workflows/build-db.yml'
       - '.github/workflows/pages.yml'
       - 'frt/test_workflow_parity.py'
+      - 'frt/hf_inventory.py'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -94,6 +95,11 @@ jobs:
           node --check frt/location.js
           node tests/web_interactions.cjs
           node tests/web_contract.cjs
+      - name: 盤點 HF 正式 Raw、SQLite 與版本指標（唯讀）
+        if: ${{ github.event_name == 'push' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python frt/hf_inventory.py --report data/hf-inventory.json
 
   discovery_plan:
     name: 全台掃描點位分工
