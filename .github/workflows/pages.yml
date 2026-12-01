@@ -1,10 +1,10 @@
-name: FRT 03｜SQLite 發布、網站部署與清理
-run-name: 'FRT 03｜SQLite 發布、網站部署與清理｜#${{ github.run_number }}'
+name: FRT 02｜網站部署
+run-name: 'FRT 02｜網站部署｜#${{ github.run_number }}'
 on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: '02 正式 DB Run ID（留空只部署網站）'
+        description: '01 正式爬蟲與 DB Run ID（留空只部署網站）'
         type: string
         required: false
   push:
@@ -22,64 +22,7 @@ concurrency:
   group: foodradar-pages-deployment
   cancel-in-progress: false
 jobs:
-  publish:
-    name: 03｜60 天保留、Gemini 無損壓縮與原子發布
-    if: ${{ inputs.source_run_id != '' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v4
-      - name: 確認獨立 02 全面完成
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ inputs.source_run_id }}
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
-          # 02 dispatches 03 from its final job, so 02 may still be finishing.
-          for i in {1..120}; do
-            info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
-            jq -e '.path == ".github/workflows/build-db.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$info" >/dev/null
-            if [[ $(jq -r .status <<< "$info") == completed ]]; then
-              jq -e '.conclusion == "success"' <<< "$info" >/dev/null
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "02 final gate did not finish; refuse HF production publish" >&2
-          exit 1
-      - name: 取得 DB 16 已驗證的單一 SQLite
-        uses: actions/download-artifact@v4
-        with:
-          name: frt-single-sqlite
-          path: ${{ runner.temp }}/fr-source
-          run-id: ${{ inputs.source_run_id }}
-          github-token: ${{ github.token }}
-      - name: 使用釘選 FR Gemini 壓縮與 60 天保留
-        run: |
-          python3 frt/bootstrap.py
-          python3 -m pip install -r requirements.txt
-      - name: 整理 60 天原生歷史並只編碼一次正式 SQLite
-        run: |
-          set -euo pipefail
-          python frt/prepare_release.py --working-db "$RUNNER_TEMP/fr-source/db16/working.sqlite" --plan "$RUNNER_TEMP/fr-source/frt-db-plan.json" --output data/frt-release
-      - name: 驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python frt/publish_release.py --release data/frt-release --report data/frt-release/published.json
-      - name: 保存正式壓縮及 HF 發布證據
-        uses: actions/upload-artifact@v4
-        with:
-          name: frt-publish-report
-          path: |
-            data/frt-release/report.json
-            data/frt-release/published.json
-            data/frt-release/state/receipt.json
-          retention-days: 14
-          if-no-files-found: error
   release:
-    needs: [publish]
-    if: ${{ !cancelled() && (needs.publish.result == 'success' || (inputs.source_run_id == '' && needs.publish.result == 'skipped')) }}
     name: 網站編譯與正式部署
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -99,7 +42,7 @@ jobs:
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
           for i in {1..60}; do
             data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
-            jq -e '.path == ".github/workflows/build-db.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$data" >/dev/null
+            jq -e '.path == ".github/workflows/crawl.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$data" >/dev/null
             if [[ $(jq -r .status <<< "$data") == completed ]]; then
               jq -e '.conclusion == "success"' <<< "$data" >/dev/null
               exit 0
@@ -111,7 +54,7 @@ jobs:
         if: ${{ inputs.source_run_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: frt-single-sqlite
+          name: frt-db-stage-plan
           path: ${{ runner.temp }}/fr-source
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
@@ -242,8 +185,8 @@ jobs:
 
   smoke:
     name: 真實 Pages 經緯度查詢、店家和商品截圖
-    needs: [publish, release]
-    if: ${{ inputs.source_run_id != '' && needs.publish.result == 'success' && needs.release.result == 'success' }}
+    needs: [release]
+    if: ${{ inputs.source_run_id != '' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -251,7 +194,7 @@ jobs:
       - name: 下載同批次 02 憑證避免驗到舊網站
         uses: actions/download-artifact@v4
         with:
-          name: frt-single-sqlite
+          name: frt-db-stage-plan
           path: ${{ runner.temp }}/fr-source
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
@@ -276,20 +219,19 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  cleanup:
-    name: 網頁實測成功後才刪除舊 SQLite、過期 Raw 和暫存
-    needs: [publish, release, smoke]
-    if: ${{ inputs.source_run_id != '' && needs.publish.result == 'success' && needs.release.result == 'success' && needs.smoke.result == 'success' }}
+  final_gate:
+    name: 02｜網站與實際查詢成功才觸發 03 清理
+    needs: [release, smoke]
+    if: ${{ always() && inputs.source_run_id != '' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - name: 載入 HF 清理相依套件
-        run: |
-          python3 frt/bootstrap.py
-          python3 -m pip install -r requirements-retention.txt
-      - name: 驗證唯一正式 .db、保留 60 天 Raw、清掉過期版本
+      - name: 部署與 Chromium 店家/商品搜尋通過才交接清理
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          SOURCE_RUN: ${{ inputs.source_run_id }}
-        run: python frt/hf_cleanup.py --source-run "$SOURCE_RUN" --apply
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY: ${{ needs.release.result }}
+          BROWSER: ${{ needs.smoke.result }}
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY" == success && "$BROWSER" == success ]] || { echo "::error::網站部署或實測失敗，不啟動清理"; exit 1; }
+          gh workflow run fr-retention.yml --ref main -f source_run_id="$GITHUB_RUN_ID" -f dry_run=false
+          echo "02 網站部署與實際 Chromium 截圖成功，交接 03。" >> "$GITHUB_STEP_SUMMARY"
