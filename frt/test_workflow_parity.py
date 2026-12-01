@@ -26,7 +26,7 @@ class WorkflowParity(unittest.TestCase):
         self.assertEqual(crawl["jobs"]["crawl_shard"]["strategy"]["matrix"],
                          upstream["jobs"]["crawl_shard"]["strategy"]["matrix"])
         self.assertIn("fr-db-source",str(crawl["jobs"]["ingest"]))
-        self.assertIn("Raw/",str(crawl["jobs"]["ingest"]))
+        self.assertIn("python src/stream_ingest.py",str(crawl["jobs"]["ingest"]))
         self.assertNotIn("db_workers",crawl["jobs"])
 
     def test_02_is_real_hf_history_index_and_15_plus_1_db(self):
@@ -68,7 +68,7 @@ class WorkflowParity(unittest.TestCase):
         self.assertNotIn("state.apply_batch(",writer)
         self.assertNotIn("decode_store_task",writer)
         self.assertNotIn("refresh_weekly(",writer)
-        self.assertIn("pool.finalize_batch(",worker)
+        self.assertIn("DBTaskPool().finalize_batch(",worker)
         self.assertIn("actions/upload-artifact@v4",str(load("build-db.yml")["jobs"]["db_workers"]))
 
     def test_03_only_does_retention_compress_publish_and_post_deploy_cleanup(self):
