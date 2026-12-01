@@ -42,20 +42,7 @@ def main():
     html=web/"index.html"
     # Insert immediately after main, before the first FR dashboard card.
     marker='<!-- 1. 頂部四大關鍵數據卡片 (Quick Metrics) -->'
-    control='''<section id="frt-location-panel" aria-label="地理篩選" class="radar-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-      <form id="frt-location-form" class="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div class="shrink-0 flex items-center gap-2 text-sm font-semibold whitespace-nowrap"><i data-lucide="map-pin" class="w-4 h-4 text-emerald-600"></i>位置篩選</div>
-        <label class="flex items-center gap-2 flex-1 min-w-[150px] whitespace-nowrap text-xs font-semibold">緯度<input id="frt-lat" type="number" step="any" min="-90" max="90" placeholder="25.0330" class="min-w-0 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
-        <label class="flex items-center gap-2 flex-1 min-w-[150px] whitespace-nowrap text-xs font-semibold">經度<input id="frt-lon" type="number" step="any" min="-180" max="180" placeholder="121.5654" class="min-w-0 w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
-        <label class="flex items-center gap-2 shrink-0 whitespace-nowrap text-xs font-semibold">半徑（公里）<input id="frt-radius" type="number" min="0.1" max="100" step="any" value="5" class="w-16 px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"></label>
-        <button type="button" id="frt-geolocate" class="inline-flex items-center gap-1 px-4 py-2 text-sm font-semibold rounded-xl border border-slate-200 dark:border-slate-700"><i data-lucide="locate-fixed" class="w-4 h-4"></i>自動取得經緯度</button>
-        <label class="inline-flex shrink-0 items-center gap-2 text-sm font-semibold whitespace-nowrap"><input id="frt-remember-location" type="checkbox" class="w-4 h-4 accent-emerald-600">記住經緯度</label>
-        <button type="submit" id="frt-search-location" class="px-4 py-2 text-sm font-semibold rounded-xl bg-emerald-600 text-white">搜尋</button>
-      </form>
-      <span id="frt-location-status" class="sr-only" role="status" aria-live="polite"></span>
-      <div class="frt-load-feedback text-xs mt-2" aria-atomic="false"><span id="frt-load-status" role="status" aria-live="polite"></span><span id="frt-load-seconds" aria-hidden="true"></span></div>
-    </section>
-    '''
+    # The shared FR HTML now contains the complete location panel.
     notice='''<section id="frt-data-notice" class="hidden border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 sm:p-6" role="status" aria-live="polite">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div class="flex items-start gap-3">
@@ -67,7 +54,7 @@ def main():
       </div>
     </section>
     '''
-    edit(html, marker, control+notice+marker)
+    edit(html, marker, notice+marker)
     edit(html, "</head>", """<style>
       html:not(.frt-location-ready) main > :not(#frt-location-panel):not(#frt-data-notice),
       html:not(.frt-location-ready) #btn-global-search,
@@ -90,10 +77,7 @@ def main():
     # The common FR app already passes locationFilter to all five catalog queries.
     edit(web/"app.js", "  initEventListeners();\n  if (frtHasLocation()", "  initEventListeners();\n  initFRTLocation();\n  if (frtHasLocation()")
     edit(web/"app.js", "client.metadata(), client.fastSummary()", "client.metadata(APP_STATE.locationFilter), client.fastSummary(APP_STATE.locationFilter)")
-    edit(html, '<script src="app.js"></script>', '<script src="app.js"></script>\n  <script src="frt-location.js"></script>')
-    # app.js may bootstrap synchronously only after DOMContentLoaded; load
-    # the extension before app.js so the initialization is always defined.
-    edit(html, '<script src="app.js"></script>\n  <script src="frt-location.js"></script>', '<script src="frt-location.js"></script>\n  <script src="app.js"></script>')
+    # The shared HTML already loads frt-location.js before app.js.
     shutil.copy2(ROOT/"frt"/"location.js", web/"frt-location.js")
     catalog=web/"sqlite-catalog.js"
     edit(catalog, "  if(!location?.enabled)return true;\n  return distance", "  if(!location?.enabled)return false;\n  if(s[4]==null||s[5]==null||s[4]===\"\"||s[5]===\"\")return false;\n  return distance")
