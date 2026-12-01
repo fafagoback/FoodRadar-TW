@@ -115,6 +115,11 @@ def main():
             else:
                 shutil.copy2(source, destination)
         shutil.copy2(ROOT / "frt/national_discovery.py", ROOT / "src/national_discovery.py")
+        shutil.copy2(ROOT / "frt/compact_web_adapter.py", ROOT / "src/compact_web_adapter.py")
+        replace_file("src/compact_web_v2.py", [(
+            '    if len(collection.parts) != 1:\n        raise ValueError("Only a single verified FR checkpoint shard is supported")',
+            '    if len(collection.parts) != 1:\n        from compact_web_adapter import load_partitioned_source\n        return load_partitioned_source(collection)',
+        )])
 
         # Point FR's HF dataset references to the isolated FRT dataset.
         for path in (

@@ -5,6 +5,8 @@ on:
     paths:
       - 'config.json'
       - 'frt/bootstrap.py'
+      - 'frt/compact_web_adapter.py'
+      - 'frt/tests/test_compact_web_partitions.py'
       - '.github/workflows/crawl.yml'
       - '.github/workflows/pages.yml'
       - 'frt/test_workflow_parity.py'
@@ -61,6 +63,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
+          python -m unittest discover -s frt/tests -p 'test_compact_web_partitions.py' -v
           python -m unittest discover -s frt -p 'test_workflow_parity.py' -v
       - name: 全量離線驗收
         if: ${{ github.event_name != 'push' }}
