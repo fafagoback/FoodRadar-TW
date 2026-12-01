@@ -25,14 +25,36 @@ def inventory(api):
     return {"dataset": REPO, "groups": {
         group: {"files": counts[group], "bytes": sizes[group]} for group in sorted(counts)},
         "raw_manifests": len(raw), "latest_raw": sorted(raw)[-8:],
-        "sqlite_files": sorted(db_files, key=lambda r: r["path"])}
+        "sqlite_files": sorted(db_files, key=lambda r: r["path"]),
+        "raw_manifest_paths": sorted(raw)}
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     token = os.environ.get("HF_TOKEN")
-    result = inventory(HfApi(token=token))
+    api = HfApi(token=token)
+    result = inventory(api)
+    batches = []
+    for manifest_path in result.pop("raw_manifest_paths"):
+        try:
+            file = hf_hub_download(REPO, manifest_path, repo_type="dataset", token=token)
+            metadata = json.loads(Path(file).read_text(encoding="utf-8"))
+            successful = sum(x.get("success") is True for x in metadata.get("stores", []))
+            rows = metadata.get("stores", [])
+            batches.append({
+                "path": manifest_path, "batch_id": metadata.get("batch_id"),
+                "format": metadata.get("format"), "complete": metadata.get("complete"),
+                "partial_replayable": metadata.get("partial_replayable"),
+                "shops": len(rows), "successful_shops": successful,
+                "responses": len(metadata.get("responses", {})),
+                "archive_path": metadata.get("archive_path"),
+                "archive_sha256_present": bool(metadata.get("archive_sha256")),
+                "sample_store_fields": sorted(rows[0]) if rows else []
+            })
+        except Exception as error:
+            batches.append({"path": manifest_path, "error": type(error).__name__ + ": " + str(error)[:200]})
+    result["raw_batches"] = batches
     try:
         location = hf_hub_download(REPO, "DB/current.json", repo_type="dataset", token=token)
         result["db_pointer"] = json.loads(Path(location).read_text(encoding="utf-8"))
