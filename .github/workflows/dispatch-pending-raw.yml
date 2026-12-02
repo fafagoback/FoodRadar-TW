@@ -1,0 +1,22 @@
+name: FRT one-time pending Raw replay dispatch
+on:
+  push:
+    branches: ['ops/replay-20261202-011050']
+    paths: ['.github/workflows/dispatch-pending-raw.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch existing main pipeline for both unpublished Raw batches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          active=$(gh api "repos/$repo/actions/workflows/crawl.yml/runs?branch=main&per_page=50" --jq '[.workflow_runs[] | select(.status != "completed" and .event != "push")] | length')
+          test "$active" = 0
+          gh workflow run crawl.yml --repo "$repo" --ref main -f mode=replay -f db_mode=incremental -f through_batch=20261202011050
+          echo "Dispatched main replay through 20261202011050; no UE crawl"
