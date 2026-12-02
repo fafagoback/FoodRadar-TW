@@ -1,0 +1,165 @@
+name: FRT legacy Raw lossless migration (one-time)
+on:
+  push:
+    branches: [maintenance/frt-legacy-raw-zstd15-20261202]
+    paths: [.github/workflows/frt-legacy-raw-migration.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: frt-legacy-raw-zstd15-migration
+  cancel-in-progress: false
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Get pinned production archive reader and writer
+        run: |
+          git init -q /tmp/fr-core
+          git -C /tmp/fr-core fetch -q --depth=1 https://github.com/fafagoback/FoodRadar.git 5925b8b9d64509ef42ac8e5bfca902ecacf7d732
+          git -C /tmp/fr-core checkout -q --detach FETCH_HEAD
+          python -m pip install 'huggingface_hub<2' zstandard requests
+      - name: Verify, publish v2, verify remote, then delete v1
+        shell: bash
+        run: |
+          export PYTHONPATH=/tmp/fr-core/src
+          python - <<'PY'
+          import hashlib, json, os, re, tarfile, tempfile
+          from concurrent.futures import ThreadPoolExecutor
+          from collections import deque
+          from pathlib import Path
+          from huggingface_hub import HfApi, hf_hub_download, CommitOperationAdd, CommitOperationDelete
+          from raw_archive import FramedRawWriter, FramedRawReader, FRAMED_RAW_FORMAT
+          from raw_io import digest_file
+          REPO = 'hub-google/Foodradar-TW'
+          api = HfApi(token=os.environ['HF_TOKEN'])
+          def head():
+              return api.repo_info(REPO, repo_type='dataset').sha
+          def paths():
+              return set(api.list_repo_files(REPO, repo_type='dataset'))
+          def download(name, root, rev):
+              return Path(hf_hub_download(REPO, name, repo_type='dataset', revision=rev, local_dir=root, token=os.environ['HF_TOKEN']))
+          def remote_check(name, local, rev, root):
+              info = api.get_paths_info(REPO, [name], repo_type='dataset', revision=rev, expand=True)
+              assert len(info)==1 and info[0].size == local.stat().st_size, name
+              lfs = getattr(info[0], 'lfs', None)
+              sha = lfs.get('sha256') if isinstance(lfs, dict) else getattr(lfs,'sha256',None)
+              expected = digest_file(local)
+              if sha:
+                  assert sha == expected, name
+              else:
+                  with tempfile.TemporaryDirectory(dir=root) as verify:
+                      assert digest_file(download(name,verify,rev)) == expected, name
+          def encode(o):
+              return json.dumps(o,ensure_ascii=False,separators=(',',':')).encode()
+          def one(batch):
+              base = f'Raw/{batch}'
+              old = base+'/capture.tar.gz'
+              manifest = base+'/manifest.json'
+              frames = base+'/capture.frames.zst'
+              index = base+'/capture.index.json.zst'
+              with tempfile.TemporaryDirectory() as tmp:
+                  tmp=Path(tmp)
+                  rev=head()
+                  mfile=download(manifest,tmp/'old',rev)
+                  m=json.loads(mfile.read_bytes())
+                  assert m['batch_id']==batch
+                  assert m['format'] in ('foodradar-immutable-http-body-v1', FRAMED_RAW_FORMAT)
+                  if m['format']==FRAMED_RAW_FORMAT:
+                      # A previous attempt may have published v2 but not removed v1.
+                      assert m['archive_path']==frames and m['index_path']==index
+                      f=download(frames,tmp/'new',rev); idx=download(index,tmp/'new',rev)
+                      assert digest_file(f)==m['archive_sha256'] and digest_file(idx)==m['index_sha256']
+                      new=m
+                  else:
+                      assert m['archive_path']==old
+                      f0=download(old,tmp/'old',rev)
+                      assert digest_file(f0)==m['archive_sha256']
+                      expected=m['responses']
+                      assert len(expected)==m['captured_count'] and expected
+                      f=tmp/'capture.frames.zst'; idx=tmp/'capture.index.json.zst'
+                      ids=[str(s['store_uuid']) for s in m['stores']]
+                      assert len(ids)==len(set(ids))
+                      ids=set(ids)
+                      seen=set()
+                      with FramedRawWriter(f,idx,level=15) as writer:
+                          writer.stores={sid:{} for sid in ids}
+                          current=None; group=[]; size=0
+                          with ThreadPoolExecutor(max_workers=min(8,os.cpu_count() or 2)) as pool:
+                              pending=deque()
+                              def flush():
+                                  nonlocal group,size
+                                  if group:
+                                      target=writer.stores[current] if current is not None else writer.non_db_responses
+                                      pending.append(pool.submit(writer._write_frame,group,target))
+                                      group=[];size=0
+                                      if len(pending)>=12: pending.popleft().result()
+                              with tarfile.open(f0,'r|gz') as tar:
+                                  for member in tar:
+                                      if not member.isfile():
+                                          assert member.isdir(),member.name
+                                          continue
+                                      name=member.name
+                                      assert name in expected and name not in seen,name
+                                      body=tar.extractfile(member).read()
+                                      assert hashlib.sha256(body).hexdigest()==expected[name],name
+                                      seen.add(name)
+                                      match=re.match(r'^stores/([0-9a-fA-F-]{36})(?:[-/])',name)
+                                      sid=match.group(1) if match and match.group(1) in ids else None
+                                      if group and (sid!=current or size+len(body)>8*1024*1024): flush()
+                                      current=sid;group.append((name,body,expected[name]));size+=len(body)
+                                  flush()
+                              while pending: pending.popleft().result()
+                          assert seen==set(expected) and writer.checks==expected
+                          result=writer.finalize(batch_id=batch)
+                      new=dict(m,format=FRAMED_RAW_FORMAT,archive_path=frames,archive_sha256=result['frames_sha256'],frames_sha256=result['frames_sha256'],index_path=index,index_sha256=result['index_sha256'])
+                  # Read back every response from the new format, not merely its index.
+                  with FramedRawReader(f,idx) as reader:
+                      assert set(reader.index['stores'])=={str(s['store_uuid']) for s in m['stores']}
+                      assert reader.index['batch_id']==batch and set(reader.entries)==set(m['responses'])
+                      for name in sorted(reader.entries,key=lambda n: (reader.entries[n][0],reader.entries[n][2])):
+                          assert hashlib.sha256(reader.extractfile(name).read()).hexdigest()==m['responses'][name],name
+                  if m['format']!=FRAMED_RAW_FORMAT:
+                      # Source manifest and current pointers are rechecked immediately before the atomic publication.
+                      now=head()
+                      assert download(manifest,tmp/'check',now).read_bytes()==mfile.read_bytes()
+                      ops=[CommitOperationAdd(path_in_repo=frames,path_or_fileobj=str(f)),CommitOperationAdd(path_in_repo=index,path_or_fileobj=str(idx)),CommitOperationAdd(path_in_repo=manifest,path_or_fileobj=encode(new))]
+                      existing=paths()
+                      for pointer in ('Raw/latest.json','Raw/latest-partial.json'):
+                          if pointer not in existing: continue
+                          p=json.loads(download(pointer,tmp/'check',now).read_bytes())
+                          if p.get('batch_id')==batch:
+                              assert p.get('responses')==m['responses'] and p.get('archive_path')==old
+                              p.update({k:new[k] for k in ('format','archive_path','archive_sha256','frames_sha256','index_path','index_sha256')})
+                              ops.append(CommitOperationAdd(path_in_repo=pointer,path_or_fileobj=encode(p)))
+                      api.create_commit(REPO,repo_type='dataset',operations=ops,parent_commit=now,commit_message='Lossless Raw ZSTD-15 migration '+batch)
+                  now=head()
+                  mf=download(manifest,tmp/'verify-manifest',now)
+                  assert json.loads(mf.read_bytes())==new
+                  remote_check(frames,f,now,tmp);remote_check(index,idx,now,tmp)
+                  for pointer in ('Raw/latest.json','Raw/latest-partial.json'):
+                      if pointer in paths():
+                          p=json.loads(download(pointer,tmp/'verify-pointers',now).read_bytes())
+                          if p.get('batch_id')==batch: assert p.get('archive_path')==frames and p.get('index_path')==index
+                  old_info=api.get_paths_info(REPO,[old],repo_type='dataset',revision=now)
+                  old_size=old_info[0].size if old_info else 0
+                  if old_info:
+                      api.create_commit(REPO,repo_type='dataset',operations=[CommitOperationDelete(path_in_repo=old)],parent_commit=now,commit_message='Remove verified replaced legacy Raw '+batch)
+                  assert old not in paths()
+                  print('RAW_MIGRATED='+json.dumps({'batch':batch,'old_bytes':old_size,'new_bytes':f.stat().st_size,'index_bytes':idx.stat().st_size,'responses':len(m['responses']),'legacy_removed':True}),flush=True)
+          candidates=sorted({p.split('/')[1] for p in paths() if re.fullmatch(r'Raw/[0-9]{14}/capture\.tar\.gz',p)})
+          print('RAW_LEGACY_BATCHES='+json.dumps(candidates),flush=True)
+          for batch in candidates: one(batch)
+          remaining=[p for p in paths() if re.fullmatch(r'Raw/[0-9]{14}/capture\.tar\.gz',p)]
+          assert not remaining,remaining
+          print('RAW_MIGRATION_COMPLETE='+json.dumps({'batches':candidates,'remaining':remaining}),flush=True)
+          PY
