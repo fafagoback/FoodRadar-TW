@@ -51,7 +51,7 @@ def identity():
     return {
         "run_id": os.getenv("GITHUB_RUN_ID", "local"),
         "source_sha": os.getenv("GITHUB_SHA", "local"),
-        "run_attempt": int(os.getenv("GITHUB_RUN_ATTEMPT","1")),
+        "run_attempt": int(os.getenv("FR_POOL_ATTEMPT","1")),
     }
 
 
