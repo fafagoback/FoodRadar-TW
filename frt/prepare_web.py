@@ -1,5 +1,6 @@
 """Build FRT Pages from the exact FR web revision, with a geographic overlay only."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,6 +17,60 @@ def edit(path, old, new):
     if content.count(old) != 1:
         raise RuntimeError(f"FR web contract changed: {path.name}: {old[:80]}")
     path.write_text(content.replace(old, new, 1), encoding="utf-8")
+
+def apply_seo(web):
+    """Single-page metadata; only the Cloudflare release site is indexable."""
+    production = os.environ.get("CF_PAGES_BRANCH") == "release"
+    url = "https://discount.monsterport.com/" if production else "https://fafagoback.github.io/FoodRadar-TW/"
+    title = "省錢怪獸｜拒絕假買一送一，比較實質歷史優惠價格"
+    description = "拒絕假買一送一！省錢怪獸追蹤全台 Uber Eats 歷史優惠價格，以最後商品價格除以取得數量，換算實質單價，幫您查詢附近買一送一、商品降價及外送優惠。"
+    image = url + "favicon.png"
+    robots = "index, follow, max-image-preview:large" if production else "noindex, follow"
+    tags = [
+        f'<meta name="description" content="{description}">',
+        f'<meta name="robots" content="{robots}">',
+        '<meta property="og:type" content="website">',
+        '<meta property="og:locale" content="zh_TW">',
+        '<meta property="og:site_name" content="省錢怪獸">',
+        f'<meta property="og:title" content="{title}">',
+        f'<meta property="og:description" content="{description}">',
+        f'<meta property="og:url" content="{url}">',
+        f'<meta property="og:image" content="{image}">',
+        '<meta name="twitter:card" content="summary">',
+        f'<meta name="twitter:title" content="{title}">',
+        f'<meta name="twitter:description" content="{description}">',
+        f'<meta name="twitter:image" content="{image}">',
+    ]
+    if production:
+        tags.append(f'<link rel="canonical" href="{url}">')
+        schema = {"@context": "https://schema.org", "@type": "WebSite",
+                  "name": "省錢怪獸", "alternateName": "FoodRadar-TW", "url": url,
+                  "description": description, "inLanguage": "zh-TW"}
+        tags.append('<script type="application/ld+json">' + json.dumps(schema, ensure_ascii=False) + '</script>')
+        (web / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {url}sitemap.xml\n", encoding="utf-8")
+        (web / "sitemap.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            f'<url><loc>{url}</loc></url></urlset>\n', encoding="utf-8")
+    else:
+        # Do not block crawling: crawlers must read the noindex directive.
+        for name in ("sitemap.xml", "robots.txt"):
+            (web / name).unlink(missing_ok=True)
+    edit(web / "index.html", "  <title>省錢怪獸</title>",
+         f"  <title>{title}</title>\n  <!-- FOODRADAR SEO START -->\n  "
+         + "\n  ".join(tags) + "\n  <!-- FOODRADAR SEO END -->")
+    info = """  <!-- FOODRADAR SEO INFO START -->
+  <section aria-labelledby="seo-about-title" class="mx-auto w-full max-w-7xl px-4 py-4 text-sm leading-relaxed">
+    <h2 id="seo-about-title" class="font-semibold">拒絕假買一送一，比較實質歷史優惠價格</h2>
+    <p>省錢怪獸追蹤全台 Uber Eats 商品歷史價格，以最後商品價格除以取得數量，換算實質單價，協助比較優惠，而非只看促銷標籤。</p>
+    <details><summary>如何比較買一送一的實質價格？</summary><p>例如兩份商品合計 180 元，實質單價為 90 元；再與過去單價比較。運費、服務費及個人優惠以平台結帳為準。</p></details>
+    <details><summary>如何查詢附近外送優惠？</summary><p>取得目前位置或手動設定經緯度後，即可查詢已收錄的附近商品優惠。實際配送範圍以 Uber Eats 為準。</p></details>
+    <details><summary>省錢怪獸與 Uber Eats 有關係嗎？</summary><p>省錢怪獸是獨立價格資訊工具，實際價格、優惠及供應情況以 Uber Eats 顯示為準。</p></details>
+  </section>
+  <!-- FOODRADAR SEO INFO END -->
+"""
+    edit(web / "index.html", "  <!-- 底部 Footer -->", info + "  <!-- 底部 Footer -->")
+
 
 def main():
     if not re.fullmatch(r"[a-f0-9]{40}", SHA):
@@ -49,6 +104,15 @@ def main():
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")
     edit(ROOT/"scripts/build_sqlite_site_version.py", "fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json")
     html=web/"index.html"
+    # A future FR pin may already include its own test-site SEO. Remove only
+    # our marked additions before applying FRT's host-specific metadata.
+    content = html.read_text(encoding="utf-8")
+    content = re.sub(r"(?ms)^  <!-- FOODRADAR SEO START -->.*?^  <!-- FOODRADAR SEO END -->\n", "", content)
+    content = re.sub(r"(?ms)^  <!-- FOODRADAR SEO INFO START -->.*?^  <!-- FOODRADAR SEO INFO END -->\n", "", content)
+    content, title_count = re.subn(r"<title>[^<]*</title>", "<title>省錢怪獸</title>", content)
+    if title_count != 1:
+        raise RuntimeError("FR web contract changed: expected one title")
+    html.write_text(content, encoding="utf-8")
     # FRT-only responsive layer: keep upstream FR and data pipeline untouched.
     edit(html, 'width=device-width, initial-scale=1.0', 'width=device-width, initial-scale=1.0, viewport-fit=cover')
     edit(html, '  <title>省錢怪獸</title>', '  <title>省錢怪獸</title>'+"\n  <meta name=\"color-scheme\" content=\"light dark\">\n  <script>\n    // Establish the theme before loading styles; restricted in-app storage is optional.\n    (function(){let saved;try{saved=localStorage.getItem('uber_radar_theme')}catch(e){}\n      document.documentElement.classList.toggle('dark',saved==='dark'||(!saved&&matchMedia('(prefers-color-scheme: dark)').matches));\n    })();\n  </script>")
@@ -174,6 +238,7 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     edit(web/"app.js", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n  }\n  return ok;\n}", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n    else return false;\n  }\n  return ok;\n  },restored?'refresh':'initial');\n}")
     edit(web/"app.js", "  const page=view?APP_STATE[view.page]:1;", "  const page=frtLoading?.mode==='location'?1:(view?APP_STATE[view.page]:1);")
     html.write_text(html.read_text(encoding="utf-8").replace("載入中...","讀取中..."),encoding="utf-8")
+    apply_seo(web)
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":
