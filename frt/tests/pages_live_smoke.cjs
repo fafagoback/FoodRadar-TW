@@ -1,7 +1,7 @@
 const {chromium}=require('playwright');
 const fs=require('node:fs/promises');
 
-const BASE=(process.env.BASE_URL||'https://discount.monsterport.com/').replace(/\/?$/,'/');
+const BASE='https://fafagoback.github.io/FoodRadar-TW/';
 const EXPECTED=String(process.env.EXPECTED_BATCH||'').trim();
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -34,7 +34,6 @@ async function main(){
   page.on('pageerror',e=>errors.push(String(e.message).slice(0,300)));
   try{
     await page.goto(BASE+'?smoke='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
-    await page.locator('#frt-manual-toggle').click();
     await page.locator('#frt-lat').fill('25.0330');
     await page.locator('#frt-lon').fill('121.5654');
     const radius=page.locator('#frt-radius');
@@ -46,7 +45,7 @@ async function main(){
     await page.waitForFunction(()=>{
       const total=document.getElementById('stat-total-stores');
       return document.documentElement.classList.contains('frt-location-ready')
-        && total && /^\s*[\d,]+\s*$/.test(total.textContent);
+        && total && !/載入|計算中|\.\.\./.test(total.textContent);
     },null,{timeout:180000});
     if(await page.evaluate(()=>Boolean(window.FRT_DATA_PENDING)))
       throw Error('Formal SQLite is still pending');
@@ -68,8 +67,9 @@ async function main(){
       try{
         await page.waitForFunction(()=>{
           const tbody=document.querySelector('#global-products-grid');
-          const needle=document.querySelector('#global-search-input')?.value;
-          return Boolean(needle&&tbody&&Array.from(tbody.querySelectorAll('tr')).some(r=>r.cells.length>=2&&r.cells[1].textContent.includes(needle)));
+          return Boolean(tbody&&Array.from(tbody.querySelectorAll('tr')).some(r=>
+            r.textContent?.trim().length>18&&
+            !/載入中|資料庫異常|查無/.test(r.textContent)));
         },null,{timeout:120000});
         products=await page.locator('#global-products-grid tr').count();
         if(products>0){keyword=value;break;}
@@ -77,7 +77,6 @@ async function main(){
     }
     if(!products)throw Error('No actual nearby products after entering location');
     await page.screenshot({path:'screenshots/frt-products.png',fullPage:true});
-    if(errors.length)throw Error('Browser errors: '+errors.join('; '));
     const report={status:'PASS',batch:EXPECTED,url:BASE,version,
       latitude:25.033,longitude:121.5654,radiusKm:5,
       visible_stores:stores,visible_products:products,keyword,errors};

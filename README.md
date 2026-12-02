@@ -11,10 +11,12 @@ This is **FoodRadar with nationwide Taiwan coordinates and independent storage**
 - `frt/national_discovery.py` is the **only FRT functional adapter**: 15 discovery workers scan the 1,558 coordinates via FR's `scan_single_point` and `worker_threads.run_fixed` (fixed max 8 threads), deduplicate by canonical UUID, and emit `foodradar-shared-feed-v1`. From `dynamic_crawl.py init` onward, FR's unified crawl, `stream_ingest.py`, 15-worker DB stage, `frt/build_serving_db.py`, `publish_relational_overlay_v9.py`, Pages deploy, and 60-day retention share FR code.
 - FRT resources: Hugging Face `hub-google/Foodradar-TW` (`Raw/`, `State/current/`, `DB/current.json`), `frt-task-pool` / shared OIDC `foodradar-db-pool`, and GitHub Pages (`https://fafagoback.github.io/FoodRadar-TW/`).
 - **Three production workflows**:
-  1. `crawl.yml`: discovery, crawl, ingest, DB workers, DB16 and atomic HF publication.
-  2. `pages.yml`: website deployment to GitHub Pages using the producer receipt or current HF pointer.
-  3. `fr-retention.yml`: protected storage cleanup after deployment, or scheduled cleanup.
+  1. `FRT 01｜全台資料爬取` (`.github/workflows/crawl.yml`)
+  2. `FRT 02｜SQLite DB 製作` (`.github/workflows/build-db.yml`)
+  3. `FRT 03｜SQLite 發布、網站部署與清理` (`.github/workflows/pages.yml`)
 
-Cloudflare production uses `frt/build_cloudflare_pages.sh` on release. Raw and the canonical SQLite remain on Hugging Face.
+02 runs after a successful 01 and reads its verified HF Raw receipt. 03 downloads the SQLite from the successful 02 run, verifies and publishes it, then checks the active batch before deploying. It removes superseded SQLite files after the deployment succeeds and preserves HF Raw.
+
+**Production SQLite:** FRT calls `frt/build_serving_db.py` directly. This selects the Gemini compact-web-v2 v3 format and uses the pinned FR encoder with the verified nationwide checkpoint as its input. The publisher validates the resulting single SQLite before activation.
 
 **Updating FR in FRT:** update `fr_core_sha` and `fr_web_sha` in `config.json` to a reviewed FR commit, verify `offline_verify` (`frt/tests`, `frt/test_adapter.py`, `frt/test_workflow_parity.py`, and FR core tests), then run normally.

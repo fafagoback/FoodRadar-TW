@@ -179,6 +179,24 @@ def main():
             ("## FoodRadar 03｜儲存空間清理", "## FRT 03｜儲存空間清理"),
         ])
 
+        # FRT production also reads the live HF pointer; check the actual
+        # deployed reader before removing older data, without requiring a
+        # Cloudflare code deployment for every new data batch.
+        shutil.copy2(ROOT / "frt/retention_guard.py", ROOT / "src/fr_db/retention_guard.py")
+        replace_file("src/fr_db/hf_cleanup.py", [
+            ("    return version\n", "    if repo.lower() == 'hub-google/foodradar-tw':\n"
+             "        from retention_guard import require_cloudflare_reader\n"
+             "        require_cloudflare_reader(db_pointer, repo)\n"
+             "    return version\n"),
+            ('if targets and os.getenv("GITHUB_REPOSITORY") and os.getenv("GH_TOKEN"):',
+             'if os.getenv("FRT_ALLOW_HISTORY_SQUASH") == "true" and os.getenv("GITHUB_REPOSITORY") and os.getenv("GH_TOKEN"):'),
+        ])
+        # Existing shared cleanup test mocks only the GitHub Pages response.
+        # Retain its original scope and separately test the FRT production gate.
+        replace_file("src/fr_db/tests/test_hf_cleanup.py", [
+            ("require_deployed_db(db)", 'require_deployed_db(db, repo="hub-google/FoodRadar")'),
+        ])
+
         # Shared FR frontend tests now verify the actual store map hyperlink.
 
         # FR-only historical Git commit test & FR-only workflow name wiring test.

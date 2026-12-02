@@ -13,6 +13,10 @@ on:
         description: '只盤點，不刪除'
         type: boolean
         default: false
+      allow_history_squash:
+        description: '明確允許不可逆 HF 歷史壓縮（預設否）'
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: write
@@ -83,6 +87,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FRT_ALLOW_HISTORY_SQUASH: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_history_squash == true }}
           FRT_DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
           if [[ "$FRT_DRY_RUN" == true ]]; then
