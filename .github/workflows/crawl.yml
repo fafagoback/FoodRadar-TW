@@ -20,13 +20,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'crawl=爬蟲與 DB；resume=接續第16台；replay=既有 HF Raw 建 DB；rebuild_db=State 重建；resume_db16=只接續已完成 DB 任務的合併發布；verify=離線驗證'
+        description: 'crawl=爬蟲與 DB；resume=接續第16台；replay=既有 HF Raw 建 DB；rebuild_db=State 重建；verify=離線驗證'
         type: choice
         required: true
-        options: [crawl, resume, replay, rebuild_db, resume_db16, verify]
+        options: [crawl, resume, replay, rebuild_db, verify]
         default: crawl
       source_run_id:
-        description: 'resume/resume_db16 的原始 01 Run ID'
+        description: 'resume 的原始 01 Run ID'
         type: string
         required: false
       db_mode:
@@ -49,7 +49,7 @@ concurrency:
 env:
   FR_DISCOVERY_SCOPE: custom
   FR_QUEUE_BACKEND: sb
-  FR_POOL_RESUME_RUN: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
+  FR_POOL_RESUME_RUN: ${{ inputs.mode == 'resume' && inputs.source_run_id || '' }}
 jobs:
   offline_verify:
     name: 離線驗證｜15＋1 工作機、單一 SQLite、三階段接線（不爬取）
@@ -985,7 +985,7 @@ jobs:
   db_merge:
     name: DB 16｜驗收、合併、壓縮及 HF 發布
     needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success'))) }}
+    if: ${{ always() && !cancelled() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success') }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -1000,54 +1000,17 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 接手前確認舊 Run 已停止且來源正確
-        if: ${{ inputs.mode == 'resume_db16' }}
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE: ${{ inputs.source_run_id }}
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE" =~ ^[0-9]+$ && "$SOURCE" -lt "$GITHUB_RUN_ID" && "$GITHUB_REF_NAME" == main ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE" | jq -e '.status == "completed" and (.conclusion == "cancelled" or .conclusion == "failure" or .conclusion == "timed_out") and .head_branch == "main" and .path == ".github/workflows/crawl.yml"'
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode != 'resume_db16' }}
         with:
           name: frt-db-seeded-plan
           path: data
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode == 'resume_db16' }}
-        timeout-minutes: 5
-        with:
-          name: frt-db-seeded-plan
-          run-id: ${{ inputs.source_run_id }}
-          github-token: ${{ github.token }}
-          path: data
-      - name: 只接續模式核對完整且持久化的店家登記
-        if: ${{ inputs.mode == 'resume_db16' }}
-        timeout-minutes: 5
-        run: |
-          PYTHONPATH=src python - <<'PY'
-          import json
-          from db_task_pool import DBTaskPool
-          with open("data/frt-db-plan.json") as f:
-              plan=json.load(f)
-          status=DBTaskPool(plan=plan).status()
-          expected=int(plan["stores"])
-          keys=("pending","retry","running","local_done","completed","failed")
-          print("DB16_RESUME_POOL_STATUS="+json.dumps(status),flush=True)
-          if int(status.get("completed",0))!=expected or sum(int(status.get(k,0)) for k in keys)!=expected:
-              raise SystemExit("Pool is not fully committed; refusing partial publication")
-          PY
-      - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode != 'resume_db16' }}
         with:
           pattern: frt-db-output-*
           path: data/db-artifacts
           merge-multiple: false
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode == 'resume' || inputs.mode == 'resume_db16' }}
-        timeout-minutes: 40
+        if: ${{ inputs.mode == 'resume' }}
         with:
           pattern: frt-db-output-*
           run-id: ${{ inputs.source_run_id }}
@@ -1113,13 +1076,6 @@ jobs:
           RUN_MODE: ${{ inputs.mode || 'crawl' }}
         run: |
           set -euo pipefail
-          if [[ "$RUN_MODE" == resume_db16 ]]; then
-            [[ "$PUBLISH" == success && "$GITHUB_REF_NAME" == main ]] || { echo "::error::舊 DB 成果接手發布失敗"; exit 1; }
-            gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
-            gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
-            echo "舊 DB 完整發布，已交接 02 及新版正式爬蟲。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           [[ "$PLAN" == success ]] || { echo "::error::DB 計畫失敗"; exit 1; }
           if [[ "$RUN_MODE" == crawl ]]; then
             [[ "$DISCOVERY" == success && "$RECOVERY_PLAN" == success && "$INGEST" == success ]]
