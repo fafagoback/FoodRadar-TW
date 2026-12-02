@@ -1,0 +1,22 @@
+name: FRT one-time formal crawl dispatch
+on:
+  push:
+    branches: ['ops/formal-crawl-20261202']
+    paths: ['.github/workflows/dispatch-formal-crawl.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Queue formal crawl after the active replay (shared non-canceling concurrency group)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          active=$(gh api "repos/$repo/actions/workflows/crawl.yml/runs?branch=main&per_page=50" --jq '[.workflow_runs[] | select(.status != "completed" and .event != "push" and .id != 46801614870)] | length')
+          test "$active" = 0
+          gh workflow run crawl.yml --repo "$repo" --ref main -f mode=crawl -f db_mode=auto
+          echo "Formal main crawl dispatched; workflow concurrency serializes it behind replay 46801614870"
