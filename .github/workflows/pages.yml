@@ -13,6 +13,9 @@ on:
       - 'frt/prepare_web.py'
       - 'frt/location.js'
       - 'config.json'
+      - 'frt/site_release.py'
+      - 'frt/build_browser_assets.sh'
+      - '.github/workflows/pages.yml'
 permissions:
   contents: read
   actions: write
@@ -49,7 +52,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-fr-web-node22-vfs0812-esbuild0270-codecs1
       - name: 編譯網站所需 SQLite WASM
         run: |
-          npm install --no-save --ignore-scripts sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3
+          npm install --no-save --ignore-scripts --no-audit --no-fund sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3 tailwindcss@3.4.17 lucide@0.469.0 chart.js@4.4.7
           mkdir -p web/vendor
           npx esbuild web/relational-v6-vfs-entry.js --bundle --format=esm --platform=browser --outfile=web/vendor/relational-vfs.mjs --minify
           printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/.catalog-codecs-entry.mjs
@@ -57,6 +60,7 @@ jobs:
           rm web/.catalog-codecs-entry.mjs
           cp node_modules/sql.js-httpvfs/dist/sqlite.worker.js web/vendor/sqlite.worker.js
           cp node_modules/sql.js-httpvfs/dist/sql-wasm.wasm web/vendor/sql-wasm.wasm
+          bash frt/build_browser_assets.sh
       - name: 使用已發布的 HF 正式 SQLite
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - uses: actions/download-artifact@v4
@@ -67,7 +71,7 @@ jobs:
           github-token: ${{ github.token }}
           path: data/publication
       - name: 讀取發布憑證並設定網站版本
-        run: python scripts/pages_release.py --source-report data/publication/published.json
+        run: python frt/site_release.py --source-report data/publication/published.json
         env:
           FR_PUBLICATION_SOURCE: ${{ inputs.source_run_id }}
       - name: 配置 Pages

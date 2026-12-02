@@ -56,6 +56,9 @@ env:
   FR_POOL_RESUME_RUN: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
 jobs:
   offline_verify:
+    permissions:
+      contents: read
+      actions: read
     name: 離線驗證｜15＋1 工作機、單一 SQLite、三階段接線（不爬取）
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') }}
     runs-on: ubuntu-latest
@@ -556,6 +559,9 @@ jobs:
           if-no-files-found: warn
 
   report:
+    permissions:
+      contents: read
+      actions: read
     name: 彙整本次繁體中文爬蟲報告
     needs: [discover_once, crawl_shard, plan_recovery, recover_shard, ingest]
     if: ${{ always() && needs.ingest.result == 'success' }}
@@ -1153,21 +1159,3 @@ jobs:
           [[ "$GITHUB_REF_NAME" == main ]] || exit 0
           gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
           echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQLite 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
-
-
-  dispatch_formal_once:
-    name: 本次指定正式爬蟲啟動
-    needs: offline_verify
-    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'fix FRT crawl 95 percent terminal gate and dispatch requested run 20261202' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 驗證通過後只啟動本次指定 RUN
-        run: |
-          set -euo pipefail
-          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
