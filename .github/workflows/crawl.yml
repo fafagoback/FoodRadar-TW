@@ -128,10 +128,39 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
+      actions: write
+      id-token: write
     steps:
+      - name: 確認舊版執行已停止後才開始資料作業
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO/actions"
+          runs=$(gh api "$api/workflows/crawl.yml/runs?branch=main&per_page=100" --jq '.workflow_runs[] | select(.event != "schedule") | [.id,.run_number,.status] | map(tostring) | join("|")')
+          while IFS="|" read -r id number state; do
+            [[ -n "$id" && "$id" != "$GITHUB_RUN_ID" && "$number" -lt "$GITHUB_RUN_NUMBER" && "$state" != completed ]] || continue
+            if ! gh api -X POST "$api/runs/$id/force-cancel"; then
+              state=$(gh api "$api/runs/$id" --jq .status)
+              [[ "$state" == completed ]] || gh api -X POST "$api/runs/$id/cancel"
+            fi
+            for i in {1..60}; do
+              state=$(gh api "$api/runs/$id" --jq .status)
+              [[ "$state" == completed ]] && break
+              sleep 3
+            done
+            [[ "$state" == completed ]] || { echo "舊任務 #$number 未停止，禁止開始新作業" >&2; exit 1; }
+            echo "已停止舊版 #$number" >> "$GITHUB_STEP_SUMMARY"
+          done <<< "$runs"
+
       - uses: actions/checkout@v4
       - name: 使用唯一 FR 核心程式
         run: python3 frt/bootstrap.py
+      - name: 爬取前清空 SB 共用任務池（保留表結構）
+        if: ${{ github.run_attempt == 1 }}
+        run: python3 scripts/fr_clear_task_pool.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -217,39 +246,12 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       epoch: ${{ steps.plan.outputs.epoch }}
     steps:
-      - name: 確認舊版執行已停止後才開始資料作業
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          api="repos/$GH_REPO/actions"
-          runs=$(gh api "$api/workflows/crawl.yml/runs?branch=main&per_page=100" --jq '.workflow_runs[] | select(.event != "schedule") | [.id,.run_number,.status] | map(tostring) | join("|")')
-          while IFS="|" read -r id number state; do
-            [[ -n "$id" && "$id" != "$GITHUB_RUN_ID" && "$number" -lt "$GITHUB_RUN_NUMBER" && "$state" != completed ]] || continue
-            if ! gh api -X POST "$api/runs/$id/force-cancel"; then
-              state=$(gh api "$api/runs/$id" --jq .status)
-              [[ "$state" == completed ]] || gh api -X POST "$api/runs/$id/cancel"
-            fi
-            for i in {1..60}; do
-              state=$(gh api "$api/runs/$id" --jq .status)
-              [[ "$state" == completed ]] && break
-              sleep 3
-            done
-            [[ "$state" == completed ]] || { echo "舊任務 #$number 未停止，禁止開始新作業" >&2; exit 1; }
-            echo "已停止舊版 #$number" >> "$GITHUB_STEP_SUMMARY"
-          done <<< "$runs"
-
       - name: 取得程式碼
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
       - name: 使用唯一 FR 核心程式
         run: python3 frt/bootstrap.py
-      - name: 爬取前清空 SB 共用任務池（保留表結構）
-        if: ${{ github.run_attempt == 1 }}
-        run: python3 scripts/fr_clear_task_pool.py
       - name: 準備程式執行環境
         uses: actions/setup-python@v5
         with:
