@@ -46,6 +46,7 @@ def main():
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")
     edit(ROOT/"scripts/build_sqlite_site_version.py", "fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json")
     html=web/"index.html"
+    edit(html, 'id="frt-radius" aria-label="搜尋半徑（公里）" type="number" min="0.1" max="100"', 'id="frt-radius" aria-label="搜尋半徑（公里）" type="number" min="0.1" max="5"')
     # Insert immediately after main, before the first FR dashboard card.
     marker='<!-- 1. 頂部四大關鍵數據卡片 (Quick Metrics) -->'
     # The shared FR HTML now contains the complete location panel.
@@ -86,6 +87,9 @@ def main():
     # The shared HTML already loads frt-location.js before app.js.
     shutil.copy2(ROOT/"frt"/"location.js", web/"frt-location.js")
     catalog=web/"sqlite-catalog.js"
+    edit(catalog, "function nearby(s,location){", "function searchRadiusKm(value){\n  const radius=Number(value);\n  return Number.isFinite(radius)&&radius>=0.1?Math.min(radius,5):NaN;\n}\nfunction nearby(s,location){")
+    edit(catalog, "<=Number(location.radiusKm);", "<=searchRadiusKm(location.radiusKm);")
+    edit(catalog, "radius=Number(location.radiusKm);", "radius=searchRadiusKm(location.radiusKm);")
     edit(catalog, "  if(!location?.enabled)return true;\n  return distance", "  if(!location?.enabled)return false;\n  if(s[4]==null||s[5]==null||s[4]===\"\"||s[5]===\"\")return false;\n  return distance")
     edit(catalog, "export async function metadata(){return (await load()).meta;}\nexport async function fastSummary(){return (await load()).summary;}", '''async function scopedOverview(location){
   const d=await load();

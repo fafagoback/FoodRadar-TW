@@ -36,7 +36,11 @@ async function main(){
     await page.goto(BASE+'?smoke='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
     await page.locator('#frt-lat').fill('25.0330');
     await page.locator('#frt-lon').fill('121.5654');
-    await page.locator('#frt-radius').fill('10');
+    const radius=page.locator('#frt-radius');
+    if(await radius.getAttribute('max')!=='5')throw Error('Search radius max must be 5 km');
+    await radius.fill('10');
+    if(await radius.evaluate(el=>el.checkValidity()))throw Error('Radius over 5 km must be invalid');
+    await radius.fill('5');
     await page.locator('#frt-location-form button[type="submit"]').click();
     await page.waitForFunction(()=>{
       const total=document.getElementById('stat-total-stores');
@@ -74,7 +78,7 @@ async function main(){
     if(!products)throw Error('No actual nearby products after entering location');
     await page.screenshot({path:'screenshots/frt-products.png',fullPage:true});
     const report={status:'PASS',batch:EXPECTED,url:BASE,version,
-      latitude:25.033,longitude:121.5654,radiusKm:10,
+      latitude:25.033,longitude:121.5654,radiusKm:5,
       visible_stores:stores,visible_products:products,keyword,errors};
     await fs.writeFile('screenshots/report.json',JSON.stringify(report,null,2));
     console.log('FRT_REAL_PAGES_BROWSER_ACCEPTANCE='+JSON.stringify(report));

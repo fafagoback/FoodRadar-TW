@@ -2,7 +2,7 @@
 function frtHasLocation(){
   const f=APP_STATE.locationFilter;
   return Boolean(f?.enabled && [f.latitude,f.longitude,f.radiusKm].every(Number.isFinite)
-    && Math.abs(f.latitude)<=90 && Math.abs(f.longitude)<=180 && f.radiusKm>=0.1 && f.radiusKm<=100);
+    && Math.abs(f.latitude)<=90 && Math.abs(f.longitude)<=180 && f.radiusKm>=0.1 && f.radiusKm<=5);
 }
 function frtShowDataNotice(kind,error){
   const box=document.getElementById('frt-data-notice');
@@ -77,7 +77,7 @@ function frtEndLoading(state,ok){
   if(status){
     status.classList.remove('frt-loading-text');
     const noStores=success&&Number(APP_STATE.stats?.total_monitored_stores)===0;
-    status.textContent=success?(noStores?'搜尋完成：此範圍內沒有收錄店家，請確認經緯度或擴大半徑。':same?'已是最新資料':mode==='refresh'?'更新完成':'讀取完成'):(mode==='refresh'?'更新失敗，請重試':'讀取失敗，請重試');
+    status.textContent=success?(noStores?'搜尋完成：此範圍內沒有收錄店家，請確認經緯度或調整搜尋半徑（最多 5 公里）。':same?'已是最新資料':mode==='refresh'?'更新完成':'讀取完成'):(mode==='refresh'?'更新失敗，請重試':'讀取失敗，請重試');
   }
   if(seconds)seconds.textContent='';
   // A refresh error may occur after partial stats are rendered. Restore the
@@ -109,7 +109,7 @@ function initFRTLocation(){
   toggle.addEventListener('click',()=>setManual(manual.hidden));
   initFRTLoading();
   try{frtExplicitSearch=sessionStorage.getItem(FRT_SEARCH_RELOAD_KEY)==='1';sessionStorage.removeItem(FRT_SEARCH_RELOAD_KEY);}catch{}
-  const valid=(a,b,r)=>[a,b,r].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&r>=0.1&&r<=100;
+  const valid=(a,b,r)=>[a,b,r].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&r>=0.1&&r<=5;
   function sync(){
     const f=APP_STATE.locationFilter;
     lat.value=f.enabled?f.latitude:'';
@@ -120,8 +120,9 @@ function initFRTLocation(){
     setManual(false);
   }
   try{
-    const saved=JSON.parse(localStorage.getItem(key)||'null');
-    const tab=JSON.parse(sessionStorage.getItem(tabKey)||'null');
+    const capSaved=f=>f&&Number.isFinite(f.radiusKm)&&f.radiusKm>5?{...f,radiusKm:5}:f;
+    const saved=capSaved(JSON.parse(localStorage.getItem(key)||'null'));
+    const tab=capSaved(JSON.parse(sessionStorage.getItem(tabKey)||'null'));
     remember.checked=Boolean(saved?.enabled&&valid(saved.latitude,saved.longitude,saved.radiusKm));
     const f=tab?.enabled&&valid(tab.latitude,tab.longitude,tab.radiusKm)?tab:saved;
     if(f?.enabled&&valid(f.latitude,f.longitude,f.radiusKm))APP_STATE.locationFilter=f;
@@ -137,6 +138,7 @@ function initFRTLocation(){
     if(frtHasLocation())saveLocation(APP_STATE.locationFilter);
     else if(!remember.checked){try{localStorage.removeItem(key);}catch{}}
   });
+  if(frtHasLocation())saveLocation(APP_STATE.locationFilter);
   sync();
   if(window.FRT_DATA_PENDING)frtShowDataNotice('pending');
   document.getElementById('frt-data-retry')?.addEventListener('click',()=>window.location.reload());
@@ -173,7 +175,7 @@ function initFRTLocation(){
   form.addEventListener('submit',e=>{
     e.preventDefault();
     const a=lat.valueAsNumber,b=lon.valueAsNumber,r=radius.valueAsNumber;
-    if(!valid(a,b,r)){feedback('請輸入有效經緯度及 0.1–100 公里範圍。');setManual(true);return;}
+    if(!valid(a,b,r)){feedback('請輸入有效經緯度及 0.1–5 公里範圍。');setManual(true);return;}
     apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
   });
   locate.addEventListener('click',()=>{
@@ -187,7 +189,7 @@ function initFRTLocation(){
       const b=Number(position.coords.longitude.toFixed(6));
       const r=radius.valueAsNumber;
       if(changing||frtLoading)return;
-      if(!valid(a,b,r)){feedback('請輸入有效的搜尋半徑（0.1–100 公里）。');return;}
+      if(!valid(a,b,r)){feedback('請輸入有效的搜尋半徑（0.1–5 公里）。');return;}
       lat.value=a;lon.value=b;
       apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
     },error=>{
