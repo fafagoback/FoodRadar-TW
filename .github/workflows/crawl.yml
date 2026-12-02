@@ -243,6 +243,7 @@ jobs:
       - name: 使用唯一 FR 核心程式
         run: python3 frt/bootstrap.py
       - name: 爬取前清空 SB 共用任務池（保留表結構）
+        if: ${{ github.run_attempt == 1 }}
         run: python3 scripts/fr_clear_task_pool.py
       - name: 準備程式執行環境
         uses: actions/setup-python@v5
@@ -252,23 +253,33 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements.txt
+      - name: 檢查同一 RUN 是否已有完整探索成果
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/reuse_run_artifact.py discovery
       - name: 取得原 UE 全台點位計畫
+        if: ${{ steps.existing.outputs.found != 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: frt-national-plan
           path: data
       - name: 取得15台的原始 Feed 與店家清單
+        if: ${{ steps.existing.outputs.found != 'true' }}
         uses: actions/download-artifact@v4
         with:
           pattern: frt-discovery-*
           path: data/discovery-parts
       - name: 合併全部掃描點，按店家 UUID 去重並輸出 FR 原生格式
+        if: ${{ steps.existing.outputs.found != 'true' }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python src/national_discovery.py merge
       - name: 建立本次共用店家任務池
+        if: ${{ steps.existing.outputs.found != 'true' }}
         run: python src/dynamic_crawl.py init
       - name: 產生精簡工作機請求清單
+        if: ${{ steps.existing.outputs.found != 'true' }}
         run: python src/discovery_evidence.py data/discovery/discovery.json --roster-output data/worker-roster/worker-roster.json.zst
       - name: 啟動固定 15 台工作機（固定 8 執行緒）
         id: plan
@@ -282,6 +293,7 @@ jobs:
           printf 'batch_count=%s\nmatrix=%s\nepoch=%s\n' "$count" "$matrix" "$epoch" >> "$GITHUB_OUTPUT"
           echo "共用任務池由固定 $count 台工作機動態領取，每台最多 8 個執行緒，不使用學習值" >> "$GITHUB_STEP_SUMMARY"
       - name: 上傳精簡工作機請求清單
+        if: ${{ steps.existing.outputs.found != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: fr-worker-roster-${{ steps.plan.outputs.epoch }}
@@ -290,6 +302,7 @@ jobs:
           retention-days: 3
           compression-level: 0
       - name: 上傳全機器共用店家清單
+        if: ${{ steps.existing.outputs.found != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: foodradar-shared-feed-${{ steps.plan.outputs.epoch }}
@@ -481,6 +494,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fr-db-source
+          overwrite: true
           path: data/fr-db-source.json
           retention-days: 3
           if-no-files-found: error
@@ -488,6 +502,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fr-current-raw
+          overwrite: true
           path: data/raw-stage/capture.frames.zst
           compression-level: 0
           retention-days: 7
@@ -496,6 +511,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fr-current-raw-metadata
+          overwrite: true
           path: |
             data/raw-stage/capture.index.json.zst
             data/raw-stage/manifest.json
@@ -582,9 +598,15 @@ jobs:
         with:
           name: fr-current-raw-metadata
           path: data/db-inputs/current
+      - name: 重跑時沿用原始 DB 計畫及歷史 Artifact
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/reuse_run_artifact.py db-plan
       - name: 從本次 Artifact 與必要歷史 HF Raw 選擇增量
         id: plan
         env:
+          REUSE_PLAN: ${{ steps.existing.outputs.found }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           MODE: ${{ inputs.db_mode || 'auto' }}
           THROUGH: ${{ inputs.mode == 'replay' && inputs.through_batch || needs.ingest.outputs.batch_id }}
@@ -592,7 +614,9 @@ jobs:
         run: |
           set -euo pipefail
           case "$MODE" in auto|bootstrap|incremental) ;; *) exit 1;; esac
-          if [[ "$RUN_MODE" == rebuild_db ]]; then
+          if [[ "$REUSE_PLAN" == true ]]; then
+            python scripts/reuse_run_artifact.py plan-outputs
+          elif [[ "$RUN_MODE" == rebuild_db ]]; then
             python src/fr_db/hf_plan.py plan --rebuild
           elif [[ -n "$THROUGH" ]]; then
             python src/fr_db/hf_plan.py plan --mode "$MODE" --through-batch "$THROUGH"
@@ -600,6 +624,7 @@ jobs:
             python src/fr_db/hf_plan.py plan --mode "$MODE"
           fi
       - uses: actions/upload-artifact@v4
+        if: ${{ steps.existing.outputs.found != 'true' }}
         with:
           name: frt-db-stage-plan
           path: data/frt-db-plan.json
@@ -607,6 +632,7 @@ jobs:
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
+        if: ${{ steps.existing.outputs.found != 'true' }}
         with:
           name: fr-db-historical-inputs
           path: data/db-inputs/history/
@@ -629,6 +655,7 @@ jobs:
       BATCH: ${{ matrix.batch }}
     steps:
       - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -642,6 +669,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: frt-hf-index-${{ matrix.batch }}
+          overwrite: true
           path: data/hf-stage/${{ matrix.batch }}/
           compression-level: 0
           retention-days: 7
@@ -654,6 +682,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -680,12 +709,13 @@ jobs:
       - name: 核對封存檔、索引、店家名冊並以 Supabase 分批派工
         env:
           FR_DB_LOCAL_ONLY: '1'
-          FR_DB_FRESH_ONLY: ${{ github.run_attempt == 1 && inputs.mode != 'resume' && '1' || '0' }}
+          FR_DB_FRESH_ONLY: ${{ github.run_attempt == 1 && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db') && '1' || '0' }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python src/fr_db/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/db-inputs/legacy
       - uses: actions/upload-artifact@v4
         with:
           name: frt-db-seeded-plan
+          overwrite: true
           path: data/frt-db-plan.json
           retention-days: 7
           if-no-files-found: error
@@ -707,11 +737,12 @@ jobs:
       FR_DB_WAVE: '0'
     steps:
       - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 下載共用 DB 計畫及驗證索引參考（不下載歷史資料包）
+      - name: 下載本次共用 DB 計畫
         uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan
@@ -753,6 +784,7 @@ jobs:
       active: ${{ steps.check.outputs.active }}
     steps:
       - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -782,11 +814,12 @@ jobs:
       FR_DB_WAVE: '2'
     steps:
       - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 下載共用 DB 計畫及驗證索引參考（不下載歷史資料包）
+      - name: 下載本次共用 DB 計畫
         uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan
@@ -832,6 +865,7 @@ jobs:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

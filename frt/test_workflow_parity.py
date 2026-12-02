@@ -43,8 +43,9 @@ class WorkflowParity(unittest.TestCase):
             self.assertEqual(jobs[name]["strategy"]["max-parallel"],"15")
             self.assertEqual([int(n) for n in jobs[name]["strategy"]["matrix"]["index"]],list(range(1,16)))
             self.assertNotIn("frt-input-part-",str(jobs[name]))
-            self.assertIn("src/fr_db/db_worker.py worker",str(jobs[name]))
-            self.assertIn("state.frames.zst",str(jobs[name]))
+            self.assertIn("./.github/actions/fr-dynamic-crawl",str(jobs[name]))
+            self.assertIn("fr-db-historical-inputs",str(jobs[name]))
+            self.assertTrue(any(s.get("run")=="python3 frt/bootstrap.py" for s in jobs[name]["steps"]))
         self.assertIn("src/fr_db/hf_index.py",str(jobs["raw_index"]))
         self.assertIn("src/fr_db/hf_plan.py seed",str(jobs["db_seed"]))
         self.assertIn("src/fr_db/db_16.py",str(jobs["db_merge"]))
@@ -69,7 +70,9 @@ class WorkflowParity(unittest.TestCase):
         self.assertNotIn("decode_store_task",writer)
         self.assertNotIn("refresh_weekly(",writer)
         self.assertIn("DBTaskPool().finalize_batch(",worker)
-        self.assertIn("actions/upload-artifact@v4",str(load("crawl.yml")["jobs"]["db_workers"]))
+        live=(ROOT/"src/fr_db/live_db_worker.py").read_text(encoding="utf-8")
+        self.assertIn('artifact("upload",name,target)',live)
+        self.assertIn("pool.finalize_batch(index,name,records)",live)
 
     def test_02_pages_only_and_03_cleanup_only(self):
         pages=load("pages.yml")
