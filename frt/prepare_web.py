@@ -35,6 +35,12 @@ def main():
         (ROOT/"scripts").mkdir(exist_ok=True)
         for name in ("configure_sqlite_site.py", "build_sqlite_site_version.py"):
             shutil.copy2(checkout/"scripts"/name, ROOT/"scripts"/name)
+        # Publication receipt helper follows the pinned pipeline core, not the web layout revision.
+        core=CFG["fr_core_sha"]
+        if not re.fullmatch(r"[a-f0-9]{40}",core):
+            raise ValueError("Invalid pinned FR core")
+        subprocess.run(["git","-C",str(checkout),"fetch","-q","--depth=1","https://github.com/fafagoback/FoodRadar.git",core],check=True)
+        (ROOT/"scripts"/"pages_release.py").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":scripts/pages_release.py"]))
     web=ROOT/"web"
     edit(web/"config.js", "SINGLE_POINT: true", "SINGLE_POINT: false")
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")

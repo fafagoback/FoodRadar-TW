@@ -69,6 +69,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
           python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
+          python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
@@ -95,6 +96,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_fixed_threads.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
+          python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
           python -m unittest discover -s tests -p 'test_stream_raw_io.py' -v
           python -m unittest discover -s tests -p 'test_sb_thread_contract.py' -v
@@ -313,8 +315,7 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
+      - run: python3 frt/bootstrap.py
       - name: 準備程式執行環境
         uses: actions/setup-python@v5
         with:
@@ -328,6 +329,8 @@ jobs:
         with:
           name: fr-worker-roster-${{ needs.discover_once.outputs.epoch }}
           path: data/discovery
+      - name: 準備執行中 Artifact 上傳器
+        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
         env:
           FR_CRAWL_WAVE: '0'
@@ -335,24 +338,10 @@ jobs:
           FOODRADAR_STORE_RETRIES: '9'
           FOODRADAR_PARALLEL_SECTIONS: '1'
           FOODRADAR_SECTION_THREADS: '4'
-        run: python src/batch_crawl.py worker --index ${{ matrix.shard }} --discovery-file data/discovery/worker-roster.json.zst
-      - name: 全部完成後合併上傳一次
-        if: ${{ always() && !cancelled() && hashFiles(format('data/worker-batch-{0}.ready.json', matrix.shard)) != '' }}
-        id: batch_upload
-        uses: actions/upload-artifact@v4
+        uses: ./.github/actions/fr-dynamic-crawl
         with:
-          name: fr-worker-${{ needs.discover_once.outputs.epoch }}-${{ matrix.shard }}-w00
-          path: data/worker-batch-${{ matrix.shard }}/
-          if-no-files-found: error
-          retention-days: 3
-          overwrite: true
-          compression-level: 0
-      - name: 一次確認本台全部店家已持久保存
-        if: ${{ always() && steps.batch_upload.outcome == 'success' }}
-        env:
-          FR_CRAWL_WAVE: '0'
-          BATCH_ARTIFACT_ID: ${{ steps.batch_upload.outputs.artifact-id }}
-        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID" --discovery-file data/discovery/worker-roster.json.zst
+          phase: crawl
+          index: ${{ matrix.shard }}
 
   plan_recovery:
     name: 檢查是否需要故障接手
@@ -395,8 +384,7 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
+      - run: python3 frt/bootstrap.py
       - name: 準備程式執行環境
         uses: actions/setup-python@v5
         with:
@@ -410,6 +398,8 @@ jobs:
         with:
           name: fr-worker-roster-${{ needs.discover_once.outputs.epoch }}
           path: data/discovery
+      - name: 準備執行中 Artifact 上傳器
+        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
         env:
           FR_CRAWL_WAVE: '1'
@@ -417,24 +407,10 @@ jobs:
           FOODRADAR_STORE_RETRIES: '9'
           FOODRADAR_PARALLEL_SECTIONS: '1'
           FOODRADAR_SECTION_THREADS: '4'
-        run: python src/batch_crawl.py worker --index ${{ matrix.shard }} --discovery-file data/discovery/worker-roster.json.zst
-      - name: 全部完成後合併上傳一次
-        if: ${{ always() && !cancelled() && hashFiles(format('data/worker-batch-{0}.ready.json', matrix.shard)) != '' }}
-        id: batch_upload
-        uses: actions/upload-artifact@v4
+        uses: ./.github/actions/fr-dynamic-crawl
         with:
-          name: fr-worker-${{ needs.discover_once.outputs.epoch }}-${{ matrix.shard }}-w01
-          path: data/worker-batch-${{ matrix.shard }}/
-          if-no-files-found: error
-          retention-days: 3
-          overwrite: true
-          compression-level: 0
-      - name: 一次確認本台全部店家已持久保存
-        if: ${{ always() && steps.batch_upload.outcome == 'success' }}
-        env:
-          FR_CRAWL_WAVE: '1'
-          BATCH_ARTIFACT_ID: ${{ steps.batch_upload.outputs.artifact-id }}
-        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID" --discovery-file data/discovery/worker-roster.json.zst
+          phase: crawl
+          index: ${{ matrix.shard }}
 
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
@@ -507,6 +483,25 @@ jobs:
           name: fr-db-source
           path: data/fr-db-source.json
           retention-days: 3
+          if-no-files-found: error
+      - name: 本次 RAW 供 DB 工作機（不從 HF 下載）
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-current-raw
+          path: data/raw-stage/capture.frames.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: 本次 RAW 索引及名冊
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-current-raw-metadata
+          path: |
+            data/raw-stage/capture.index.json.zst
+            data/raw-stage/manifest.json
+            data/raw-stage/raw-receipt.json
+          compression-level: 0
+          retention-days: 7
           if-no-files-found: error
       - name: 保存爬取實際執行指標
         if: always()
@@ -582,7 +577,12 @@ jobs:
             SOURCE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq .head_sha)
           fi
           python scripts/db_stage_source.py --path data/source-receipt/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
-      - name: 從既有 HF Raw 選擇首建或未入庫增量
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw-metadata
+          path: data/db-inputs/current
+      - name: 從本次 Artifact 與必要歷史 HF Raw 選擇增量
         id: plan
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -606,6 +606,14 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fr-db-historical-inputs
+          path: data/db-inputs/history/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
   raw_index:
     name: 驗證歷史 HF Raw ${{ matrix.batch }}（只串流一次）
     needs: [db_plan]
@@ -621,7 +629,6 @@ jobs:
       BATCH: ${{ matrix.batch }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -631,22 +638,22 @@ jobs:
           name: frt-db-stage-plan
           path: data
       - name: 每批 Raw 只串流驗證一次，建立共用店家區段索引
-        run: python src/fr_db/hf_index.py --batch "$BATCH"
+        run: python src/fr_db/hf_index.py --batch "$BATCH" --artifact-only
       - uses: actions/upload-artifact@v4
         with:
           name: frt-hf-index-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/receipt.json
+          path: data/hf-stage/${{ matrix.batch }}/
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
 
   db_seed:
     name: 唯一店家任務池｜歷史及產品不跨工作機拆分
-    needs: [db_plan, raw_index]
+    needs: [db_plan, raw_index, ingest]
     if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && (needs.db_plan.outputs.needs_raw_index != 'true' || needs.raw_index.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -659,12 +666,23 @@ jobs:
         if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
         with:
           pattern: frt-hf-index-*
-          path: data/frt-index-receipts
+          path: data/db-inputs/legacy
           merge-multiple: false
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw-metadata
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-db-historical-inputs
+          path: data/db-inputs/history
       - name: 核對封存檔、索引、店家名冊並以 Supabase 分批派工
         env:
+          FR_DB_LOCAL_ONLY: '1'
+          FR_DB_FRESH_ONLY: ${{ github.run_attempt == 1 && inputs.mode != 'resume' && '1' || '0' }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python src/fr_db/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/frt-index-receipts
+        run: python src/fr_db/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/db-inputs/legacy
       - uses: actions/upload-artifact@v4
         with:
           name: frt-db-seeded-plan
@@ -674,7 +692,7 @@ jobs:
 
   db_workers:
     name: DB 工作機 ${{ matrix.index }}｜FR 價格/ABA/上下架
-    needs: [db_seed]
+    needs: [db_seed, db_plan, ingest]
     if: ${{ always() && needs.db_seed.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -684,12 +702,11 @@ jobs:
       matrix:
         index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
     env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      FR_DB_LOCAL_ONLY: '1'
       INDEX: ${{ matrix.index }}
       FR_DB_WAVE: '0'
     steps:
       - uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -699,28 +716,33 @@ jobs:
         with:
           name: frt-db-seeded-plan
           path: data/frt-input
-      - name: 共用池動態領取；先解析 Raw，再讀取該店歷史及完成保留與 State 壓縮
-        run: python src/fr_db/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
-      - name: 整理可驗證暫存成果
-        id: receipt
-        run: |
-          set -euo pipefail
-          padded=$(printf '%02d' "$INDEX")
-          echo "artifact=frt-db-output-$GITHUB_RUN_ID-$padded" >> "$GITHUB_OUTPUT"
-          mkdir -p data/db-worker-upload
-          cp "data/frt-db-worker-$padded/stores.jsonl.zst" data/db-worker-upload/
-          cp "data/frt-db-worker-$padded/finalize.json" data/db-worker-upload/
-          cp "data/frt-db-worker-$padded/state.frames.zst" data/db-worker-upload/
-      - name: 先上傳成果
-        uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: ${{ steps.receipt.outputs.artifact }}
-          path: data/db-worker-upload/
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
-      - name: 上傳完成後才確認 Supabase 任務
-        run: python src/fr_db/db_worker.py finalize --index "$INDEX"
+          name: fr-db-historical-inputs
+          path: data/db-inputs/history
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw-metadata
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
+        with:
+          pattern: frt-hf-index-*
+          path: data/db-inputs/legacy
+          merge-multiple: false
+      - name: 準備執行中 Artifact 上傳器
+        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
+      - name: 動態領取、讀取本機 Artifact、分批確認成果直到全池完成
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: db
+          index: ${{ matrix.index }}
 
   db_recovery_plan:
     name: 只補失敗、未提交的店家
@@ -731,18 +753,21 @@ jobs:
       active: ${{ steps.check.outputs.active }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-seeded-plan
+          path: data
       - name: 檢查上傳後未確認或出錯店家（最多三次）
         id: check
         run: python src/fr_db/recover_db.py
 
   db_recovery_workers:
     name: 接手 DB 工作機 ${{ matrix.index }}｜只補店家任務
-    needs: [db_seed, db_recovery_plan]
+    needs: [db_seed, db_recovery_plan, db_plan, ingest]
     if: ${{ always() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -752,12 +777,11 @@ jobs:
       matrix:
         index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
     env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      FR_DB_LOCAL_ONLY: '1'
       INDEX: ${{ matrix.index }}
       FR_DB_WAVE: '2'
     steps:
       - uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -767,28 +791,33 @@ jobs:
         with:
           name: frt-db-seeded-plan
           path: data/frt-input
-      - name: 執行失敗店家接手
-        run: python src/fr_db/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
-      - name: 整理接手成果
-        id: receipt
-        run: |
-          set -euo pipefail
-          padded=$(printf '%02d' "$INDEX")
-          echo "artifact=frt-db-output-$GITHUB_RUN_ID-$padded-w02" >> "$GITHUB_OUTPUT"
-          mkdir -p data/db-worker-upload
-          cp "data/frt-db-worker-$padded/stores.jsonl.zst" data/db-worker-upload/
-          cp "data/frt-db-worker-$padded/finalize.json" data/db-worker-upload/
-          cp "data/frt-db-worker-$padded/state.frames.zst" data/db-worker-upload/
-      - name: 上傳接手成果
-        uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: ${{ steps.receipt.outputs.artifact }}
-          path: data/db-worker-upload/
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
-      - name: 暫存成果上傳後確認店家
-        run: python src/fr_db/db_worker.py finalize --index "$INDEX"
+          name: fr-db-historical-inputs
+          path: data/db-inputs/history
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw-metadata
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
+        with:
+          pattern: frt-hf-index-*
+          path: data/db-inputs/legacy
+          merge-multiple: false
+      - name: 準備執行中 Artifact 上傳器
+        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
+      - name: 動態領取、讀取本機 Artifact、分批確認成果直到全池完成
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: db
+          index: ${{ matrix.index }}
 
   db_merge:
     name: DB 16｜驗收、合併、壓縮及 HF 發布
@@ -803,7 +832,6 @@ jobs:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
