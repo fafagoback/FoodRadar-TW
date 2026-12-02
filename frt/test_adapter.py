@@ -67,36 +67,43 @@ class FRTOneSourceAcceptance(unittest.TestCase):
             {"format": "foodradar-checkpoint-v4", "contract_digest": "foreign"}, ROOT
         ))
 
-    def test_exact_frt_prior_compact_checkpoint_is_reusable(self):
-        from state_checkpoint import (
-            direct_contract_digest,
-            compatible_direct_contract,
-            REVIEWED_CAPTURE_ONLY_DIGESTS,
-            REVIEWED_REPLAY_FIX_DIGESTS,
-            REVIEWED_RESHARD_DIRECT_DIGESTS,
-        )
-        actual = direct_contract_digest(ROOT)
-        for digest in REVIEWED_RESHARD_DIRECT_DIGESTS.get(actual, ()):
-            self.assertTrue(compatible_direct_contract(
-                {"format": "foodradar-checkpoint-v4", "repo_id": "hub-google/Foodradar-TW", "contract_digest": digest},
-                ROOT,
-            ))
-        current = REVIEWED_REPLAY_FIX_DIGESTS.get(actual, actual)
-        self.assertIn(current, REVIEWED_CAPTURE_ONLY_DIGESTS)
-        prior = REVIEWED_CAPTURE_ONLY_DIGESTS[current]
-        self.assertEqual(set(prior), {
-            "f77b55027cd8e96a6786fe1f92bb046e5e59bd7742b697798bd6d491ddd1aafb",
-            "239c98c0b2d81f823ad471d1bb765df166d9a4328c952fdd3b4cab74b9e2cfd2",
-        })
-        for digest in prior:
-            self.assertTrue(compatible_direct_contract(
-                {"format": "foodradar-checkpoint-v4", "repo_id": "hub-google/Foodradar-TW", "contract_digest": digest},
-                ROOT,
-            ))
-        self.assertFalse(compatible_direct_contract(
-            {"format": "foodradar-checkpoint-v4", "repo_id": "hub-google/Foodradar-TW", "contract_digest": "0" * 64},
-            ROOT,
-        ))
+    def test_current_incremental_checkpoint_is_reusable_without_legacy_migration(self):
+        # DB16 publishes store packs and a versioned receipt, not the obsolete
+        # v4 compact checkpoint. Keep legacy digest rejection unchanged.
+        import json
+        sys.path.insert(0, str(ROOT / "src/fr_db"))
+        from hf_plan import read_current, select_batches
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            batch = "20261202011050"
+            pointer = {"batch": batch, "sha256": "a" * 64}
+            receipt = {"format": "frt-incremental-state-v1", "batch_id": batch,
+                       "batches": [batch], "db": pointer,
+                       "state": {"pack": {"sha256": "b" * 64},
+                                 "index": {"sha256": "c" * 64}}}
+            paths = {"State/current/receipt.json": root / "receipt.json",
+                     "DB/current.json": root / "pointer.json"}
+            paths["State/current/receipt.json"].write_text(json.dumps(receipt))
+            paths["DB/current.json"].write_text(json.dumps(pointer))
+            api = Mock()
+            api.file_exists.return_value = True
+            def download(repo, path, **kwargs):
+                self.assertEqual(repo, "hub-google/Foodradar-TW")
+                return str(paths[path])
+            with patch("hf_plan.hf_hub_download", side_effect=download), patch(
+                    "hf_plan.migrate_legacy", side_effect=AssertionError("Unexpected legacy migration")):
+                previous = read_current(api, "hub-google/Foodradar-TW", "fixture")
+                self.assertEqual(previous, receipt)
+                self.assertEqual(select_batches(["Raw/" + batch + "/manifest.json",
+                    "Raw/20261202103000/manifest.json"], previous), ["20261202103000"])
+                paths["DB/current.json"].write_text(json.dumps({**pointer, "sha256": "d" * 64}))
+                with self.assertRaisesRegex(ValueError, "do not match"):
+                    read_current(api, "hub-google/Foodradar-TW", "fixture")
+                paths["DB/current.json"].write_text(json.dumps(pointer))
+                paths["State/current/receipt.json"].write_text(json.dumps({**receipt, "format": "unknown"}))
+                with self.assertRaisesRegex(ValueError, "Invalid remote incremental provenance"):
+                    read_current(api, "hub-google/Foodradar-TW", "fixture")
 
     def test_15_way_concurrent_ue_scan_merges_into_genuine_fr_format(self):
         cfg = load(ROOT / "config.json")

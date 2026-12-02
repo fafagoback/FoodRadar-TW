@@ -83,6 +83,7 @@ jobs:
           python -m unittest discover -s src/fr_db/tests -v
           python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
           python -m unittest discover -s frt -p 'test_workflow_parity.py' -v
+          python -m unittest discover -s frt -p 'test_adapter.py' -v
           node --check frt/tests/pages_live_smoke.cjs
       - name: 全量離線驗收
         if: ${{ github.event_name != 'push' }}
@@ -1154,36 +1155,19 @@ jobs:
           echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQLite 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
 
 
-  dispatch_replacement_crawl:
-    name: 一次性結束重複 DB16 並啟動正式爬蟲
+  dispatch_formal_once:
+    name: 本次正式爬蟲啟動
     needs: offline_verify
-    if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'fix FRT resume DB16 final gate and launch replacement crawl 46838433212' }}
+    if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'fix FRT incremental receipt regression and dispatch formal crawl' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: 核對正式發布、停止重複 DB16、啟動最新 main
+      - name: 驗證通過後只發一次正式爬蟲
         run: |
           set -euo pipefail
           api="repos/$GITHUB_REPOSITORY/actions"
-          source=46820352289
-          duplicate=46838433212
-          gh api "$api/runs/$source/jobs?per_page=100" | jq -e '[.jobs[] | select(.name | startswith("DB 16｜")) | select(.conclusion == "success")] | length == 1'
-          gh api "$api/runs/$source/artifacts?per_page=100" | jq -e '[.artifacts[] | select(.name=="frt-publish-report" and .expired==false)] | length == 1'
-          gh api "$api/runs/46841810343" | jq -e '.conclusion=="success" and .path==".github/workflows/pages.yml"'
-          curl --fail --silent --show-error --location --max-time 30 --retry 3 "https://huggingface.co/datasets/hub-google/Foodradar-TW/resolve/main/DB/current.json" | jq -e '.batch == "20261202011050" and .sha256 == "c3a4614c903867a544c12f039d1a8b12e2a14b42d2051159ee4bdc480d191d61"'
-          gh api "$api/runs/$duplicate" | jq -e '.head_branch=="main" and .path==".github/workflows/crawl.yml"'
-          state() { gh api "$api/runs/$duplicate" --jq .status; }
-          if [[ "$(state)" != completed ]]; then
-            gh api --method POST "$api/runs/$duplicate/cancel" || [[ "$(state)" == completed ]]
-            for _ in {1..12}; do [[ "$(state)" == completed ]] && break; sleep 5; done
-            if [[ "$(state)" != completed ]]; then
-              gh api --method POST "$api/runs/$duplicate/force-cancel" || [[ "$(state)" == completed ]]
-              for _ in {1..24}; do [[ "$(state)" == completed ]] && break; sleep 5; done
-            fi
-          fi
-          [[ "$(state)" == completed ]] || { echo "::error::Duplicate DB16 not stopped"; exit 1; }
-          gh api --paginate "$api/workflows/crawl.yml/runs?branch=main&per_page=100" | jq -s -e '[.[].workflow_runs[] | select(.event != "push" and .status != "completed")] | length == 0'
+          gh api "$api/runs/46838433212" | jq -e '.status == "completed" and .conclusion == "cancelled"'
+          gh api "$api/workflows/crawl.yml/runs?branch=main&per_page=100" | jq -e '[.workflow_runs[] | select(.event != "push" and .status != "completed")] | length == 0'
           gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
-          echo "正式 DB 已發布，重複 DB16 停止，已發出最新 main 正式爬蟲。" >> "$GITHUB_STEP_SUMMARY"
