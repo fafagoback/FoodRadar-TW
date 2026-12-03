@@ -1,6 +1,6 @@
 -- Static, parameterized SQL. Exact V10 flag, price, date and sorting semantics.
 CREATE OR REPLACE FUNCTION frt_catalog.search_products(g text,o jsonb)
-RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,frt_catalog SET jit=off SET enable_nestloop=off AS $frt_search$
+RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,frt_catalog SET jit=off AS $frt_search$
 WITH opt AS (
  SELECT o->>'kind' kind,o->>'sort' sort,o->>'promoType' promo,
  coalesce(o->>'city','') city,coalesce(o->>'category','') category,
@@ -20,29 +20,35 @@ WITH opt AS (
  FROM frt_catalog."FRT_search_text" t CROSS JOIN opt x
  CROSS JOIN LATERAL unnest(t.vals,t.norms,t.ranks) WITH ORDINALITY v(val,norm,rank,ord)
  WHERE t.generation=g AND ((t.kind=0 AND x.need_names) OR (t.kind=1 AND x.need_categories))
-), candidates AS MATERIALIZED (
- SELECT s.store_id,(u.ord-1)::integer ordinal,sc.outside_radius,
- u.flags,u.discount_pct,u.savings,u.verified_pct,
- CASE WHEN (u.flags&128)<>0 AND q.effective_cents>0 THEN q.effective_cents END unit,
- CASE WHEN x.drop_only THEN u.discount_pct ELSE greatest(u.discount_pct,CASE WHEN (u.flags&32)<>0 THEN u.verified_pct ELSE 0 END) END discount_sort,
- CASE WHEN x.kind='newProducts' AND NOT x.drop_only THEN f.epoch_ms ELSE t.epoch_ms END date_sort,
- coalesce(st.rating,0) rating,st.name_rank,coalesce(nt.rank,0) product_rank
+), expanded AS MATERIALIZED (
+ SELECT s.store_id,sc.outside_radius,st.city,st.search_norm,st.rating,st.name_rank,u.*
  FROM scoped sc
  JOIN frt_catalog."FRT_search_store" s ON s.generation=g AND s.store_id=sc.store_id
  JOIN frt_catalog."FRT_relational_stores" st ON st.generation=g AND st.id=sc.store_id
  CROSS JOIN opt x
  CROSS JOIN LATERAL unnest(s.name_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
  WITH ORDINALITY u(name_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)
+
+ WHERE (u.flags&1)<>0 AND (x.city IN('','全部') OR strpos(coalesce(st.city,''),x.city)>0)
+), names AS MATERIALIZED (SELECT id,norm,rank FROM texts WHERE kind=0),
+ categories AS MATERIALIZED (SELECT id,val,norm FROM texts WHERE kind=1),
+ candidates AS MATERIALIZED (
+ SELECT u.store_id,(u.ord-1)::integer ordinal,u.outside_radius,
+ u.flags,u.discount_pct,u.savings,u.verified_pct,
+ CASE WHEN (u.flags&128)<>0 AND q.effective_cents>0 THEN q.effective_cents END unit,
+ CASE WHEN x.drop_only THEN u.discount_pct ELSE greatest(u.discount_pct,CASE WHEN (u.flags&32)<>0 THEN u.verified_pct ELSE 0 END) END discount_sort,
+ CASE WHEN x.kind='newProducts' AND NOT x.drop_only THEN f.epoch_ms ELSE t.epoch_ms END date_sort,
+ coalesce(u.rating,0) rating,u.name_rank,coalesce(nt.rank,0) product_rank
+ FROM expanded u CROSS JOIN opt x
  JOIN frt_catalog."FRT_relational_prices" q ON q.generation=g AND q.id=u.price_id
- LEFT JOIN texts nt ON nt.kind=0 AND nt.id=u.name_id
- LEFT JOIN texts ct ON ct.kind=1 AND ct.id=u.category_id
+ LEFT JOIN names nt ON nt.id=u.name_id
+ LEFT JOIN categories ct ON ct.id=u.category_id
  LEFT JOIN frt_catalog."FRT_search_time" t ON t.generation=g AND t.id=u.seen_id AND x.sort IN('new_asc','new_desc')
  LEFT JOIN frt_catalog."FRT_search_time" f ON f.generation=g AND f.id=u.first_id AND x.sort IN('new_asc','new_desc')
- WHERE (u.flags&1)<>0
- AND (x.city IN('','全部') OR strpos(coalesce(st.city,''),x.city)>0)
+ WHERE true
  AND (x.category IN('','全部') OR strpos(coalesce(ct.val,''),x.category)>0)
  AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(x.words) w
-   WHERE strpos(coalesce(nt.norm,'')||coalesce(ct.norm,'')||st.search_norm,w)=0 AND w<>'')
+   WHERE strpos(coalesce(nt.norm,'')||coalesce(ct.norm,'')||u.search_norm,w)=0 AND w<>'')
  AND (CASE WHEN x.drop_only THEN (u.flags&2)<>0 AND u.discount_pct>=x.min_discount AND u.savings>=x.min_savings
            WHEN x.kind='newProducts' THEN (u.flags&16)<>0
            WHEN x.kind='promos' THEN (u.flags&64)<>0 AND CASE
