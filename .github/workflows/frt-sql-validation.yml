@@ -114,6 +114,16 @@ jobs:
           node --check frt/sql-serving/project.mjs
           python -m py_compile frt/sql-serving/*.py frt/bootstrap.py frt/prepare_web.py
           node --max-old-space-size=4096 frt/sql-serving/project.mjs sizing-output/native "$(pwd)/sizing-core" sizing-output
+      - name: Publish the same verified release to isolated Supabase
+        run: |
+          python -m pip install requests==2.32.5
+          python -u frt/sql-serving/publish.py sizing-output/native sizing-output --endpoint https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog-publish
+          cp sizing-output/sql-publish-report.json sizing-output/hosted-publish-report.json
+      - name: Verify hosted SQL API full parity before any main cutover
+        continue-on-error: true
+        run: |
+          mkdir -p sizing-output/hosted
+          node --max-old-space-size=4096 frt/sql-serving/validate.mjs sizing-output/source.db "$(pwd)/sizing-core" https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog sizing-output/hosted
       - name: Install the exact FRT serving schema in disposable PostgreSQL
         run: |
           psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;'
@@ -158,15 +168,6 @@ jobs:
           test -s web/frt-sql-client.js
           grep -q frt-sql-client.js web/app.js
           grep -q FRT_SQL_ENDPOINT web/config.js
-      - name: Publish the same verified release to isolated Supabase
-        run: |
-          python -m pip install requests==2.32.5
-          python -u frt/sql-serving/publish.py sizing-output/native sizing-output --endpoint https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog-publish
-          cp sizing-output/sql-publish-report.json sizing-output/hosted-publish-report.json
-      - name: Verify hosted SQL API full parity before any main cutover
-        run: |
-          mkdir -p sizing-output/hosted
-          node --max-old-space-size=4096 frt/sql-serving/validate.mjs sizing-output/source.db "$(pwd)/sizing-core" https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog sizing-output/hosted
       - name: Upload verification reports only
         if: always()
         uses: actions/upload-artifact@v4

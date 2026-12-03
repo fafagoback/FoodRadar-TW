@@ -1,6 +1,6 @@
 -- Static, parameterized SQL. Exact V10 flag, price, date and sorting semantics.
 CREATE OR REPLACE FUNCTION frt_catalog.search_products(g text,o jsonb)
-RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,frt_catalog SET jit=off SET enable_nestloop=off AS $
+RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,frt_catalog SET jit=off SET enable_nestloop=off AS $frt_search$
 WITH opt AS (
  SELECT o->>'kind' kind,o->>'sort' sort,o->>'promoType' promo,
  coalesce(o->>'city','') city,coalesce(o->>'category','') category,
@@ -78,6 +78,6 @@ WITH opt AS (
 )
 SELECT jsonb_build_object('total',(SELECT count(*) FROM candidates),'selected',
  coalesce((SELECT jsonb_agg(jsonb_build_array(store_id,ordinal,outside_radius) ORDER BY rn) FROM page),'[]'::jsonb))
-$$;
+$frt_search$;
 REVOKE ALL ON FUNCTION frt_catalog.search_products(text,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION frt_catalog.search_products(text,jsonb) TO frt_catalog_reader;
