@@ -8,5 +8,5 @@
   "project": "frt",
   "catalog_grouping": false,
   "v10_reader": true,
-  "serving_format": "v9"
+  "serving_format": "v10"
 }
