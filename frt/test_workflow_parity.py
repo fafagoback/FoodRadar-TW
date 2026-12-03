@@ -42,13 +42,7 @@ class WorkflowParity(unittest.TestCase):
         self.assertEqual(steps[2]["if"],"${{ github.run_attempt == 1 }}")
         self.assertNotIn("per_page=100",str(steps))
         self.assertNotIn("force-cancel",str(steps))
-        expected_group = "${{ github.event_name == 'push' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}"
-        jobs = crawl["jobs"]
-        if "v10_perf" in jobs:
-            # Candidate-only push runs must not cancel the already-running build.
-            expected_group = "${{ github.event_name == 'push' && (github.ref == 'refs/heads/frt-v10-search' && 'frt-v10-perf-check' || 'frt-offline-check') || 'frt-crawl-pipeline-v3' }}"
-            self.assertEqual(jobs["v10_perf"]["if"], "${{ github.event_name == 'push' && github.ref == 'refs/heads/frt-v10-search' }}")
-        self.assertEqual(crawl["concurrency"]["group"], expected_group)
+        self.assertEqual(crawl["concurrency"]["group"],"${{ github.event_name == 'push' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}")
         self.assertEqual(crawl["concurrency"]["cancel-in-progress"],"${{ github.event_name == 'push' }}")
     def test_01_real_shared_db_core_and_dynamic_store_pool(self):
         jobs=load("crawl.yml")["jobs"]
