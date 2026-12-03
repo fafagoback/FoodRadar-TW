@@ -1,0 +1,49 @@
+name: One-time catalog offset probe
+on:
+  push:
+    branches: ['test/catalog-offset-999-20261203']
+    paths: ['.github/workflows/catalog-offset-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Compare historical deep-catalog stores
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.parse, urllib.request, urllib.error
+          cases=[
+           ("屈臣氏旗山","43ffb6f5-c33c-5c7d-8311-f651f5863fe5",22.871145,120.460147,"高雄市","06b7d202-0890-54a5-b981-289e485af39e"),
+           ("屈臣氏埔里二","1fe0bdb8-385e-4a8f-8613-2f3862d2b4a0",23.969225,120.940736,"南投縣","06b7d202-0890-54a5-b981-289e485af39e"),
+           ("屈臣氏新城","7794bb31-14f9-5b2d-9620-231438e3767c",24.049308,121.604882,"花蓮縣","1afa9c0f-13f3-524e-ae44-70e2fbefcd3e"),
+          ]
+          for name,sid,lat,lon,county,section in cases:
+           ref=county+"座標點#foodradar"
+           loc={"address":{"address1":ref,"address2":"","aptOrSuite":"","city":county,"country":"TW","postalCode":"100","region":""},"latitude":lat,"longitude":lon,"reference":ref,"referenceType":"google_places","type":"google_places"}
+           headers={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","Accept":"*/*","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json","Cookie":"uev2.loc="+urllib.parse.quote(json.dumps(loc,ensure_ascii=False))}
+           for scope,sections in [("whole",None),("category",[section])]:
+            for offset in (0,999,1000,1020):
+             payload={"storeFilters":{"storeUuid":sid,"sectionUuids":sections,"subsectionUuids":None},"pagingInfo":{"enabled":True,"offset":offset},"sortAndFilters":None,"source":"NV_L2_CATALOG"}
+             req=urllib.request.Request("https://www.ubereats.com/api/getCatalogPresentationV2",data=json.dumps(payload).encode(),headers=headers,method="POST")
+             result={"name":name,"store_uuid":sid,"scope":scope,"section":section if sections else None,"offset":offset}
+             try:
+              with urllib.request.urlopen(req,timeout=20) as r:
+               result["http"]=r.status
+               body=json.load(r)
+              data=body.get("data") or {}
+              if not isinstance(data,dict): data={}
+              cat=data.get("catalog")
+              entries=cat if isinstance(cat,list) else []
+              items=[item for e in entries if isinstance(e,dict) for item in (((e.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems") or [])]
+              result.update(app_status=body.get("status"),app_code=data.get("code"),hasMore=(data.get("pagingInfo") or {}).get("hasMore"),nextOffset=(data.get("pagingInfo") or {}).get("offset"),item_count=len(items),catalog_type=type(cat).__name__,keys=list(data.keys()))
+             except urllib.error.HTTPError as e:
+              result.update(http=e.code,error=str(e))
+             except Exception as e:
+              result.update(error=str(e))
+             print("OFFSET_PROBE "+json.dumps(result,ensure_ascii=False),flush=True)
+             if result.get("http") in (401,403,429) or str(result.get("app_code")) in ("401","403","429"):
+              raise SystemExit("Access denied/rate limited; stopping without retry.")
+             time.sleep(1.5)
+          PY
