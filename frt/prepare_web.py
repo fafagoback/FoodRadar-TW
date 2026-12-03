@@ -33,14 +33,19 @@ def main():
         (ROOT/"tests").mkdir(exist_ok=True)
         shutil.copy2(checkout/"tests"/"web_session_restore.cjs", ROOT/"tests"/"web_session_restore.cjs")
         (ROOT/"scripts").mkdir(exist_ok=True)
-        for name in ("configure_sqlite_site.py", "build_sqlite_site_version.py"):
-            shutil.copy2(checkout/"scripts"/name, ROOT/"scripts"/name)
+        shutil.copy2(checkout/"scripts"/"configure_sqlite_site.py", ROOT/"scripts"/"configure_sqlite_site.py")
+        version_core="69e57fbb7a50930259d6b197e3cf8554c689bfbf"
+        subprocess.run(["git","-C",str(checkout),"fetch","-q","--depth=1","https://github.com/fafagoback/FoodRadar.git",version_core],check=True)
+        (ROOT/"scripts"/"build_sqlite_site_version.py").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",version_core+":scripts/build_sqlite_site_version.py"]))
         # Publication receipt helper follows the pinned pipeline core, not the web layout revision.
-        core=CFG["fr_core_sha"]
+        core=CFG.get("fr_reader_sha",CFG["fr_core_sha"])
         if not re.fullmatch(r"[a-f0-9]{40}",core):
             raise ValueError("Invalid pinned FR core")
         subprocess.run(["git","-C",str(checkout),"fetch","-q","--depth=1","https://github.com/fafagoback/FoodRadar.git",core],check=True)
         (ROOT/"scripts"/"pages_release.py").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":scripts/pages_release.py"]))
+        if CFG.get("v10_reader") is True:
+            for name in ("sqlite-storage.js", "sqlite-catalog.js", "catalog-v10-engine.js", "catalog-v10-worker.js", "catalog-v10-client.js"):
+                (ROOT/"web"/name).write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":web/"+name]))
     web=ROOT/"web"
     edit(web/"config.js", "SINGLE_POINT: true", "SINGLE_POINT: false")
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")
@@ -168,6 +173,9 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     edit(web/"app.js", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n  }\n  return ok;\n}", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n    else return false;\n  }\n  return ok;\n  },restored?'refresh':'initial');\n}")
     edit(web/"app.js", "  const page=view?APP_STATE[view.page]:1;", "  const page=frtLoading?.mode==='location'?1:(view?APP_STATE[view.page]:1);")
     html.write_text(html.read_text(encoding="utf-8").replace("載入中...","讀取中..."),encoding="utf-8")
+    if CFG.get("v10_reader") is True:
+        edit(web/"app.js", "'./sqlite-catalog.js'", "'./catalog-v10-client.js'")
+        edit(web/"app.js", """+ escapeHtml(name || address) + '</a>';""", """+ escapeHtml(name || address) + '</a>' + (row.delivery_observed_outside_radius ? ' <small title="附近探索點曾觀測，實際配送以 Uber Eats 為準">遠距觀測</small>' : '');""")
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":

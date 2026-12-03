@@ -12,17 +12,20 @@ rm web/.catalog-codecs-entry.mjs
 cp node_modules/sql.js-httpvfs/dist/sqlite.worker.js web/vendor/sqlite.worker.js
 cp node_modules/sql.js-httpvfs/dist/sql-wasm.wasm web/vendor/sql-wasm.wasm
 python3 scripts/configure_sqlite_site.py --pointer DB/current.json
-batch=$(python3 - <<'PY'
+read -r batch db_format <<< "$(python3 - <<'PY'
 import json
 from urllib.request import Request,urlopen
 url="https://huggingface.co/datasets/hub-google/Foodradar-TW/resolve/main/DB/current.json"
 with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
     meta=json.load(response)
-if meta.get("format") != "foodradar-relational-overlay-v9" or not meta.get("path"):
+cfg=json.load(open("config.json"))
+formats=["foodradar-relational-overlay-v9"]
+if cfg.get("v10_reader") is True: formats.append("foodradar-relational-overlay-v10")
+if meta.get("format") not in formats or not meta.get("path"):
     raise SystemExit("No compatible FRT production database")
-print(meta["batch"])
+print(meta["batch"],meta["format"])
 PY
-)
+)"
 # The production site's own version is independent of the GitHub Pages test site.
 python3 - <<'PY'
 from pathlib import Path
@@ -33,7 +36,7 @@ assert s.count(old)==1
 p.write_text(s.replace(old,"https://discount.monsterport.com/version.json"))
 PY
 # Initial launch: use the same version format without requiring the not-yet-live origin.
-python3 - "$batch" <<'PY'
+python3 - "$batch" "$db_format" <<'PY'
 import json,os,sys
 from pathlib import Path
 batch=sys.argv[1]
@@ -45,5 +48,9 @@ s=html.read_text(encoding="utf-8")
 assert s.count("__FOODRADAR_RELEASE__")==1
 version=batch+"-sql-"+sha[:12]
 html.write_text(s.replace("__FOODRADAR_RELEASE__",version),encoding="utf-8")
-(web/"version.json").write_text(json.dumps({"version":version,"batch":batch,"commit":sha,"data_revision":"sqlite-v9","storage":"huggingface-single-sqlite"}),encoding="utf-8")
+formats=["foodradar-relational-overlay-v9"]
+if json.load(open("config.json")).get("v10_reader") is True: formats.append("foodradar-relational-overlay-v10")
+(web/"version.json").write_text(json.dumps({"version":version,"batch":batch,"commit":sha,"data_revision":"sqlite-v10" if sys.argv[2].endswith("-v10") else "sqlite-v9","storage":"huggingface-single-sqlite","reader_formats":formats}),encoding="utf-8")
 PY
+# Same immutable JS/CSS/WASM URLs as GitHub Pages; no data copy.
+python3 scripts/build_sqlite_site_version.py --assets-only
