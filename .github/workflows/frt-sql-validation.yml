@@ -8,6 +8,9 @@ on:
       - 'config.json'
       - '.github/workflows/crawl.yml'
       - '.github/workflows/frt-sql-validation.yml'
+concurrency:
+  group: frt-sql-validation-feature
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
@@ -95,11 +98,22 @@ jobs:
           python-version: '3.11'
       - name: Install pinned PostgreSQL driver
         run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: Exercise native row transport using the verified historical fixture
+        run: |
+          python -m pip install zstandard msgpack
+          PYTHONPATH=sizing-core/src:sizing-core/src/fr_db:sizing-core/scripts:frt/sql-serving python - <<'PY'
+          import sqlite3
+          from pathlib import Path
+          from native import write_native,COLUMNS
+          with sqlite3.connect('sizing-output/source.db') as db:
+              tables={t:db.execute('SELECT '+','.join(cols)+' FROM '+t+' ORDER BY '+cols[0]).fetchall() for t,cols in COLUMNS.items()}
+          print(write_native(Path('sizing-output/native'),tables))
+          PY
       - name: Build full SQL projection from verified V10
         run: |
           node --check frt/sql-serving/project.mjs
-          python -m py_compile frt/sql-serving/publish.py frt/sql-serving/build_publish.py
-          node --max-old-space-size=4096 frt/sql-serving/project.mjs sizing-output/source.db "$(pwd)/sizing-core" sizing-output
+          python -m py_compile frt/sql-serving/*.py frt/bootstrap.py frt/prepare_web.py
+          node --max-old-space-size=4096 frt/sql-serving/project.mjs sizing-output/native "$(pwd)/sizing-core" sizing-output
       - name: Install the exact FRT serving schema in disposable PostgreSQL
         run: |
           psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;'
@@ -107,10 +121,10 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f frt/sql-serving/search.sql
           psql -v ON_ERROR_STOP=1 -f frt/sql-serving/ingest.sql
       - name: Publish all verified source rows; validate six geo and sort fixtures
-        run: python -u frt/sql-serving/publish.py sizing-output/source.db sizing-output --local
+        run: python -u frt/sql-serving/publish.py sizing-output/native sizing-output --local
       - name: Verify publisher retry is idempotent and schema is read-only
         run: |
-          python -u frt/sql-serving/publish.py sizing-output/source.db sizing-output --local
+          python -u frt/sql-serving/publish.py sizing-output/native sizing-output --local
           psql -v ON_ERROR_STOP=1 -c "SELECT NOT has_schema_privilege('anon','frt_catalog','USAGE') AND NOT has_schema_privilege('authenticated','frt_catalog','USAGE') AS private_schema" | grep -q ' t'
           psql -v ON_ERROR_STOP=1 -c "SELECT relname,pg_total_relation_size(c.oid) AS bytes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='frt_catalog' AND c.relkind='r' ORDER BY bytes DESC"
       - uses: denoland/setup-deno@v2
@@ -147,7 +161,7 @@ jobs:
       - name: Publish the same verified release to isolated Supabase
         run: |
           python -m pip install requests==2.32.5
-          python -u frt/sql-serving/publish.py sizing-output/source.db sizing-output --endpoint https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog-publish
+          python -u frt/sql-serving/publish.py sizing-output/native sizing-output --endpoint https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog-publish
           cp sizing-output/sql-publish-report.json sizing-output/hosted-publish-report.json
       - name: Verify hosted SQL API full parity before any main cutover
         run: |

@@ -8,7 +8,7 @@ def main():
     config=json.loads((ROOT/'config.json').read_text())
     s=config.get('sql_serving') or {}
     if s.get('enabled') is not True:
-        print('FRT SQL serving disabled until the hosted cutover gate passes',flush=True);return
+        raise RuntimeError('SQL cutover not enabled; refusing to publish State without SQL')
     src=Path(sys.argv[1]).resolve()
     if not src.is_dir():raise ValueError('Production SQL publisher requires native rows, not SQLite')
     sha=config['fr_reader_sha']

@@ -104,7 +104,7 @@ class WorkflowParity(unittest.TestCase):
         self.assertNotIn("src/fr_db/publish_release.py",str(crawl["jobs"]["db_merge"]))
         self.assertIn("frt/sql-serving/release.py",str(crawl["jobs"]["db_merge"]))
         self.assertIn("gh workflow run pages.yml",str(crawl["jobs"]["final_gate"]))
-        self.assertIn("src/fr_db/hf_cleanup.py",str(load("fr-retention.yml")))
+        self.assertIn("frt/sql-serving/cleanup.py",str(load("fr-retention.yml")))
         builder=(ROOT/"src/fr_db"/"prepare_release.py").read_text(encoding="utf-8")
         self.assertNotIn("prune_price_history(state)",builder)
         self.assertNotIn("prune_expired_entities(state)",builder)

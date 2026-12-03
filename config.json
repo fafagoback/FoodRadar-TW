@@ -11,7 +11,7 @@
   "serving_format": "v10",
   "fr_reader_sha": "8a6c432c852d6a8496dec57d5813e321b8eb915d",
   "sql_serving": {
-    "enabled": false,
+    "enabled": true,
     "project_ref": "fanffwnhkxpfhttylntw",
     "endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog",
     "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog-publish"
