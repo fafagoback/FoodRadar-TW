@@ -56,7 +56,7 @@ env:
   FR_POOL_RESUME_RUN: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
 jobs:
   offline_verify:
-    name: 離線驗證｜15＋1 工作機、單一 SQLite、三階段接線（不爬取）
+    name: 離線驗證｜15＋1 工作機、單一 SQL 資料源、三階段接線（不爬取）
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') }}
     runs-on: ubuntu-latest
     steps:
@@ -998,7 +998,7 @@ jobs:
           path: data/fr-published-batch.txt
           retention-days: 3
           if-no-files-found: error
-      - name: 保存正式壓縮及 HF 發布證據
+      - name: 保存正式 SQL 及 State 發布證據
         uses: actions/upload-artifact@v4
         with:
           name: frt-publish-report
@@ -1054,10 +1054,10 @@ jobs:
             echo "無新 HF Raw，維持現有正式 SQL" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          [[ "$PUBLISH" == success ]] || { echo "::error::DB16/壓縮/HF 發布失敗"; exit 1; }
+          [[ "$PUBLISH" == success ]] || { echo "::error::DB16/SQL 發布失敗"; exit 1; }
           [[ "$GITHUB_REF_NAME" == main ]] || exit 0
           gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
-          echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQLite 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
+          echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQL 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
 
 
   dispatch_formal_once:

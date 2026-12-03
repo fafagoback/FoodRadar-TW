@@ -13,7 +13,7 @@ def load(filename,upstream=False):
 
 class WorkflowParity(unittest.TestCase):
     def test_exactly_three_formal_workflows(self):
-        self.assertEqual(sorted(f.name for f in PATH.glob("*.yml") if f.name!="frt-sql-validation.yml"),
+        self.assertEqual(sorted(f.name for f in PATH.glob("*.yml")),
                          ["crawl.yml","fr-retention.yml","pages.yml"])
 
     def test_01_15_crawlers_and_16_raw_archive_retained(self):

@@ -141,11 +141,11 @@ class RemoteTransport:
         body=dump({'op':op,'generation':gen,'payload':payload}).encode('utf-8')
         for attempt in range(5):
             try:
-                r=self.session.post(self.endpoint,data=body,headers={'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token()},timeout=145)
+                r=self.session.post(self.endpoint,params={"forceFunctionRegion":"ap-southeast-2"},data=body,headers={'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token()},timeout=145)
                 if r.ok:return r.json()
                 if r.status_code in (401,403):
                     self.token=None
-                elif r.status_code not in (408,429,500,502,503,504):
+                elif r.status_code not in (408,429,500,502,503,504,546):
                     raise ValueError(f'FRT publish {op}: HTTP {r.status_code} {r.text[:300]}')
                 if r.status_code in (401,403) and attempt>=1:
                     raise ValueError(f'FRT publish authorization failed: {r.status_code}')
