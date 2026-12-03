@@ -43,6 +43,11 @@ def main():
             raise ValueError("Invalid pinned FR core")
         subprocess.run(["git","-C",str(checkout),"fetch","-q","--depth=1","https://github.com/fafagoback/FoodRadar.git",core],check=True)
         (ROOT/"scripts"/"pages_release.py").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":scripts/pages_release.py"]))
+        # One canonical FR lifecycle; compose it after all geographic/UI overlays.
+        canonical_app=subprocess.check_output(["git","-C",str(checkout),"show",core+":web/app.js"],text=True)
+        (ROOT/"scripts"/"apply_fresh_dashboard.py").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":scripts/apply_fresh_dashboard.py"]))
+        (ROOT/"tests").mkdir(exist_ok=True)
+        (ROOT/"tests"/"web_session_restore.cjs").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":tests/web_session_restore.cjs"]))
         if CFG.get("v10_reader") is True:
             for name in ("sqlite-storage.js", "sqlite-catalog.js", "catalog-v10-engine.js", "catalog-v10-worker.js", "catalog-v10-client.js"):
                 (ROOT/"web"/name).write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":web/"+name]))
@@ -111,8 +116,6 @@ def main():
     edit(web/"app.js", "client.metadata(), client.fastSummary()", "client.metadata(APP_STATE.locationFilter), client.fastSummary(APP_STATE.locationFilter)")
     # The shared HTML already loads frt-location.js before app.js.
     shutil.copy2(ROOT/"frt"/"location.js", web/"frt-location.js")
-    edit(web/"frt-location.js", "  frtLoading=state;", "  frtLoading=state;\n  if(mode==='initial'&&!hasDashboardSnapshot())document.documentElement.classList.add('frt-initial-loading');")
-    edit(web/"frt-location.js", "  document.documentElement.classList.remove('frt-location-loading');", "  document.documentElement.classList.remove('frt-location-loading','frt-initial-loading');")
     catalog=web/"sqlite-catalog.js"
     edit(catalog, "function nearby(s,location){", "function searchRadiusKm(value){\n  const radius=Number(value);\n  return Number.isFinite(radius)&&radius>=0.1?Math.min(radius,5):NaN;\n}\nfunction nearby(s,location){")
     edit(catalog, "<=Number(location.radiusKm);", "<=searchRadiusKm(location.radiusKm);")
@@ -167,15 +170,14 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     edit(web/"app.js", "    rememberDashboard();\n    return true;\n  } catch (error) {\n    return showDatabaseUnavailable(error);\n  }", "    // All statistics are published together. Default counts are precomputed; only product details remain.\n    if (defaultDiscountFilter && await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;\n    if (scope !== dashboardScope()) return false;\n    APP_STATE.loadedTabs.add('tab-discounts');\n    rememberDashboard();\n    return true;\n  } catch (error) {\n    return showDatabaseUnavailable(error);\n  }")
     edit(web/"app.js", "async function fetchDiscounts(page = 1) {", "async function fetchDiscounts(page = 1, onCount = null) {")
     edit(web/"app.js", "      sort: discountSort,\n      location: APP_STATE.locationFilter\n    });", "      sort: discountSort,\n      location: APP_STATE.locationFilter,\n      onCount: typeof onCount === 'function' ? onCount : undefined,\n      shouldCount: () => requestId === discountsSearchSequence\n    });")
-    # Explicit reloads requery the latest HF pointer, while browser-discard
-    # restoration remains immediate and does not restart a successful query.
-    edit(web/"app.js", "  if (restored && automaticPageRestore()) return true;\n  const active=APP_STATE.currentTab;", "  if (restored && automaticPageRestore() && !frtExplicitSearch) return true;\n  delete window.__FR_RESTORE_SQLITE_META__;\n  APP_STATE.loadedTabs.clear();\n  if (frtExplicitSearch) APP_STATE.discountsPage=1;\n  return frtRunDashboard(async()=>{\n  const active=APP_STATE.currentTab;")
-    edit(web/"app.js", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n  }\n  return ok;\n}", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n    else return false;\n  }\n  return ok;\n  },restored?'refresh':'initial');\n}")
-    edit(web/"app.js", "  const page=view?APP_STATE[view.page]:1;", "  const page=frtLoading?.mode==='location'?1:(view?APP_STATE[view.page]:1);")
     html.write_text(html.read_text(encoding="utf-8").replace("載入中...","讀取中..."),encoding="utf-8")
     if CFG.get("v10_reader") is True:
         edit(web/"app.js", "'./sqlite-catalog.js'", "'./catalog-v10-client.js'")
         edit(web/"app.js", """+ escapeHtml(name || address) + '</a>';""", """+ escapeHtml(name || address) + '</a>' + (row.delivery_observed_outside_radius ? ' <small title="附近探索點曾觀測，實際配送以 Uber Eats 為準">遠距觀測</small>' : '');""")
+    import sys
+    sys.path.insert(0,str(ROOT/"scripts"))
+    from apply_fresh_dashboard import apply_fresh_dashboard
+    apply_fresh_dashboard(web,canonical_app)
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":
