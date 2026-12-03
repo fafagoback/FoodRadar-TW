@@ -29,6 +29,17 @@ class WorkflowParity(unittest.TestCase):
         self.assertIn("python src/stream_ingest.py",str(crawl["jobs"]["ingest"]))
         self.assertIn("db_workers",crawl["jobs"])
 
+    def test_fresh_crawl_starts_without_old_run_scan(self):
+        crawl=load("crawl.yml")
+        steps=crawl["jobs"]["discovery_plan"]["steps"]
+        self.assertEqual(steps[0]["uses"],"actions/checkout@v4")
+        self.assertEqual(steps[1]["run"],"python3 frt/bootstrap.py")
+        self.assertEqual(steps[2]["run"],"python3 scripts/fr_clear_task_pool.py")
+        self.assertEqual(steps[2]["if"],"${{ github.run_attempt == 1 }}")
+        self.assertNotIn("per_page=100",str(steps))
+        self.assertNotIn("force-cancel",str(steps))
+        self.assertEqual(crawl["concurrency"]["group"],"${{ github.event_name == 'push' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}")
+        self.assertEqual(crawl["concurrency"]["cancel-in-progress"],"${{ github.event_name == 'push' }}")
     def test_01_real_shared_db_core_and_dynamic_store_pool(self):
         jobs=load("crawl.yml")["jobs"]
         upstream=load("crawl.yml",upstream=True)["jobs"]
