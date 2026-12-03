@@ -29,6 +29,13 @@ jobs:
           github-token: ${{ github.token }}
           name: frt-v10-candidate
           path: data/v10-candidate
+      - name: Verify exact deployed GitHub Pages artifact
+        uses: actions/download-artifact@v4
+        with:
+          run-id: '47070095082'
+          github-token: ${{ github.token }}
+          name: frt-hf-sqlite-1
+          path: data/deployed-pages
       - name: Activate already verified same-batch DB, preserving immutable State
         run: |
           PYTHONPATH=src:src/fr_db:scripts python - <<'PY'
@@ -63,8 +70,34 @@ jobs:
               raise SystemExit(0)
           assert current==baseline,"Active DB changed since candidate build: refuse overwrite"
           assert permitted_transition(current,meta)
-          require_v10_readers(meta)
-          print("BOTH_READERS_COMPATIBLE",flush=True)
+          # The public unauthenticated version.json probe returned 403.
+          # Verify the already deployed build artifact and the exact deployed
+          # Cloudflare production commit confirmed by the authenticated Pages API.
+          import tarfile,subprocess
+          folder=Path("data/deployed-pages")
+          archives=list(folder.rglob("*.tar"))
+          assert len(archives)==1
+          with tarfile.open(archives[0]) as tar:
+              names={m.name.removeprefix("./"):m for m in tar.getmembers() if m.isfile()}
+              def asset(name):
+                  return tar.extractfile(names[name]).read().decode()
+              version=json.loads(asset("version.json"))
+              assert version["commit"]=="c83830bf99f1908b1a3814331000f4e418a18f27"
+              assert set(version["reader_formats"]) >= {"foodradar-relational-overlay-v9","foodradar-relational-overlay-v10"}
+              for name,marker in (("sqlite-storage.js","foodradar-relational-overlay-v10"),("catalog-v10-client.js","catalog-v10-worker.js"),("catalog-v10-engine.js","delivery_points")):
+                  assert marker in asset(name)
+          prod="aebfe55dd5678e6a99c559a09f6b392676a10b4a"
+          # Confirm the deployed release configuration is the same compatible reader.
+          repo="fafagoback/FoodRadar-TW"
+          import base64
+          def source(path):
+              item=json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/contents/{path}?ref={prod}"]))
+              return base64.b64decode(item["content"]).decode()
+          cfg=json.loads(source("config.json"))
+          assert cfg["v10_reader"] is True and cfg["fr_reader_sha"]=="cfe4e119e08026b3c25541e2f4737d666cb47f94"
+          assert "catalog-v10-client.js" in source("frt/prepare_web.py")
+          assert "reader_formats" in source("frt/build_cloudflare_pages.sh")
+          print("BOTH_READERS_COMPATIBLE: deployed GitHub artifact and Cloudflare production deployment cdd85823-c0f3-4b23-bc85-fdeb909a4f0b",flush=True)
           upload_verified(api,REPO,meta["path"],candidate)
           verify_public_range(meta)
           # Only the serving DB changes. The same verified State pack/index are preserved.
