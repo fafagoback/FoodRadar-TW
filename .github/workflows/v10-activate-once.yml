@@ -1,0 +1,82 @@
+name: One-time V10 database activation
+on:
+  push:
+    branches: [v10-activate-20261203]
+    paths: ['.github/workflows/v10-activate-once.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: foodradar-database-publisher
+  cancel-in-progress: false
+jobs:
+  activate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python frt/bootstrap.py
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: '47055099368'
+          github-token: ${{ github.token }}
+          name: frt-v10-candidate
+          path: data/v10-candidate
+      - name: Activate already verified same-batch DB, preserving immutable State
+        run: |
+          PYTHONPATH=src:src/fr_db:scripts python - <<'PY'
+          import hashlib,io,json,os
+          from pathlib import Path
+          from urllib.request import Request,urlopen
+          from huggingface_hub import HfApi,CommitOperationAdd
+          from fr_db.serving_release import validate_serving,require_v10_readers,permitted_transition
+          from publish_release import read_pointer,require_matching_release,REPO,DB_CURRENT,DB_PREVIEW,STATE_CURRENT
+          from hf_index import upload_verified
+          from publish_relational_overlay_v9 import verify_public_range
+          api=HfApi(token=os.environ["HF_TOKEN"])
+          assert REPO.lower()=="hub-google/foodradar-tw"
+          root=Path("data/v10-candidate")
+          report=json.loads((root/"report.json").read_text())
+          baseline=json.loads((root/"baseline-pointer.json").read_text())
+          candidate=root/"catalog.db"
+          expected="67f25093647b90614df53e7bb3d14db1f0ba23c09ad7c8b6cf83e78bdfc66817"
+          assert report["sha256"]==expected and report["master_rows_and_inventory_equal"]
+          assert report["index_parity"]["verified_product_links"]==5089452
+          assert hashlib.file_digest(candidate.open("rb"),"sha256").hexdigest()==expected
+          meta=validate_serving(candidate)
+          assert meta["sha256"]==expected and meta["batch"]==baseline["batch"]=="20261203013838"
+          assert meta["counts"]["stores"]==77144 and meta["counts"]["links"]==16073302
+          print("CANDIDATE_VALIDATED="+json.dumps(meta),flush=True)
+          revision=api.repo_info(REPO,repo_type="dataset").sha
+          current=read_pointer(api,DB_CURRENT,revision)
+          receipt=read_pointer(api,STATE_CURRENT,revision)
+          require_matching_release(current,receipt)
+          if current==meta:
+              print("V10_ALREADY_ACTIVE",flush=True)
+              raise SystemExit(0)
+          assert current==baseline,"Active DB changed since candidate build: refuse overwrite"
+          assert permitted_transition(current,meta)
+          require_v10_readers(meta)
+          print("BOTH_READERS_COMPATIBLE",flush=True)
+          upload_verified(api,REPO,meta["path"],candidate)
+          verify_public_range(meta)
+          # Only the serving DB changes. The same verified State pack/index are preserved.
+          revision=api.repo_info(REPO,repo_type="dataset").sha
+          assert read_pointer(api,DB_CURRENT,revision)==current
+          assert read_pointer(api,STATE_CURRENT,revision)==receipt
+          receipt={**receipt,"db":{"batch":meta["batch"],"sha256":meta["sha256"],"path":meta["path"],"size":meta["size"]}}
+          require_matching_release(meta,receipt)
+          ops=[CommitOperationAdd(path_in_repo=name,path_or_fileobj=io.BytesIO(json.dumps(value,ensure_ascii=False,indent=2).encode())) for name,value in ((DB_CURRENT,meta),(DB_PREVIEW,meta),(STATE_CURRENT,receipt))]
+          result=api.create_commit(REPO,repo_type="dataset",revision="main",parent_commit=revision,operations=ops,commit_message="Activate validated V10 SQLite; preserve same-batch State")
+          revision=api.repo_info(REPO,repo_type="dataset").sha
+          assert read_pointer(api,DB_CURRENT,revision)==meta
+          assert read_pointer(api,STATE_CURRENT,revision)==receipt
+          print("V10_ACTIVE="+json.dumps({"db":meta,"revision":revision}),flush=True)
+          PY
