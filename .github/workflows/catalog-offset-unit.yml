@@ -1,0 +1,50 @@
+name: One-time offset unit verification
+on:
+  push:
+    branches: ['test/catalog-offset-999-20261203']
+    paths: ['.github/workflows/catalog-offset-unit.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Compare exact UUID order at offset 0 1 2 60
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request,urllib.parse,urllib.error
+          cases=[("LAC忠二門市","5855016e-983c-5688-ab45-b60f1927cf44",25.02458,121.558088,"台北市"),("屈臣氏旗山門市","43ffb6f5-c33c-5c7d-8311-f651f5863fe5",22.871145,120.460147,"高雄市")]
+          for name,sid,lat,lon,county in cases:
+              ref=county+"座標點#foodradar"
+              loc={"address":{"address1":ref,"address2":"","aptOrSuite":"","city":county,"country":"TW","postalCode":"100","region":""},"latitude":lat,"longitude":lon,"reference":ref,"referenceType":"google_places","type":"google_places"}
+              headers={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","Accept":"*/*","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json","Cookie":"uev2.loc="+urllib.parse.quote(json.dumps(loc,ensure_ascii=False))}
+              results={}
+              for offset in (0,1,2,60):
+                  payload={"storeFilters":{"storeUuid":sid,"sectionUuids":None,"subsectionUuids":None},"pagingInfo":{"enabled":True,"offset":offset},"sortAndFilters":None,"source":"NV_L2_CATALOG"}
+                  req=urllib.request.Request("https://www.ubereats.com/api/getCatalogPresentationV2",data=json.dumps(payload).encode(),headers=headers,method="POST")
+                  time.sleep(1.5)
+                  try:
+                      with urllib.request.urlopen(req,timeout=15) as r: body=json.load(r);http=r.status
+                      data=body.get("data") or {}
+                      if body.get("status")!="success":
+                          print("ERROR "+json.dumps({"store":name,"offset":offset,"http":http,"code":data.get("code"),"message":data.get("message")},ensure_ascii=False),flush=True)
+                          if str(data.get("code")) in ("401","403","429"):raise SystemExit(1)
+                          break
+                      items=[i for e in (data.get("catalog") or []) if isinstance(e,dict) for i in (((e.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems") or []) if isinstance(i,dict)]
+                      ids=[i.get("uuid") or i.get("itemUuid") or i.get("id") for i in items]
+                      results[offset]=ids
+                      p=data.get("pagingInfo") or {}
+                      print("PAGE "+json.dumps({"store":name,"offset":offset,"count":len(ids),"hasMore":p.get("hasMore"),"next":p.get("offset"),"first_items":[{"uuid":i.get("uuid"),"title":i.get("title")} for i in items[:5]],"last_items":[i.get("title") for i in items[-2:]]},ensure_ascii=False),flush=True)
+                  except urllib.error.HTTPError as e:
+                      print("ERROR "+json.dumps({"store":name,"offset":offset,"http":e.code}),flush=True)
+                      if e.code in (401,403,429):raise SystemExit(1)
+                      break
+              if 0 in results:
+                  for o in (1,2,60):
+                      if o not in results:continue
+                      a,b=results[0],results[o]
+                      n=min(len(a[o:]),len(b))
+                      print("COMPARE "+json.dumps({"store":name,"offset":o,"overlap":len(set(a)&set(b)),"same_order_after_skipping":a[o:o+n]==b[:n] if n else None,"compared":n,"first_position_in_base":a.index(b[0]) if b and b[0] in a else None},ensure_ascii=False),flush=True)
+          
+          PY
