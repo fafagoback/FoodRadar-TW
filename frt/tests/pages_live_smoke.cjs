@@ -32,12 +32,13 @@ async function main(){
  });
  try{
   await page.goto(BASE+'?smoke='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
+  await page.locator('#frt-manual-toggle').click();
   await page.locator('#frt-lat').fill('25.033');
   await page.locator('#frt-lon').fill('121.5654');
   const radius=page.locator('#frt-radius');
   if(await radius.getAttribute('max')!=='5')throw Error('Radius contract');
   await radius.fill('5');
-  await page.locator('#frt-location-form button[type="submit"]').click();
+  await page.locator('#frt-search-location').click();
   await page.waitForFunction(()=>{const e=document.getElementById('stat-total-stores');return e&&/\d/.test(e.textContent)&&window.__FRT_SQL_RELEASE__?.generation;},null,{timeout:180000});
   const actual=await page.evaluate(()=>window.__FRT_SQL_RELEASE__);
   if(actual.generation!==GENERATION)throw Error('Browser generation mismatch '+JSON.stringify(actual));

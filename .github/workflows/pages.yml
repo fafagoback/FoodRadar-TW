@@ -15,6 +15,7 @@ on:
       - 'config.json'
       - 'frt/sql-serving/catalog-client.js'
       - '.github/workflows/pages.yml'
+      - 'frt/tests/pages_live_smoke.cjs'
 permissions:
   contents: write
   actions: write
