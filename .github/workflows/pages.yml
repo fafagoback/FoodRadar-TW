@@ -14,6 +14,7 @@ on:
       - 'frt/location.js'
       - 'config.json'
       - 'frt/sql-serving/catalog-client.js'
+      - '.github/workflows/pages.yml'
 permissions:
   contents: write
   actions: write
@@ -25,7 +26,7 @@ concurrency:
 jobs:
   release:
     name: 網站編譯與正式部署
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment:
       name: github-pages
