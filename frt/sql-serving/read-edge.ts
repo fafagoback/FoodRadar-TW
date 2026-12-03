@@ -36,13 +36,14 @@ function internalQuery(tx:any,g:string,q:string){
  // Only SQL built internally by the pinned V10 reader; never any caller SQL.
  if(q.length>50000||!/^SELECT /.test(q)||/[;\x00]/.test(q))throw Error("reader_sql_rejected");
  let changed=false;
- const query=q.replace(/\bFROM (relational_meta|relational_stores|relational_prices|dictionary|relational_frontend_index|uuid_chunks|shop_chunks|history_chunks)\b/g,(_,t)=>{
+ const query=q.replace(/^SELECT (key|id),payload FROM /,"SELECT $1,encode(payload,'base64') AS payload FROM ").replace(/^SELECT payload FROM /,"SELECT encode(payload,'base64') AS payload FROM ").replace(/\bFROM (relational_meta|relational_stores|relational_prices|dictionary|relational_frontend_index|uuid_chunks|shop_chunks|history_chunks)\b/g,(_,t)=>{
   if(!tableNames.includes(t))throw Error("reader_table_rejected");
   changed=true;
   return 'FROM (SELECT * FROM frt_catalog."FRT_'+t+'" WHERE generation=$1) AS '+t;
  }).replace(/X'([a-f0-9]{32})'/gi,"decode('$1','hex')");
  if(!changed)throw Error("reader_query_rejected");
  return tx.unsafe(query,[g]).then((rows:any[])=>rows.map(row=>{
+  if(typeof row.payload==="string"){const bin=atob(row.payload);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);row.payload=bytes;}
   for(const key of ["original_cents","effective_cents"])if(typeof row[key]==="string")row[key]=Number(row[key]);
   return row;
  }));
@@ -79,7 +80,7 @@ Deno.serve(async req=>{
     const loc=safeLocation(args[0]),data=await loadOverview(tx,g,meta,loc);
     return {generation:g,batch:pointer.batch,data:method==="metadata"?data.meta:method==="fastSummary"?data.summary:data};
    }
-   const catalog=createV10Catalog({meta,query:(q:string)=>internalQuery(tx,g,q),scope:async(loc:any)=>{
+   const catalog=createV10Catalog({meta,sparse:method!=="searchStoresPage",projectedPairs:async(ids:number[])=>ids.length?await tx.unsafe('SELECT store_id,name_ids,category_ids,price_ids,flags,discount_pct,savings,verified_pct,seen_ids,first_ids FROM frt_catalog."FRT_search_store" WHERE generation=$1 AND store_id=ANY($2::integer[])',[g,ids]):[],query:(q:string)=>internalQuery(tx,g,q),scope:async(loc:any)=>{
     const rows=await tx.unsafe("SELECT store_id,outside_radius FROM frt_catalog.search_scope($1,$2,$3,$4) ORDER BY store_id",[g,loc.latitude,loc.longitude,loc.radiusKm]);
     return {nearby:rows.filter((r:any)=>!r.outside_radius).map((r:any)=>r.store_id),observed:rows.filter((r:any)=>r.outside_radius).map((r:any)=>r.store_id)};
    }});

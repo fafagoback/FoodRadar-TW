@@ -120,7 +120,6 @@ jobs:
           python -u frt/sql-serving/publish.py sizing-output/native sizing-output --endpoint https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog-publish
           cp sizing-output/sql-publish-report.json sizing-output/hosted-publish-report.json
       - name: Verify hosted SQL API full parity before any main cutover
-        continue-on-error: true
         run: |
           mkdir -p sizing-output/hosted
           node --max-old-space-size=4096 frt/sql-serving/validate.mjs sizing-output/source.db "$(pwd)/sizing-core" https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog sizing-output/hosted

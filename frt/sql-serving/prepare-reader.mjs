@@ -6,6 +6,13 @@ let s=fs.readFileSync(path.join(core,'web/catalog-v10-engine.js'),'utf8');
 const scope='const initial=resolveScope(geos,delivery.points,new Map(),location);';
 if(!s.includes(scope))throw Error('V10 scope contract changed');
 s=s.replace(scope,"if(db.scope){const x=await db.scope(location);const nearby=new Set(x.nearby),observed=new Set(x.observed);return {nearby,observed,ids:new Set([...nearby,...observed]),wanted:[]};}\n      "+scope);
+// Sparse page hydration does not need the entire nationwide geo directory.
+const replace=(a,b)=>{if(s.split(a).length!==2)throw Error("V10 sparse contract changed: "+a.slice(0,70));s=s.replace(a,()=>b);};
+replace('const [geo,mf,dp]=await readIndex(["geo_stores","geo_manifest","delivery_points"]);','const [geo,mf,dp]=db.sparse?[[],...await readIndex(["geo_manifest","delivery_points"])]:await readIndex(["geo_stores","geo_manifest","delivery_points"]);');
+replace('if(geos.size!==db.meta.counts.stores)','if(!db.sparse&&geos.size!==db.meta.counts.stores)');
+replace('const st=storeRows.get(id),h=storeHeaders.get(id),s=stores.get(id);','const st=storeRows.get(id),h=storeHeaders.get(id);if(db.sparse&&st&&!stores.has(id))stores.set(id,[id,null,null,null,st.lat,st.lon,st.rating,null,st.active,null,null,[],null,null,0,0,0,0,0]);const s=stores.get(id);');
+replace('    const out=[];\n    // Fetch bounded batches','    const out=[];\n    if(db.projectedPairs&&!isDrop(opts)){\n      for(const row of await db.projectedPairs([...wanted])){\n        const id=Number(row.store_id),st=stores.get(id);\n        if(!st)throw Error("Missing sparse store");\n        for(let i=0;i<row.name_ids.length;i++){\n          const f=row.flags[i],pid=row.price_ids[i],pr=d.prices.get(pid);\n          if(!pr)throw Error("Missing projected price");\n          if(opts.kind==="newProducts"&&!(f&16))continue;\n          if((opts.kind==="promos"||(opts.kind==="global"&&opts.sort==="promo_only"))&&!(f&64))continue;\n          const p=[i,row.name_ids[i],row.category_ids[i],pid,f&15,row.discount_pct[i],row.savings[i],token(d.compactMeta.ts,row.seen_ids[i])||"", (f>>4)&1,(f>>5)&1,(f>>6)&1,pr.promotion||"",(f&128)&&pr.effective_cents>0?Number(pr.effective_cents):null,row.verified_pct[i]];\n          out.push([st,p,null,null,token(d.compactMeta.ts,row.first_ids[i])]);\n        }\n      }\n      return out;\n    }\n    // Fetch bounded batches');
+
 const anchor='  async function searchStoresPage(opts={}){';
 if(!s.includes(anchor))throw Error('V10 hydration contract changed');
 s=s.replace(anchor,`  async function hydrateSelected(opts,selection){
@@ -13,6 +20,7 @@ s=s.replace(anchor,`  async function hydrateSelected(opts,selection){
     await open();
     const wanted=new Set(selection.selected.map(x=>x[0]));
     const observed=new Set(selection.selected.filter(x=>x[2]).map(x=>x[0]));
+    await storeDetails([...wanted]);
     const pairs=await pairsFor(wanted,opts);
     const byKey=new Map(pairs.map(p=>[p[0][0]+':'+p[1][0],p]));
     const selected=selection.selected.map(([id,ord])=>{
