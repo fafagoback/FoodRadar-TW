@@ -15,18 +15,13 @@ WITH opt AS (
  (jsonb_array_length(coalesce(o->'words','[]'::jsonb))>0 OR coalesce(o->>'category','') NOT IN('','全部')) need_categories
 ), scoped AS MATERIALIZED (
  SELECT s.* FROM opt x CROSS JOIN LATERAL search_scope(g,x.a,x.b,x.radius) s
-), texts AS MATERIALIZED (
- SELECT t.kind,(t.segment*2048+v.ord-1)::integer id,v.val,v.norm,v.rank
- FROM frt_catalog."FRT_search_text" t CROSS JOIN opt x
- CROSS JOIN LATERAL unnest(t.vals,t.norms,t.ranks) WITH ORDINALITY v(val,norm,rank,ord)
- WHERE t.generation=g AND ((t.kind=0 AND x.need_names) OR(t.kind=1 AND x.need_categories))
 ), candidates AS MATERIALIZED (
  SELECT s.store_id,(u.ord-1)::integer ordinal,sc.outside_radius,
  u.flags,u.discount_pct,u.savings,u.verified_pct,
  CASE WHEN (u.flags&128)<>0 AND q.effective_cents>0 THEN q.effective_cents END unit,
  CASE WHEN x.drop_only THEN u.discount_pct ELSE greatest(u.discount_pct,CASE WHEN (u.flags&32)<>0 THEN u.verified_pct ELSE 0 END) END discount_sort,
  CASE WHEN x.kind='newProducts' AND NOT x.drop_only THEN f.epoch_ms ELSE t.epoch_ms END date_sort,
- coalesce(st.rating,0) rating,st.name_rank,coalesce(n.rank,0) product_rank
+ coalesce(st.rating,0) rating,st.name_rank,coalesce(nt.ranks[(u.name_id%2048)+1],0) product_rank
  FROM scoped sc
  JOIN frt_catalog."FRT_search_store" s ON s.generation=g AND s.store_id=sc.store_id
  JOIN frt_catalog."FRT_relational_stores" st ON st.generation=g AND st.id=sc.store_id
@@ -34,15 +29,15 @@ WITH opt AS (
  CROSS JOIN LATERAL unnest(s.name_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
  WITH ORDINALITY u(name_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)
  JOIN frt_catalog."FRT_relational_prices" q ON q.generation=g AND q.id=u.price_id
- LEFT JOIN texts n ON n.kind=0 AND n.id=u.name_id
- LEFT JOIN texts c ON c.kind=1 AND c.id=u.category_id
+ LEFT JOIN frt_catalog."FRT_search_text" nt ON x.need_names AND nt.generation=g AND nt.kind=0 AND nt.segment=u.name_id/2048 AND u.name_id>=0
+ LEFT JOIN frt_catalog."FRT_search_text" ct ON x.need_categories AND ct.generation=g AND ct.kind=1 AND ct.segment=u.category_id/2048 AND u.category_id>=0
  LEFT JOIN frt_catalog."FRT_search_time" t ON t.generation=g AND t.id=u.seen_id AND x.sort IN('new_asc','new_desc')
  LEFT JOIN frt_catalog."FRT_search_time" f ON f.generation=g AND f.id=u.first_id AND x.sort IN('new_asc','new_desc')
  WHERE (u.flags&1)<>0
  AND (x.city IN('','全部') OR strpos(coalesce(st.city,''),x.city)>0)
- AND (x.category IN('','全部') OR strpos(coalesce(c.val,''),x.category)>0)
+ AND (x.category IN('','全部') OR strpos(coalesce(ct.vals[(u.category_id%2048)+1],''),x.category)>0)
  AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(x.words) w
-   WHERE strpos(coalesce(n.norm,'')||coalesce(c.norm,'')||st.search_norm,w)=0 AND w<>'')
+   WHERE strpos(coalesce(nt.norms[(u.name_id%2048)+1],'')||coalesce(ct.norms[(u.category_id%2048)+1],'')||st.search_norm,w)=0 AND w<>'')
  AND (CASE WHEN x.drop_only THEN (u.flags&2)<>0 AND u.discount_pct>=x.min_discount AND u.savings>=x.min_savings
            WHEN x.kind='newProducts' THEN (u.flags&16)<>0
            WHEN x.kind='promos' THEN (u.flags&64)<>0 AND CASE
