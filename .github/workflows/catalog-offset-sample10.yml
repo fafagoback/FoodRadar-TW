@@ -1,0 +1,68 @@
+name: One-time catalog offset sample 10
+on:
+  push:
+    branches: ['test/catalog-offset-999-20261203']
+    paths: ['.github/workflows/catalog-offset-sample10.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Compare 10 historical stores
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request,urllib.parse,urllib.error
+          cases=json.loads("[[\"LAC忠二門市\",\"5855016e-983c-5688-ab45-b60f1927cf44\",25.02458,121.558088,\"台北市\",44,7],[\"三花棉業 豐原店\",\"c30ba785-5e84-522c-97f4-060573caef2d\",24.253477,120.761501,\"台中市\",92,6],[\"MT娜花藝設計\",\"c43e4b4d-1e55-5fdc-b900-9bf50c22ed9f\",22.748755,120.334147,\"高雄市\",17,3],[\"馬修嚴選 學士門市\",\"8e45fdf2-c342-5877-acc0-ca6f7310b472\",24.17202,120.659373,\"台中市\",81,2],[\"元榆牧場 台北士林店\",\"4f7457fb-1ccc-515c-aec6-163f3cd302d9\",25.106016,121.506937,\"台北市\",633,27],[\"巴特里精緻烘焙 高雄福德門市\",\"93634276-9fa0-588e-afa9-30f4945fdaec\",22.626737,120.309462,\"高雄市\",497,11],[\"Sundia桑迪亞花藝\",\"d642a843-268d-45f2-b42e-087763c23e3d\",25.02458,121.558088,\"台北市\",352,10],[\"Watsons屈臣氏 旗山門市S0205\",\"43ffb6f5-c33c-5c7d-8311-f651f5863fe5\",22.871145,120.460147,\"高雄市\",14487,454],[\"Watsons屈臣氏 埔里二門市 S0634\",\"1fe0bdb8-385e-4a8f-8613-2f3862d2b4a0\",23.969225,120.940736,\"南投縣\",14345,460],[\"全聯福利中心 新化中正\",\"2cb333ff-d8d6-599e-b1c5-b996a0b75a29\",23.033099,120.307409,\"台南市\",null,null]]")
+          
+          def query(headers,sid,offset,sections=None):
+              payload={"storeFilters":{"storeUuid":sid,"sectionUuids":sections,"subsectionUuids":None},"pagingInfo":{"enabled":True,"offset":offset},"sortAndFilters":None,"source":"NV_L2_CATALOG"}
+              req=urllib.request.Request("https://www.ubereats.com/api/getCatalogPresentationV2",data=json.dumps(payload).encode(),headers=headers,method="POST")
+              time.sleep(1.5)
+              with urllib.request.urlopen(req,timeout=20) as r: body=json.load(r)
+              data=body.get("data") or {}
+              if body.get("status")!="success": raise RuntimeError("Application failure: "+str(data.get("code")))
+              paging=data.get("pagingInfo") or {}
+              if type(paging.get("hasMore")) is not bool or "catalog" not in data: raise RuntimeError("Invalid paging response")
+              items=[i for e in (data.get("catalog") or []) for i in (((e.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems") or [])]
+              ids={i.get("uuid") or i.get("itemUuid") or i.get("id") for i in items}
+              ids.discard(None)
+              return {"items":len(items),"hasMore":paging["hasMore"],"nextOffset":paging.get("offset")},ids
+          def headers_for(lat,lon,county):
+              ref=county+"座標點#foodradar"
+              loc={"address":{"address1":ref,"address2":"","aptOrSuite":"","city":county,"country":"TW","postalCode":"100","region":""},"latitude":lat,"longitude":lon,"reference":ref,"referenceType":"google_places","type":"google_places"}
+              return {"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","Accept":"*/*","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json","Cookie":"uev2.loc="+urllib.parse.quote(json.dumps(loc,ensure_ascii=False))}
+          for name,sid,lat,lon,county,olditems,oldpages in cases:
+              result={"name":name,"store_uuid":sid,"historical_occurrences":olditems,"historical_pages":oldpages}
+              try:
+                  h=headers_for(lat,lon,county)
+                  first,ids=query(h,sid,0)
+                  result["offset0"]=first
+                  probe,probe_ids=query(h,sid,999)
+                  result["offset999"]=probe
+                  print("PROBE "+json.dumps(result,ensure_ascii=False),flush=True)
+                  if probe["items"]==0 and not probe["hasMore"]:
+                      current=first
+                      offset=0
+                      pages=1
+                      occurrences=first["items"]
+                      while current["hasMore"]:
+                          nxt=current["nextOffset"]
+                          if not isinstance(nxt,int) or nxt<=offset or nxt>1000:
+                              result["inconclusive"]="normal pagination crossed boundary or invalid offset"
+                              break
+                          offset=nxt
+                          current,moreids=query(h,sid,offset)
+                          pages+=1
+                          occurrences+=current["items"]
+                          ids.update(moreids)
+                      result.update(normal_pages=pages,normal_occurrences=occurrences,normal_unique=len(ids),terminal=not current["hasMore"])
+                  print("RESULT "+json.dumps(result,ensure_ascii=False),flush=True)
+              except Exception as e:
+                  result["error"]=str(e)
+                  print("RESULT "+json.dumps(result,ensure_ascii=False),flush=True)
+                  if any(c in str(e) for c in ("401","403","429")):
+                      raise SystemExit("Access denied or rate limited; stopping.")
+          
+          PY
