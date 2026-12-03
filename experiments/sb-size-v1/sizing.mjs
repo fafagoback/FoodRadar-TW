@@ -20,7 +20,7 @@ if(typeof pointer.sha256==='string' && /^[a-f0-9]{64}$/i.test(pointer.sha256)){
 const sql=new DatabaseSync(sqlitePath,{readOnly:true});
 const query=async s=>sql.prepare(s).all();
 const meta=Object.fromEntries((await query('SELECT key,value FROM relational_meta')).map(r=>[r.key,JSON.parse(r.value)]));
-if(meta.batch!==pointer.batch||meta.format!==pointer.format||!meta.counts?.links||!meta.counts?.stores)throw Error('Batch/format/count contract mismatch');
+if(meta.batch!==pointer.batch||meta.format!==pointer.format||!Number.isSafeInteger(meta.counts?.searchable_links)||!meta.counts?.stores)throw Error('Batch/format/count contract mismatch');
 if(sql.prepare('PRAGMA quick_check').get().quick_check!=='ok')throw Error('SQLite integrity failed');
 const enginePath=path.join(core,'web','catalog-v10-engine.js');
 const old=fs.readFileSync(enginePath,'utf8');
@@ -210,9 +210,11 @@ for await(const entry of catalog.sizingExport()){
   }
 }
 for(const t of tables){flush(t);fs.closeSync(files.get(t));}
-if(counts.frt_store!==meta.counts.stores||counts.frt_product!==meta.counts.links)throw Error('Source row counts mismatch: '+json({counts,source:meta.counts}));
-fs.writeFileSync(path.join(out,'schema.sql'),schema+indexes);
 fs.writeFileSync(path.join(out,'export-counts.json'),json({counts,historyObservations,source:meta.counts,batch:pointer.batch,sourceBytes:pointer.size}));
+// V10 frontend blocks contain searchable_links, not the larger source links inventory.
+if(!Number.isSafeInteger(meta.counts.searchable_links)||counts.frt_store!==meta.counts.stores||counts.frt_product!==meta.counts.searchable_links||counts.frt_price!==meta.counts.prices)throw Error('V10 frontend row counts mismatch: '+json({counts,source:meta.counts}));
+console.log('V10 frontend counts verified: '+json({stores:counts.frt_store,searchable_links:counts.frt_product,source_links:meta.counts.links,prices:counts.frt_price}));
+fs.writeFileSync(path.join(out,'schema.sql'),schema+indexes);
 const run=(cmd,args,opts={})=>{
   const res=spawnSync(cmd,args,{encoding:'utf8',maxBuffer:16*1024*1024,...opts});
   if(res.status!==0)throw Error(cmd+' failed: '+res.stderr);
@@ -241,7 +243,7 @@ const fullBytes=sum(measured),dbBytes=Number(psql('-At','-c','SELECT pg_database
 const dumpPath=path.join(out,'frt-sb-v1.dump');
 run('pg_dump',['--format=custom','--no-owner','--no-acl','--file',dumpPath]);
 const dumpBytes=fs.statSync(dumpPath).size;
-const report={batch:pointer.batch,sqliteBytes:pointer.size,baselinePostgresBytes:baseline,coreBytes,historyBytes,detailsBytes:fullBytes-coreBytes-historyBytes,fullTableBytes:fullBytes,postgresDatabaseBytes:dbBytes,postgresGrowthBytes:dbBytes-baseline,compressedDumpBytes:dumpBytes,csvBytes:tables.reduce((s,t)=>s+fs.statSync(path.join(out,t+'.csv')).size,0),historyObservations,counts,tables:measured,limits:{supabaseReferenceBytes:500000000,coreWithinReference:coreBytes<500000000,fullWithinReference:dbBytes<500000000},notes:['Core-only excludes price history and optional product details; not a production replacement.','Full includes decoded detail residuals and all source history variants; full application parity is not established by sizing.','PostgreSQL local database includes PostGIS; actual Supabase system overhead and additional production indexes may differ.','No data was written to HF or Supabase.']};
+const report={batch:pointer.batch,sqliteBytes:pointer.size,baselinePostgresBytes:baseline,coreBytes,historyBytes,detailsBytes:fullBytes-coreBytes-historyBytes,fullTableBytes:fullBytes,postgresDatabaseBytes:dbBytes,postgresGrowthBytes:dbBytes-baseline,compressedDumpBytes:dumpBytes,csvBytes:tables.reduce((s,t)=>s+fs.statSync(path.join(out,t+'.csv')).size,0),historyObservations,counts,tables:measured,limits:{supabaseReferenceBytes:500000000,coreWithinReference:coreBytes<500000000,fullWithinReference:dbBytes<500000000},notes:['Core-only excludes price history and optional product details; not a production replacement.','Full includes decoded detail residuals and history variants for the V10 website projection (searchable_links), not all source links; full application parity is not established by sizing.','PostgreSQL local database includes PostGIS; actual Supabase system overhead and additional production indexes may differ.','No data was written to HF or Supabase.']};
 fs.writeFileSync(path.join(out,'report.json'),JSON.stringify(report,null,2));
 const mb=n=>(n/1e6).toFixed(2)+' MB';
 const lines=['# FRT Supabase sizing V1','', 'Batch: '+pointer.batch,'','| Metric | Size |','|---|---:|',...Object.entries({ 'Source SQLite':pointer.size,'Search core including indexes':coreBytes,'History including indexes':historyBytes,'Optional details including indexes':report.detailsBytes,'All FRT tables + indexes':fullBytes,'Whole PostgreSQL database':dbBytes,'Compressed PostgreSQL dump':dumpBytes,'Uncompressed CSV':report.csvBytes}).map(([k,v])=>'| '+k+' | '+mb(v)+' |'),'','| Table | Rows | Data MB | Index MB | Total MB |','|---|---:|---:|---:|---:|',...measured.map(t=>'| '+t.table_name+' | '+counts[t.table_name]+' | '+mb(t.data_bytes)+' | '+mb(t.index_bytes)+' | '+mb(t.total_bytes)+' |'),'','History observations represented: '+historyObservations,'',''+report.notes.join('\n\n')];
