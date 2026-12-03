@@ -38,27 +38,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Node 與唯讀 SQLite WASM
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: 快取前端 npm 套件
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: ${{ runner.os }}-${{ runner.arch }}-fr-web-node22-vfs0812-esbuild0270-codecs1
-      - name: 編譯網站所需 SQLite WASM
-        run: |
-          npm install --no-save --ignore-scripts sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3
-          mkdir -p web/vendor
-          npx esbuild web/relational-v6-vfs-entry.js --bundle --format=esm --platform=browser --outfile=web/vendor/relational-vfs.mjs --minify
-          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/.catalog-codecs-entry.mjs
-          npx esbuild web/.catalog-codecs-entry.mjs --bundle --format=esm --platform=browser --outfile=web/vendor/catalog-codecs.mjs --minify
-          rm web/.catalog-codecs-entry.mjs
-          cp node_modules/sql.js-httpvfs/dist/sqlite.worker.js web/vendor/sqlite.worker.js
-          cp node_modules/sql.js-httpvfs/dist/sql-wasm.wasm web/vendor/sql-wasm.wasm
-      - name: 使用已發布的 HF 正式 SQLite
-        run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - uses: actions/download-artifact@v4
         if: ${{ inputs.source_run_id != '' }}
         with:
@@ -67,20 +46,20 @@ jobs:
           github-token: ${{ github.token }}
           path: data/publication
       - name: 讀取發布憑證並設定網站版本
-        run: python scripts/pages_release.py --source-report data/publication/published.json
+        run: python frt/sql-serving/pages_release.py --source-report data/publication/published.json
         env:
           FR_PUBLICATION_SOURCE: ${{ inputs.source_run_id }}
       - name: 配置 Pages
         uses: actions/configure-pages@v5
-      - name: 上傳僅有網頁、程式、SQLite WASM 的 Pages
+      - name: 上傳僅有網頁及程式的 Pages
         uses: actions/upload-pages-artifact@v3
         with:
           path: web
-          name: frt-hf-sqlite-${{ github.run_attempt }}
+          name: frt-sql-${{ github.run_attempt }}
       - name: 等待 Pages Artifact 完成索引再部署
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT: frt-hf-sqlite-${{ github.run_attempt }}
+          ARTIFACT: frt-sql-${{ github.run_attempt }}
         run: |
           python - <<'PY'
           import json,os,time
@@ -115,7 +94,7 @@ jobs:
         uses: actions/deploy-pages@v4
         id: deployment
         with:
-          artifact_name: frt-hf-sqlite-${{ github.run_attempt }}
+          artifact_name: frt-sql-${{ github.run_attempt }}
 
       - name: 啟動 03 儲存空間清理
         if: ${{ inputs.source_run_id != '' && github.ref == 'refs/heads/main' }}

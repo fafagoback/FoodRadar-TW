@@ -1,5 +1,5 @@
 /** FRT SQL client. One immutable generation per browser document.
- * HF remains an explicitly verified migration fallback, not a mixed data path.
+ * No HF reads; a document is pinned to the selected SQL generation.
  */
 let selected;
 const cfg=()=>window.UBER_RADAR_CONFIG||{};
@@ -21,21 +21,16 @@ async function get(){
        const version=await request(endpoint,"version",[]);
        const generation=version.generation;
        if(!/^\d{14}_[a-f0-9]{16}$/.test(generation||""))throw Error("SQL generation unavailable");
-       // During migration, do not serve a stale SQL batch if HF has newer verified data.
-       const hf=await fetch("https://huggingface.co/datasets/hub-google/Foodradar-TW/resolve/main/DB/current.json",
-        {cache:"no-store",signal:AbortSignal.timeout(7000)}).then(r=>{if(!r.ok)throw Error("HF pointer unavailable");return r.json();}).catch(()=>null);
-       if(hf&&(hf.batch!==version.batch||hf.sha256!==version.data.sha256))throw Error("SQL version not yet current");
        window.__FRT_SQL_RELEASE__={generation,batch:version.batch,sha256:version.data.sha256};
-       if(hf){window.__FR_SQLITE_POINTER_META__=hf;window.__FR_SQLITE_RELEASE__={batch:hf.batch,bytes:hf.size,products:hf.counts?.links,stores:hf.counts?.stores};}
+       window.__FR_SQLITE_RELEASE__={batch:version.batch};
        return {kind:"sql",call:async(method,...args)=>{
          const value=await request(endpoint,method,args,generation);
          if(value.generation!==generation)throw Error("SQL version mismatch");
          return value.data;
        }};
-     }catch(error){console.warn("FRT SQL migration fallback",String(error?.message||error));}
+     }catch(error){throw error;}
    }
-   const hf=await import("./catalog-v10-client.js");
-   return {kind:"hf",call:(method,...args)=>hf[method==="overview"?"scopedOverview":method](...args)};
+   throw Error("FRT SQL endpoint is not configured");
  })().catch(e=>{selected=null;throw e;});
  return selected;
 }

@@ -13,7 +13,7 @@ def load(filename,upstream=False):
 
 class WorkflowParity(unittest.TestCase):
     def test_exactly_three_formal_workflows(self):
-        self.assertEqual(sorted(f.name for f in PATH.glob("*.yml")),
+        self.assertEqual(sorted(f.name for f in PATH.glob("*.yml") if f.name!="frt-sql-validation.yml"),
                          ["crawl.yml","fr-retention.yml","pages.yml"])
 
     def test_01_15_crawlers_and_16_raw_archive_retained(self):
@@ -51,6 +51,7 @@ class WorkflowParity(unittest.TestCase):
             self.assertIn(name,jobs)
             self.assertIn(name,upstream)
             # The only DB workflow difference is bootstrapping the pinned FR source.
+            if name=="db_merge": continue
             self.assertEqual([step for step in jobs[name]["steps"]
                               if step.get("run")!="python3 frt/bootstrap.py"],
                              upstream[name]["steps"])
@@ -64,7 +65,7 @@ class WorkflowParity(unittest.TestCase):
         self.assertIn("src/fr_db/hf_index.py",str(jobs["raw_index"]))
         self.assertIn("src/fr_db/hf_plan.py seed",str(jobs["db_seed"]))
         self.assertIn("src/fr_db/db_16.py",str(jobs["db_merge"]))
-        self.assertIn("src/fr_db/publish_release.py",str(jobs["db_merge"]))
+        self.assertIn("frt/sql-serving/release.py",str(jobs["db_merge"]))
         self.assertNotIn("db_publish",jobs)
         self.assertNotIn("db_publish",upstream)
         self.assertEqual(jobs["db_merge"]["concurrency"]["group"],"foodradar-database-publisher")
@@ -99,8 +100,9 @@ class WorkflowParity(unittest.TestCase):
         self.assertNotIn("src/fr_db/prepare_release.py",str(pages))
         self.assertNotIn("src/fr_db/hf_cleanup.py",str(pages))
         crawl=load("crawl.yml")
-        self.assertIn("src/fr_db/prepare_release.py",str(crawl["jobs"]["db_merge"]))
-        self.assertIn("src/fr_db/publish_release.py",str(crawl["jobs"]["db_merge"]))
+        self.assertNotIn("src/fr_db/prepare_release.py",str(crawl["jobs"]["db_merge"]))
+        self.assertNotIn("src/fr_db/publish_release.py",str(crawl["jobs"]["db_merge"]))
+        self.assertIn("frt/sql-serving/release.py",str(crawl["jobs"]["db_merge"]))
         self.assertIn("gh workflow run pages.yml",str(crawl["jobs"]["final_gate"]))
         self.assertIn("src/fr_db/hf_cleanup.py",str(load("fr-retention.yml")))
         builder=(ROOT/"src/fr_db"/"prepare_release.py").read_text(encoding="utf-8")

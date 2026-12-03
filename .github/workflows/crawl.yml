@@ -901,7 +901,7 @@ jobs:
           index: ${{ matrix.index }}
 
   db_merge:
-    name: DB 16｜驗收、合併、壓縮及 HF 發布
+    name: DB 16｜驗收、合併、直接發布 SB
     needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers]
     if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success'))) }}
     concurrency:
@@ -981,23 +981,14 @@ jobs:
           test -s data/db16/report.json
           rm -rf -- data/db-artifacts
           df -h .
-      - name: 沿用前 15 台已清理與壓縮的歷史，建立全域字典及正式 SQLite
-        run: |
-          set -euo pipefail
-          python src/fr_db/prepare_release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
-          cp data/db16/report.json data/frt-release/db16-report.json
-      - name: 驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python src/fr_db/publish_release.py --release data/frt-release --report data/frt-release/published.json
-      # Every normal/recovered DB16 release also feeds the SQL serving database.
-      # Disabled config is a no-op; no new schedule/workflow is required.
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: 發布本次完整 FRT SQL 資料庫
-        timeout-minutes: 30
-        run: python3 frt/sql-serving/build_publish.py data/frt-release/relational-release.db
+      - name: DB16 直接編碼並發布 SB（不建立網站 SQLite、不上傳 HF DB）
+        run: |
+          set -euo pipefail
+          python frt/sql-serving/release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
+          cp data/db16/report.json data/frt-release/db16-report.json
       - name: 保存正式批次供 02 網站部署
         run: python -c 'import json; print(json.load(open("data/frt-release/state/receipt.json"))["batch_id"])' > data/fr-published-batch.txt
       - uses: actions/upload-artifact@v4
@@ -1021,12 +1012,12 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   final_gate:
-    name: 01｜HF 正式 SQLite 完成後才啟動網站 02
+    name: 01｜SB 正式 SQL 完成後才啟動網站 02
     needs: [discover_once, ingest, db_plan, db_workers, db_recovery_workers, db_merge]
     if: ${{ always() && !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
     steps:
-      - name: 本 Run SQLite 驗證及發布成功才進行 Pages
+      - name: 本 Run SQL 驗證及發布成功才進行 Pages
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.db_plan.result }}
@@ -1060,7 +1051,7 @@ jobs:
             echo "DB 工作機部分未成功；以 DB16 完整性驗證及正式發布結果為準" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "$ACTIVE" == false ]]; then
-            echo "無新 HF Raw，維持現有正式 SQLite" >> "$GITHUB_STEP_SUMMARY"
+            echo "無新 HF Raw，維持現有正式 SQL" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           [[ "$PUBLISH" == success ]] || { echo "::error::DB16/壓縮/HF 發布失敗"; exit 1; }

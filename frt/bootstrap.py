@@ -208,6 +208,19 @@ def main():
             encoding="utf-8",
         )
 
+        # The next DB plan checks the active SB generation rather than an obsolete HF serving file.
+        replace_file("src/fr_db/hf_plan.py", [
+            ('    live=hf_hub_download(repo,"DB/current.json",repo_type="dataset",token=token)\n'
+             '    pointer=json.loads(Path(live).read_text())',
+             '    if current.get("db",{}).get("backend")=="supabase":\n'
+             '        from urllib.request import Request,urlopen\n'
+             '        endpoint=json.loads((ROOT/"config.json").read_text())["sql_serving"]["endpoint"]\n'
+             '        req=Request(endpoint,data=b\'{"method":"version","args":[]}\',headers={"Content-Type":"application/json"})\n'
+             '        with urlopen(req,timeout=30) as response: pointer=json.load(response)["data"]\n'
+             '    else:\n'
+             '        live=hf_hub_download(repo,"DB/current.json",repo_type="dataset",token=token)\n'
+             '        pointer=json.loads(Path(live).read_text())')
+        ])
         # FR native configuration is the authoritative structure; only FRT
         # scanning coordinates and storage identity are overlaid.
         frconfig = json.loads((old / "config.json").read_text(encoding="utf-8"))
