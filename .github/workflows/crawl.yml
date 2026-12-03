@@ -541,6 +541,7 @@ jobs:
         id: plan
         env:
           REUSE_PLAN: ${{ steps.existing.outputs.found }}
+          FRT_DELIVERY_RAW_RUN: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           MODE: ${{ inputs.db_mode || 'auto' }}
@@ -910,6 +911,7 @@ jobs:
     timeout-minutes: 350
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - run: python3 frt/bootstrap.py

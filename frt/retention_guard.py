@@ -22,21 +22,24 @@ def require_cloudflare_reader(db, repo):
         return read_url(ORIGIN + path + "?cleanup=" + str(time.time_ns()))
 
     version = json.loads(get("version.json"))
+    formats=version.get("reader_formats",["foodradar-relational-overlay-v9"])
     if (version.get("storage") != "huggingface-single-sqlite"
-            or version.get("data_revision") != "sqlite-v9"
+            or version.get("data_revision") not in ("sqlite-v9","sqlite-v10")
+            or db.get("format") not in formats
             or not re.fullmatch(r"[0-9]{14}", str(version.get("batch", "")))
             or version["batch"] > db["batch"]):
         raise RuntimeError("Cloudflare production version is incompatible; retaining all files")
     asset_hash = version.get("asset_hash")
     if asset_hash is not None and not re.fullmatch(r"[a-f0-9]{20}", asset_hash):
         raise RuntimeError("Invalid production asset hash; retaining all files")
-    prefix = "_assets/" + asset_hash + "/" if asset_hash else ""
+    # New fixed-file releases declare their supported reader formats.
+    prefix = "_assets/" + asset_hash + "/" if asset_hash and "reader_formats" not in version else ""
     config = get(prefix + "config.js")
     reader = get(prefix + "sqlite-storage.js")
     if (not re.search(r"ENABLE_SQLITE:\s*true\b", config)
             or not re.search(r"HF_SQLITE_POINTER:\s*['\"]DB/current\.json['\"]", config)
             or "https://huggingface.co/datasets/" + repo + "/resolve/main/" not in reader
-            or "foodradar-relational-overlay-v9" not in reader):
+            or db["format"] not in reader):
         raise RuntimeError("Cloudflare does not use the compatible FRT live pointer; retaining all files")
     pointer = json.loads(read_url("https://huggingface.co/datasets/" + repo
                                  + "/resolve/main/DB/current.json?cleanup=" + str(time.time_ns())))
