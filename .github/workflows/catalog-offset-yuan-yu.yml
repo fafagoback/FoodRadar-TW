@@ -1,0 +1,62 @@
+name: One-time Yuan Yu normal pagination
+on:
+  push:
+    branches: ['test/catalog-offset-999-20261203']
+    paths: ['.github/workflows/catalog-offset-yuan-yu.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Normal pagination and compare offset 999
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request,urllib.parse,urllib.error
+          sid="4f7457fb-1ccc-515c-aec6-163f3cd302d9"
+          ref="台北市座標點#foodradar"
+          loc={"address":{"address1":ref,"address2":"","aptOrSuite":"","city":"台北市","country":"TW","postalCode":"100","region":""},"latitude":25.106016,"longitude":121.506937,"reference":ref,"referenceType":"google_places","type":"google_places"}
+          headers={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","Accept":"*/*","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json","Cookie":"uev2.loc="+urllib.parse.quote(json.dumps(loc,ensure_ascii=False))}
+          def request(offset,kind):
+              payload={"storeFilters":{"storeUuid":sid,"sectionUuids":None,"subsectionUuids":None},"pagingInfo":{"enabled":True,"offset":offset},"sortAndFilters":None,"source":"NV_L2_CATALOG"}
+              req=urllib.request.Request("https://www.ubereats.com/api/getCatalogPresentationV2",data=json.dumps(payload).encode(),headers=headers,method="POST")
+              time.sleep(1.5)
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as r: body=json.load(r); http=r.status
+              except urllib.error.HTTPError as e:
+                  print("PAGE "+json.dumps({"kind":kind,"offset":offset,"http":e.code,"error":str(e)}),flush=True)
+                  raise
+              data=body.get("data") or {}
+              if not isinstance(data,dict): data={}
+              if body.get("status")!="success":
+                  print("PAGE "+json.dumps({"kind":kind,"offset":offset,"http":http,"status":body.get("status"),"code":data.get("code"),"message":data.get("message")},ensure_ascii=False),flush=True)
+                  raise RuntimeError("API failure: "+str(data.get("code")))
+              paging=data.get("pagingInfo") or {}
+              if type(paging.get("hasMore")) is not bool or "catalog" not in data: raise RuntimeError("Invalid paging")
+              items=[i for e in (data.get("catalog") or []) if isinstance(e,dict) for i in (((e.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems") or []) if isinstance(i,dict)]
+              ids={i.get("uuid") or i.get("itemUuid") or i.get("id") for i in items}
+              ids.discard(None)
+              info={"kind":kind,"offset":offset,"http":http,"count":len(items),"unique":len(ids),"hasMore":paging["hasMore"],"nextOffset":paging.get("offset")}
+              print("PAGE "+json.dumps(info,ensure_ascii=False),flush=True)
+              return info,ids
+          ids=set(); total=0; pages=0; offset=0; terminal=False; last_nonempty=None; error=None; info=None
+          try:
+              for _ in range(25):
+                  info,current=request(offset,"normal")
+                  pages+=1; total+=info["count"]; ids.update(current)
+                  if info["count"]: last_nonempty=offset
+                  if not info["hasMore"]:
+                      terminal=True; break
+                  nxt=info["nextOffset"]
+                  if not isinstance(nxt,int) or nxt<=offset: raise RuntimeError("invalid next offset")
+                  offset=nxt
+          except Exception as e: error=str(e)
+          print("SUMMARY "+json.dumps({"pages":pages,"occurrences":total,"unique":len(ids),"last_nonempty_offset":last_nonempty,"last_successful_offset":info["offset"] if info else None,"last_hasMore":info["hasMore"] if info else None,"terminal":terminal,"error":error},ensure_ascii=False),flush=True)
+          if error is None:
+              p,probe_ids=request(999,"probe")
+              print("PROBE_COMPARE "+json.dumps({"probe":p,"probe_new_ids":len(probe_ids-ids)},ensure_ascii=False),flush=True)
+          elif error:
+              raise SystemExit(1)
+          
+          PY
