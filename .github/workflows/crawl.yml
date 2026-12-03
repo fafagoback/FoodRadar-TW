@@ -48,7 +48,7 @@ permissions:
   actions: write
   id-token: write
 concurrency:
-  group: ${{ github.event_name == 'push' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
+  group: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/frt-v10-search' && 'frt-v10-perf-check' || 'frt-offline-check') || 'frt-crawl-pipeline-v3' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 env:
   FR_DISCOVERY_SCOPE: custom
@@ -133,43 +133,93 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python frt/hf_inventory.py --report data/hf-inventory.json
 
-  v10_candidate:
-    name: V10｜同批正式 State 離線候選建庫與全量索引比對
+  v10_perf:
+    name: V10｜同批候選資料外送驗收與瀏覽器 Range 冷啟動測試
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/frt-v10-search' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 350
     permissions:
       contents: read
       actions: read
+    env:
+      V10_SOURCE_RUN: '47052356016'
+      GH_TOKEN: ${{ github.token }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
     steps:
       - uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
+      - name: 編譯候選驗收用 FRT 網頁（不發布）
+        run: python frt/prepare_web.py
+      - name: 保留網頁並取得同版 FR 核心
+        run: |
+          mv web "$RUNNER_TEMP/v10-web"
+          rm -rf scripts tests
+          python frt/bootstrap.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - run: pip install -r requirements.txt
-      - name: 同批來源驗證、全台建庫及索引比對（不發布）
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-          HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
+      - name: 安裝瀏覽器與 SQLite HTTP Range 編碼器
         run: |
-          python -m py_compile src/fr_db/recover_delivery_raw.py src/fr_db/build_v10_candidate.py src/fr_db/v10_parity.py
-          python -m unittest discover -s tests -p 'test_delivery_projection.py' -v
-          python -m unittest discover -s tests -p 'test_compact_web_v10.py' -v
-          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
-          python src/fr_db/build_v10_candidate.py --seed data/seeds/taiwan_scan_points_3km_land_only.csv --output data/v10-candidate
-      - name: 保存候選資料庫及報告（不觸碰 HF pointer）
+          npm install --no-save --ignore-scripts --no-audit --no-fund sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3 playwright@1.52.0
+          WEB="$RUNNER_TEMP/v10-web"
+          mkdir -p "$WEB/vendor"
+          cp "$WEB/relational-v6-vfs-entry.js" .v10-vfs-entry.mjs
+          npx --no-install esbuild .v10-vfs-entry.mjs --bundle --format=esm --platform=browser --outfile="$WEB/vendor/relational-vfs.mjs" --minify
+          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > .v10-codecs-entry.mjs
+          npx --no-install esbuild .v10-codecs-entry.mjs --bundle --format=esm --platform=browser --outfile="$WEB/vendor/catalog-codecs.mjs" --minify
+          cp node_modules/sql.js-httpvfs/dist/sqlite.worker.js "$WEB/vendor/"
+          cp node_modules/sql.js-httpvfs/dist/sql-wasm.wasm "$WEB/vendor/"
+          npx --no-install playwright install --with-deps chromium webkit
+          node --check tests/web_v10_browser_perf.mjs
+      - name: 取得同批候選成果（僅本次測試，不發爬蟲）
+        run: |
+          set -euo pipefail
+          for ((i=0;i<240;i++)); do
+            read -r status conclusion <<< "$(gh run view "$V10_SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json status,conclusion --jq '[.status,(.conclusion//"")] | @tsv')"
+            if [[ "$status" == completed ]]; then
+              [[ "$conclusion" == success ]] || { echo "Candidate build failed: $conclusion"; exit 1; }
+              break
+            fi
+            echo "Candidate source run $V10_SOURCE_RUN: $status"
+            sleep 60
+          done
+          [[ "$status" == completed && "$conclusion" == success ]]
+          gh run download "$V10_SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name frt-v10-candidate --dir data/v10-candidate
+          python - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          from huggingface_hub import hf_hub_download
+          d=Path("data/v10-candidate")
+          p=json.loads((d/"baseline-pointer.json").read_text())
+          r=json.loads((d/"report.json").read_text())
+          def verify(f,h):
+              with f.open("rb") as stream:
+                  if hashlib.file_digest(stream,"sha256").hexdigest()!=h:
+                      raise ValueError("SQLite SHA mismatch")
+          assert r["batch"]==p["batch"] and r["master_rows_and_inventory_equal"]
+          assert r["index_parity"]["verified_product_links"]==p["counts"]["searchable_links"]
+          verify(d/"catalog.db",r["sha256"])
+          f=Path(hf_hub_download("hub-google/Foodradar-TW",p["path"],repo_type="dataset",token=os.getenv("HF_TOKEN")))
+          verify(f,p["sha256"])
+          (d/"baseline.db").symlink_to(f.resolve())
+          PY
+      - name: 外送探索點留出驗證
+        run: python src/fr_db/v10_delivery_holdout.py --db data/v10-candidate/catalog.db --report data/v10-candidate/delivery-holdout.json
+      - name: 同批 V9 V10 真實 HTTP Range WASM 冷啟動驗證
+        run: node --experimental-default-type=module tests/web_v10_browser_perf.mjs data/v10-candidate "$RUNNER_TEMP/v10-web" data/v10-candidate/browser-report.json
+      - name: 保存候選驗收報告（不發布）
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: frt-v10-candidate
+          name: frt-v10-perf-report
           path: |
-            data/v10-candidate/catalog.db
             data/v10-candidate/report.json
-            data/v10-candidate/baseline-pointer.json
-            data/v10-candidate/delivery-identity.json
-          compression-level: 0
+            data/v10-candidate/delivery-holdout.json
+            data/v10-candidate/browser-report.json
           retention-days: 3
           if-no-files-found: warn
 
