@@ -170,7 +170,15 @@ CREATE TABLE search_time (id integer PRIMARY KEY,value text);
 """)
 def search_rows():
     with (out/'search.jsonl').open() as f:
-        for line in f: yield json.loads(line)
+        for line in f:
+            row=json.loads(line)
+            # JSON numbers may deserialize as int or float; psycopg arrays require homogeneous Python types.
+            for i in (5,6,7):
+                row[i]=[None if v is None else float(v) for v in row[i]]
+            for i in (1,2,3,4,8,9):
+                if any(v is not None and (not isinstance(v,int) or isinstance(v,bool)) for v in row[i]):
+                    raise ValueError(f'Invalid integer array: store={row[0]} column={i}')
+            yield row
 copy_rows('search_store',['store_id','name_ids','category_ids','price_ids','flags','discount_pct','savings','verified_pct','seen_ids','first_ids'],search_rows())
 def names():
     with (out/'names.jsonl').open() as f:
@@ -186,6 +194,10 @@ OR cardinality(name_ids)<>cardinality(flags) OR cardinality(name_ids)<>cardinali
 OR cardinality(name_ids)<>cardinality(savings) OR cardinality(name_ids)<>cardinality(verified_pct)
 OR cardinality(name_ids)<>cardinality(seen_ids) OR cardinality(name_ids)<>cardinality(first_ids)""")
 execute('ANALYZE')
+# Record actual hybrid size even if a later query parity assertion fails.
+report['hybrid_sql']=measure()
+report['searchable_products']=actual
+save()
 base_query="""WITH scoped AS (SELECT * FROM search_scope(%s,%s,%s)),
 p AS (SELECT s.store_id,u.ord-1 AS ordinal,u.name_id,u.category_id,u.price_id,u.flags,
  u.discount_pct,u.savings,u.verified_pct,u.seen_id,u.first_id
