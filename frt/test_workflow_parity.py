@@ -21,6 +21,10 @@ class WorkflowParity(unittest.TestCase):
         upstream=load("crawl.yml",upstream=True)
         self.assertIn("crawl_shard",crawl["jobs"])
         self.assertIn("ingest",crawl["jobs"])
+        self.assertNotIn("plan_recovery",crawl["jobs"])
+        self.assertNotIn("recover_shard",crawl["jobs"])
+        self.assertNotIn("FOODRADAR_SECTION_THREADS",str(crawl["jobs"]["crawl_shard"]))
+        self.assertNotIn("unittest",str(crawl["jobs"]["discovery_plan"]))
         self.assertIn("discovery_plan",crawl["jobs"])
         self.assertIn("national_discovery_workers",crawl["jobs"])
         self.assertEqual(crawl["jobs"]["crawl_shard"]["strategy"]["matrix"],

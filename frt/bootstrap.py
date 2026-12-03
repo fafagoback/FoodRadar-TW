@@ -150,10 +150,6 @@ def main():
             ),
         ])
 
-        replace_file("src/sb_task_pool.py", [
-            ("/functions/v1/fr-task-pool", "/functions/v1/frt-task-pool"),
-            ("foodradar:task-pool", "foodradar-tw:task-pool"),
-        ])
         replace_file("scripts/fr_clear_task_pool.py", [
             ("/functions/v1/fr-task-pool-clear", "/functions/v1/frt-task-pool-clear"),
             ("foodradar:task-pool-clear", "foodradar-tw:task-pool-clear"),
@@ -231,6 +227,7 @@ def main():
         # scanning coordinates and storage identity are overlaid.
         frconfig = json.loads((old / "config.json").read_text(encoding="utf-8"))
         frconfig.update(
+            project=settings["project"],
             hf_repo_id=settings["hf_repo_id"],
             hf_folder=settings["hf_folder"],
             discovery_scope="custom",
