@@ -253,6 +253,13 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     sys.path.insert(0,str(ROOT/"scripts"))
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
+    # SQL serving is explicitly enabled only after hosted parity and capacity validation.
+    sql_serving=CFG.get("sql_serving") or {}
+    if sql_serving.get("enabled") is True:
+        shutil.copy2(ROOT/"frt/sql-serving/catalog-client.js",web/"frt-sql-client.js")
+        edit(web/"app.js","'./catalog-v10-client.js'","'./frt-sql-client.js'")
+        with (web/"config.js").open("a",encoding="utf-8") as cfg_file:
+            cfg_file.write("\nObject.assign(window.UBER_RADAR_CONFIG,"+json.dumps({"FRT_SQL_ENABLED":True,"FRT_SQL_ENDPOINT":sql_serving["endpoint"]})+");\n")
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":

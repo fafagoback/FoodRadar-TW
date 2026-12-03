@@ -9,5 +9,11 @@
   "catalog_grouping": false,
   "v10_reader": true,
   "serving_format": "v10",
-  "fr_reader_sha": "8a6c432c852d6a8496dec57d5813e321b8eb915d"
+  "fr_reader_sha": "8a6c432c852d6a8496dec57d5813e321b8eb915d",
+  "sql_serving": {
+    "enabled": false,
+    "project_ref": "fanffwnhkxpfhttylntw",
+    "endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog",
+    "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog-publish"
+  }
 }

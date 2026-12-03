@@ -22,7 +22,7 @@ BEGIN
   IF activebatch IS NOT NULL AND batchid<activebatch THEN RAISE EXCEPTION 'older batch cannot overwrite active data'; END IF;
   IF (SELECT count(*) FROM jsonb_object_keys(p->'tables'))<>cardinality(tables) THEN RAISE EXCEPTION 'invalid table inventory'; END IF;
   FOREACH t IN ARRAY tables LOOP
-   IF NOT (p->'tables' ? t) OR (p->'tables'->t->>'rows')::bigint<0 OR (p->'tables'->t->>'chunks')::bigint<0 THEN RAISE EXCEPTION 'invalid manifest table %',t; END IF;
+   IF NOT (p->'tables' ? t) OR (p->'tables'->t->>'rows')::bigint<0 OR (p->'tables'->t->>'chunks')::bigint<0 OR jsonb_array_length(p->'tables'->t->'sha256')<>(p->'tables'->t->>'chunks')::integer THEN RAISE EXCEPTION 'invalid manifest table %',t; END IF;
   END LOOP;
   SELECT * INTO stage FROM "FRT_generation" WHERE generation=g;
   IF FOUND THEN
@@ -63,6 +63,7 @@ BEGIN
  IF op='chunk' THEN
   t:=p->>'table';n:=(p->>'chunk')::integer;h:=p->>'sha256';
   IF NOT (t=ANY(tables)) OR h !~ '^[0-9a-f]{64}$' OR n<0 OR n>=(stage.manifest->'tables'->t->>'chunks')::bigint THEN RAISE EXCEPTION 'invalid chunk identity'; END IF;
+  IF h IS DISTINCT FROM (stage.manifest->'tables'->t->'sha256'->>n) THEN RAISE EXCEPTION 'chunk not in source manifest'; END IF;
   cnt:=jsonb_array_length(p->'rows');
   IF cnt<1 OR cnt>2000 OR EXISTS(SELECT 1 FROM jsonb_array_elements(p->'rows') x WHERE x->>'generation' IS DISTINCT FROM g) THEN RAISE EXCEPTION 'invalid chunk rows'; END IF;
   SELECT * INTO rec FROM "FRT_upload_chunk" WHERE generation=g AND table_name=t AND chunk_no=n;

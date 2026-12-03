@@ -78,7 +78,7 @@ def prepare(src,out,spool):
             if parts and (nbytes+size>1_250_000 or len(parts)>=1500):flush()
             parts.append(text);nbytes+=size;count+=1
         flush()
-        manifest['tables'][table]={'rows':count,'chunks':chunk}
+        manifest['tables'][table]={'rows':count,'chunks':chunk,'sha256':[filehash(folder/f'{i:05}.json') for i in range(chunk)]}
         print('FRT_EXPORT',table,count,chunk,flush=True)
     assert manifest['tables']['FRT_relational_stores']['rows']==expected['stores']
     assert manifest['tables']['FRT_geo_scope']['rows']==expected['stores']

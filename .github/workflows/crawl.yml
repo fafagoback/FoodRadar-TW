@@ -990,6 +990,14 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python src/fr_db/publish_release.py --release data/frt-release --report data/frt-release/published.json
+      # Every normal/recovered DB16 release also feeds the SQL serving database.
+      # Disabled config is a no-op; no new schedule/workflow is required.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 發布本次完整 FRT SQL 資料庫
+        timeout-minutes: 30
+        run: python3 frt/sql-serving/build_publish.py data/frt-release/relational-release.db
       - name: 保存正式批次供 02 網站部署
         run: python -c 'import json; print(json.load(open("data/frt-release/state/receipt.json"))["batch_id"])' > data/fr-published-batch.txt
       - uses: actions/upload-artifact@v4
@@ -1008,6 +1016,7 @@ jobs:
             data/frt-release/db16-report.json
             data/frt-release/report.json
             data/frt-release/published.json
+            data/frt-release/sql-publish-report.json
             data/frt-release/state/receipt.json
           retention-days: 14
           if-no-files-found: error
