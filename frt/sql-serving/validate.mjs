@@ -1,0 +1,69 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {pathToFileURL} from 'node:url';
+const [source,core,endpoint,out]=process.argv.slice(2);
+const sqlite=new DatabaseSync(source,{readOnly:true});
+const meta=Object.fromEntries(sqlite.prepare('SELECT key,value FROM relational_meta').all().map(r=>[r.key,JSON.parse(r.value)]));
+const {createV10Catalog}=await import(pathToFileURL(path.join(core,'web/catalog-v10-engine.js')));
+const catalog=createV10Catalog({meta,query:async q=>sqlite.prepare(q).all()});
+const tidy=x=>Array.isArray(x)?x.map(tidy):x&&typeof x==="object"?Object.fromEntries(Object.keys(x).sort().filter(k=>x[k]!==undefined).map(k=>[k,tidy(x[k])])):x;
+const hash=x=>crypto.createHash('sha256').update(JSON.stringify(tidy(x))).digest('hex');
+async function api(method,args,generation=null){
+ const start=performance.now();
+ const res=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,args,generation}),signal:AbortSignal.timeout(60000)});
+ const raw=await res.text();
+ if(!res.ok)throw Error('HTTP '+res.status+' '+raw.slice(0,200));
+ const j=JSON.parse(raw);
+ return {...j,ms:Math.round(performance.now()-start),bytes:Buffer.byteLength(raw)};
+}
+const v=await api("version",[]);
+if(v.batch!==meta.batch)throw Error('SQL source is not the tested SQLite batch');
+const generation=v.generation;
+const results=[];
+const tests=[];
+const locs=[[25.033,121.5654,5],[24.1477,120.6736,5],[23.991,121.611,5]].map(([latitude,longitude,radiusKm])=>({enabled:true,latitude,longitude,radiusKm}));
+const base={location:locs[0],kind:"global",sort:"price_asc",page:1,pageSize:50};
+for(const location of locs){
+ tests.push(['overview',[location]]);
+ for(const sort of ["price_asc","price_desc"])tests.push(["searchProductsPage",[{...base,location,sort}]]);
+}
+for(const extra of [
+ {kind:"discounts",sort:"discount_desc",minDiscount:30,minSavings:0},
+ {kind:"discounts",sort:"savings_desc",minDiscount:40,minSavings:10},
+ {kind:"promos",sort:"price_asc",promoType:"買一送一"},
+ {kind:"promos",sort:"discount_desc",promoType:"平台優惠"},
+ {kind:"newProducts",sort:"new_desc"},
+ {kind:"newProducts",sort:"price_desc",priceRange:"0-100"},
+ {sort:"price_desc",page:2},
+ {sort:"price_asc",keyword:"雞"},
+ {sort:"product_name_asc",keyword:"雞"},
+ {sort:"store_name_desc",keyword:"茶"},
+ {sort:"price_asc",priceRange:"100-200"},
+ {sort:"promo_only"},{sort:"rating_desc"},{sort:"new_asc"},
+ {sort:"discount_desc"},{sort:"savings_desc"}
+])tests.push(["searchProductsPage",[{...base,...extra}]]);
+tests.push(["searchStoresPage",[{location:locs[0],sort:"rating_desc",page:1,pageSize:50,newOnly:true}]]);
+tests.push(["discountCount",[{location:locs[0],minDiscount:30,minSavings:0}]]);
+const first=await catalog.searchProductsPage(base);
+if(first.rows.length){
+ const r=first.rows[0];const store=r.store_uuid||r.store_id,product=r.product_uuid||r.product_id;
+ if(store&&product)tests.push(["packedCurrentProduct",[store,product]],["packedHistory",[store,product]]);
+ if(r.category_name)tests.push(["searchProductsPage",[{...base,category:r.category_name}]]);
+}
+for(const [method,args] of tests){
+ const label=JSON.stringify({method,args});
+ try{
+   const start=performance.now(),expected=await catalog[method](...args),source_ms=Math.round(performance.now()-start);
+   const r=await api(method,args,generation),actual=r.data;
+   const equal=hash(expected)===hash(actual);
+   const result={method,args,passed:equal,source_ms,api_ms:r.ms,response_bytes:r.bytes,expected_total:expected?.total,actual_total:actual?.total,expected_hash:hash(expected),actual_hash:hash(actual)};
+   if(!equal){result.expected_ids=expected?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);result.actual_ids=actual?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);}
+   results.push(result);console.log("FRT_SQL_PARITY="+JSON.stringify(result));
+ }catch(e){results.push({method,args,passed:false,error:String(e.message||e)});console.log("FRT_SQL_PARITY_ERROR",label,String(e.message||e));}
+ fs.writeFileSync(path.join(out,"sql-api-parity.json"),JSON.stringify({batch:v.batch,generation,results},null,2));
+}
+const passed=results.filter(x=>x.passed).length;
+console.log("FRT_SQL_PARITY_SUMMARY",passed,results.length);
+if(passed!==results.length)process.exitCode=1;
