@@ -1,0 +1,30 @@
+name: Fresh dashboard validation (development only)
+on:
+  push:
+    branches: [dashboard-fresh-validation-20261203]
+    paths: ['.github/workflows/dashboard-fresh-test.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: FR actual source, no deployment
+        run: |
+          git init -q "$RUNNER_TEMP/fr"
+          git -C "$RUNNER_TEMP/fr" fetch -q --depth=1 https://github.com/fafagoback/FoodRadar.git 8a6c432c852d6a8496dec57d5813e321b8eb915d
+          git -C "$RUNNER_TEMP/fr" checkout -q --detach FETCH_HEAD
+          cd "$RUNNER_TEMP/fr"
+          node --check web/app.js
+          node tests/web_session_restore.cjs
+      - name: FRT actual generated source, no deployment
+        run: |
+          python frt/prepare_web.py
+          node --check web/app.js
+          node --check web/frt-location.js
+          node tests/web_session_restore.cjs
