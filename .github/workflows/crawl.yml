@@ -136,7 +136,7 @@ jobs:
   v10_perf:
     name: V10｜同批候選資料外送驗收與瀏覽器 Range 冷啟動測試
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/frt-v10-search' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
       contents: read
