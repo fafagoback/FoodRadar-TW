@@ -102,6 +102,9 @@ def main():
             raise ValueError("Invalid pinned FR core")
         subprocess.run(["git","-C",str(checkout),"fetch","-q","--depth=1","https://github.com/fafagoback/FoodRadar.git",core],check=True)
         (ROOT/"scripts"/"pages_release.py").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":scripts/pages_release.py"]))
+        if CFG.get("v10_reader") is True:
+            for name in ("sqlite-storage.js", "sqlite-catalog.js", "catalog-v10-engine.js", "catalog-v10-worker.js", "catalog-v10-client.js"):
+                (ROOT/"web"/name).write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":web/"+name]))
     web=ROOT/"web"
     edit(web/"config.js", "SINGLE_POINT: true", "SINGLE_POINT: false")
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")
@@ -241,6 +244,12 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     edit(web/"app.js", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n  }\n  return ok;\n}", "    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);\n    else return false;\n  }\n  return ok;\n  },restored?'refresh':'initial');\n}")
     edit(web/"app.js", "  const page=view?APP_STATE[view.page]:1;", "  const page=frtLoading?.mode==='location'?1:(view?APP_STATE[view.page]:1);")
     html.write_text(html.read_text(encoding="utf-8").replace("載入中...","讀取中..."),encoding="utf-8")
+    if CFG.get("v10_reader") is True:
+        edit(web/"app.js", "'./sqlite-catalog.js'", "'./catalog-v10-client.js'")
+        edit(web/"app.js", """+ escapeHtml(name || address) + '</a>';""", """+ escapeHtml(name || address) + '</a>' + (row.delivery_observed_outside_radius ? ' <small title="附近探索點曾觀測，實際配送以 Uber Eats 為準">遠距觀測</small>' : '');""")
+        # Candidate mode is opt-in and never modifies the production pointer.
+        if os.getenv("FRT_V10_CANDIDATE") == "1":
+            edit(web/"config.js", 'HF_SQLITE_POINTER: "DB/current.json"', 'HF_SQLITE_POINTER: "DB/v10-candidate.json", V10_CANDIDATE: true')
     apply_seo(web)
     print("FRT shared FR web revision:",SHA)
 

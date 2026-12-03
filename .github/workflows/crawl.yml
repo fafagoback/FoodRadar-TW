@@ -387,6 +387,7 @@ jobs:
           HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
           RESUME_SOURCE: ${{ inputs.mode == 'resume' && inputs.source_run_id || '' }}
           RESUME_MODE: ${{ inputs.mode == 'resume' && '1' || '0' }}
+          FRT_DELIVERY_PROJECTION: '1'
         run: |
           set -euo pipefail
           df -h
@@ -443,6 +444,8 @@ jobs:
             data/raw-stage/capture.index.json.zst
             data/raw-stage/manifest.json
             data/raw-stage/raw-receipt.json
+            data/raw-stage/delivery-roster.json.zst
+            data/raw-stage/delivery-identity.json
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
