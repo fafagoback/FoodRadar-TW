@@ -1,0 +1,112 @@
+name: FRT experiment | Supabase capacity V3 — lossless codecs
+on:
+  push:
+    branches: ['experiment/sb-size-v3']
+    paths:
+      - 'experiments/sb-size-v3/**'
+      - '.github/workflows/experiment-sb-size-v3.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/experiment/sb-size-v3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgis/postgis:15-3.4
+        env:
+          POSTGRES_DB: frt_size_test
+          POSTGRES_USER: frt_test
+          POSTGRES_PASSWORD: ephemeral-runner-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U frt_test -d frt_size_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGDATABASE: frt_size_test
+      PGUSER: frt_test
+      PGPASSWORD: ephemeral-runner-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download exact V10 production activation artifact from GitHub
+        uses: actions/download-artifact@v4
+        with:
+          run-id: '47055099368'
+          github-token: ${{ github.token }}
+          name: frt-v10-candidate
+          path: sizing-input
+      - name: Verify the immutable production candidate (no HF access)
+        run: |
+          mkdir -p sizing-output
+          python - <<'PY'
+          import hashlib,json,shutil,sqlite3
+          from pathlib import Path
+          root=Path('sizing-input')
+          report=json.loads((root/'report.json').read_text())
+          baseline=json.loads((root/'baseline-pointer.json').read_text())
+          src=root/'catalog.db'
+          expected='67f25093647b90614df53e7bb3d14db1f0ba23c09ad7c8b6cf83e78bdfc66817'
+          with src.open('rb') as stream:
+              actual=hashlib.file_digest(stream,'sha256').hexdigest()
+          assert actual==expected==report['sha256'], 'V10 artifact SHA mismatch'
+          assert report['batch']==baseline['batch']=='20261203013838'
+          assert report['master_rows_and_inventory_equal']
+          assert report['index_parity']['verified_product_links']==5089452
+          assert src.stat().st_size==73963520
+          with sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True) as db:
+              meta={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM relational_meta')}
+          assert meta['format']=='foodradar-relational-overlay-v10'
+          assert meta['batch']==report['batch']
+          assert meta['counts']['searchable_links']==5089452 and meta['counts']['stores']==77144
+          pointer={'format':meta['format'],'batch':meta['batch'],'size':src.stat().st_size,'sha256':actual,'counts':meta['counts'],'source':'github-actions','source_run_id':47055099368,'source_artifact_id':15700976948}
+          Path('sizing-output/pointer.json').write_text(json.dumps(pointer,indent=2))
+          shutil.move(src,'sizing-output/source.db')
+          print('VERIFIED_GITHUB_V10='+json.dumps(pointer),flush=True)
+          PY
+      - name: Obtain exact production V10 decoder in temporary checkout
+        run: |
+          git init -q sizing-core
+          git -C sizing-core fetch -q --depth=1 https://github.com/fafagoback/FoodRadar.git 8a6c432c852d6a8496dec57d5813e321b8eb915d
+          git -C sizing-core checkout -q --detach FETCH_HEAD
+          test "$(git -C sizing-core rev-parse HEAD)" = 8a6c432c852d6a8496dec57d5813e321b8eb915d
+          cd sizing-core
+          printf '{"type":"module","private":true}\n' > package.json
+          npm install --no-save --ignore-scripts fzstd@0.1.1 @msgpack/msgpack@3.1.3
+          mkdir -p web/vendor
+          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/vendor/catalog-codecs.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned codecs and PostgreSQL driver
+        run: python -m pip install 'psycopg[binary]==3.2.9' zstandard==0.23.0 brotli==1.1.0
+      - name: Extract exact source geographic fixtures
+        run: |
+          node --check experiments/sb-size-v3/geo.mjs
+          node experiments/sb-size-v3/geo.mjs sizing-output/source.db "$(pwd)/sizing-core" sizing-output
+      - name: Recompress every block and measure actual PostgreSQL
+        run: |
+          python -m py_compile experiments/sb-size-v3/measure.py
+          python -u experiments/sb-size-v3/measure.py sizing-output/source.db sizing-output
+      - name: Upload measurements only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-sb-size-v3-report
+          path: |
+            sizing-output/report-v3.json
+            sizing-output/report-v3.md
+            sizing-output/pointer.json
+          if-no-files-found: warn
+          retention-days: 7
