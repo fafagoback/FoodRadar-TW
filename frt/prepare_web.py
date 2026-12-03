@@ -91,8 +91,11 @@ def main():
         (ROOT/"tests").mkdir(exist_ok=True)
         shutil.copy2(checkout/"tests"/"web_session_restore.cjs", ROOT/"tests"/"web_session_restore.cjs")
         (ROOT/"scripts").mkdir(exist_ok=True)
-        for name in ("configure_sqlite_site.py", "build_sqlite_site_version.py"):
-            shutil.copy2(checkout/"scripts"/name, ROOT/"scripts"/name)
+        shutil.copy2(checkout/"scripts"/"configure_sqlite_site.py", ROOT/"scripts"/"configure_sqlite_site.py")
+        # Shared fixed-URL version builder, pinned separately from the FRT layout.
+        version_core="69e57fbb7a50930259d6b197e3cf8554c689bfbf"
+        subprocess.run(["git","-C",str(checkout),"fetch","-q","--depth=1","https://github.com/fafagoback/FoodRadar.git",version_core],check=True)
+        (ROOT/"scripts"/"build_sqlite_site_version.py").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",version_core+":scripts/build_sqlite_site_version.py"]))
         # Publication receipt helper follows the pinned pipeline core, not the web layout revision.
         core=CFG["fr_core_sha"]
         if not re.fullmatch(r"[a-f0-9]{40}",core):
