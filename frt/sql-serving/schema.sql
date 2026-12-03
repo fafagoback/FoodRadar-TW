@@ -1,0 +1,106 @@
+-- FRT website SQL-serving store. All tables (including physical partitions)
+-- are FRT_-prefixed and live in an isolated private schema.
+-- This migration does not touch existing applications, task pools, or HF.
+CREATE SCHEMA IF NOT EXISTS frt_catalog;
+REVOKE ALL ON SCHEMA frt_catalog FROM PUBLIC,anon,authenticated;
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_release"(
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+ generation text, batch text, sha256 text, updated_at timestamptz NOT NULL DEFAULT now());
+INSERT INTO frt_catalog."FRT_release"(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_generation"(
+ generation text PRIMARY KEY CHECK(generation ~ '^[0-9]{14}_[0-9a-f]{16}$'),
+ batch text NOT NULL,sha256 text NOT NULL,run_id text NOT NULL,run_attempt integer NOT NULL,
+ status text NOT NULL CHECK(status IN('staging','active','retired')),
+ manifest jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_upload_chunk"(
+ generation text NOT NULL,table_name text NOT NULL,chunk_no integer NOT NULL,
+ sha256 text NOT NULL, row_count integer NOT NULL, PRIMARY KEY(generation,table_name,chunk_no));
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_relational_meta"(
+ generation text NOT NULL,key text COLLATE "C" NOT NULL,value text NOT NULL,PRIMARY KEY(generation,key))
+ PARTITION BY LIST(generation);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_relational_stores"(
+ generation text NOT NULL,id integer NOT NULL,uuid bytea NOT NULL,name text,city text,locality text,
+ lat double precision,lon double precision,rating double precision,review_count integer,active integer NOT NULL,
+ name_rank integer NOT NULL,search_norm text NOT NULL,PRIMARY KEY(generation,id),UNIQUE(generation,uuid))
+ PARTITION BY LIST(generation);
+CREATE INDEX IF NOT EXISTS "FRT_relational_stores_lat_idx" ON frt_catalog."FRT_relational_stores"(generation,lat);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_relational_prices"(
+ generation text NOT NULL,id integer NOT NULL,original_cents bigint NOT NULL,effective_cents bigint NOT NULL,
+ quantity integer NOT NULL,promotion text NOT NULL,PRIMARY KEY(generation,id))
+ PARTITION BY LIST(generation);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_dictionary"(
+ generation text NOT NULL,key text COLLATE "C" NOT NULL,payload bytea NOT NULL,PRIMARY KEY(generation,key))
+ PARTITION BY LIST(generation);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_relational_frontend_index"(
+ generation text NOT NULL,key text COLLATE "C" NOT NULL,payload bytea NOT NULL,PRIMARY KEY(generation,key))
+ PARTITION BY LIST(generation);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_uuid_chunks"(
+ generation text NOT NULL,id integer NOT NULL,payload bytea NOT NULL,PRIMARY KEY(generation,id))
+ PARTITION BY LIST(generation);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_shop_chunks"(
+ generation text NOT NULL,id integer NOT NULL,payload bytea NOT NULL,PRIMARY KEY(generation,id))
+ PARTITION BY LIST(generation);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_history_chunks"(
+ generation text NOT NULL,id integer NOT NULL,payload bytea NOT NULL,PRIMARY KEY(generation,id))
+ PARTITION BY LIST(generation);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_geo_scope"(
+ generation text NOT NULL,id integer NOT NULL,lat double precision,lon double precision,active boolean NOT NULL,
+ products integer NOT NULL,current_count integer NOT NULL,ref_count integer NOT NULL,promos integer NOT NULL,
+ new_stores integer NOT NULL,new_products integer NOT NULL,deals integer NOT NULL,max_savings double precision NOT NULL,
+ rating double precision,PRIMARY KEY(generation,id)) PARTITION BY LIST(generation);
+CREATE INDEX IF NOT EXISTS "FRT_geo_scope_lat_idx" ON frt_catalog."FRT_geo_scope"(generation,lat) WHERE active;
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_delivery_scope"(
+ generation text NOT NULL,id integer NOT NULL,lat double precision NOT NULL,lon double precision NOT NULL,
+ store_ids integer[] NOT NULL,PRIMARY KEY(generation,id)) PARTITION BY LIST(generation);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_search_store"(
+ generation text NOT NULL,store_id integer NOT NULL,name_ids integer[] NOT NULL,category_ids integer[] NOT NULL,
+ price_ids integer[] NOT NULL,flags smallint[] NOT NULL,discount_pct double precision[] NOT NULL,
+ savings double precision[] NOT NULL,verified_pct double precision[] NOT NULL,seen_ids integer[] NOT NULL,
+ first_ids integer[] NOT NULL,PRIMARY KEY(generation,store_id)) PARTITION BY LIST(generation);
+-- A dictionary segment is one row, instead of 350,000 separate SQL tuples.
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_search_text"(
+ generation text NOT NULL,kind smallint NOT NULL,segment integer NOT NULL,
+ vals text[] NOT NULL,norms text[] NOT NULL,ranks integer[] NOT NULL,
+ PRIMARY KEY(generation,kind,segment)) PARTITION BY LIST(generation);
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_search_time"(
+ generation text NOT NULL,id integer NOT NULL,epoch_ms bigint,PRIMARY KEY(generation,id)) PARTITION BY LIST(generation);
+-- Explicit read-only role, private data API, defense-in-depth RLS.
+DO $$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='frt_catalog_reader') THEN CREATE ROLE frt_catalog_reader NOLOGIN; END IF;
+ EXECUTE 'GRANT frt_catalog_reader TO '||quote_ident(current_user);
+END $$;
+GRANT USAGE ON SCHEMA frt_catalog TO frt_catalog_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA frt_catalog TO frt_catalog_reader;
+DO $$
+DECLARE t record;
+BEGIN
+ FOR t IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='frt_catalog' AND c.relkind IN('r','p') LOOP
+  EXECUTE format('ALTER TABLE frt_catalog.%I ENABLE ROW LEVEL SECURITY',t.relname);
+  IF NOT EXISTS(SELECT 1 FROM pg_policies WHERE schemaname='frt_catalog' AND tablename=t.relname AND policyname='frt_read_only') THEN
+   EXECUTE format('CREATE POLICY frt_read_only ON frt_catalog.%I FOR SELECT TO frt_catalog_reader USING (true)',t.relname);
+  END IF;
+ END LOOP;
+END $$;
+CREATE OR REPLACE FUNCTION frt_catalog.km_distance(a double precision,b double precision,c double precision,d double precision)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SECURITY INVOKER SET search_path=pg_catalog AS $$
+ SELECT 12742*asin(least(1.0,sqrt(power(sin(radians(c-a)/2),2)+cos(radians(a))*cos(radians(c))*power(sin(radians(d-b)/2),2))))
+$$;
+CREATE OR REPLACE FUNCTION frt_catalog.search_scope(g text,a double precision,b double precision,r double precision)
+RETURNS TABLE(store_id integer,outside_radius boolean)
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,frt_catalog AS $$
+WITH nearby AS (
+ SELECT id FROM frt_catalog."FRT_geo_scope" WHERE generation=g AND active
+ AND r BETWEEN 0.1 AND 5 AND lat BETWEEN a-r/110.0 AND a+r/110.0
+ AND km_distance(a,b,lat,lon)<=r
+), observed AS (
+ SELECT DISTINCT unnest(store_ids) AS id FROM frt_catalog."FRT_delivery_scope"
+ WHERE generation=g AND r BETWEEN 0.1 AND 5 AND lat BETWEEN a-r/110.0 AND a+r/110.0 AND km_distance(a,b,lat,lon)<=r
+)
+SELECT id,false FROM nearby UNION ALL
+SELECT o.id,true FROM observed o JOIN frt_catalog."FRT_geo_scope" s ON s.generation=g AND s.id=o.id AND s.active
+WHERE NOT EXISTS(SELECT 1 FROM nearby n WHERE n.id=o.id)
+$$;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA frt_catalog FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA frt_catalog TO frt_catalog_reader;
