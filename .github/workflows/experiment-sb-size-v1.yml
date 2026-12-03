@@ -1,0 +1,89 @@
+name: FRT experiment | Supabase capacity V1
+on:
+  push:
+    branches: ['experiment/sb-size-v1']
+    paths:
+      - 'experiments/sb-size-v1/**'
+      - '.github/workflows/experiment-sb-size-v1.yml'
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/experiment/sb-size-v1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgis/postgis:15-3.4
+        env:
+          POSTGRES_DB: frt_size_test
+          POSTGRES_USER: frt_test
+          POSTGRES_PASSWORD: ephemeral-runner-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U frt_test -d frt_size_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGDATABASE: frt_size_test
+      PGUSER: frt_test
+      PGPASSWORD: ephemeral-runner-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read current immutable HF SQLite (public read only)
+        shell: bash
+        run: |
+          mkdir -p sizing-output
+          base=https://huggingface.co/datasets/hub-google/Foodradar-TW/resolve/main
+          curl -fsSL --retry 3 --max-time 180 "$base/DB/current.json" -o sizing-output/pointer.json
+          db_path=$(python - <<'PY'
+          import json,re
+          p=json.load(open('sizing-output/pointer.json'))
+          assert p['format']=='foodradar-relational-overlay-v10', p['format']
+          assert re.fullmatch(r'DB/previews/\d{14}/[a-f0-9]{16}/catalog\.db',p['path'])
+          print(p['path'])
+          PY
+          )
+          curl -fsSL --retry 3 --max-time 600 "$base/$db_path" -o sizing-output/source.db
+          ls -l sizing-output/source.db
+      - name: Obtain exact production V10 decoder in temporary checkout
+        run: |
+          git init -q sizing-core
+          git -C sizing-core fetch -q --depth=1 https://github.com/fafagoback/FoodRadar.git 8a6c432c852d6a8496dec57d5813e321b8eb915d
+          git -C sizing-core checkout -q --detach FETCH_HEAD
+          test "$(git -C sizing-core rev-parse HEAD)" = 8a6c432c852d6a8496dec57d5813e321b8eb915d
+          cd sizing-core
+          printf '{"type":"module","private":true}\n' > package.json
+          npm install --no-save --ignore-scripts fzstd@0.1.1 @msgpack/msgpack@3.1.3
+          mkdir -p web/vendor
+          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/vendor/catalog-codecs.mjs
+      - name: Decode, deduplicate, COPY, build spatial indexes, measure real PostgreSQL
+        run: |
+          if ! command -v psql >/dev/null || ! command -v pg_dump >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+          node --check experiments/sb-size-v1/sizing.mjs
+          node --max-old-space-size=4096 experiments/sb-size-v1/sizing.mjs sizing-output/source.db sizing-output/pointer.json "$(pwd)/sizing-core" sizing-output
+      - name: Upload measurements only (no production data or secrets)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-sb-size-v1-report
+          path: |
+            sizing-output/report.json
+            sizing-output/report.md
+            sizing-output/export-counts.json
+            sizing-output/schema.sql
+            sizing-output/pointer.json
+          if-no-files-found: warn
+          retention-days: 7
