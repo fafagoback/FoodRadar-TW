@@ -14,11 +14,12 @@ const tidy=x=>Array.isArray(x)?x.map(tidy):x&&typeof x==="object"?Object.fromEnt
 const hash=x=>crypto.createHash('sha256').update(JSON.stringify(tidy(x))).digest('hex');
 async function api(method,args,generation=null){
  const start=performance.now();
- const res=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,args,generation}),signal:AbortSignal.timeout(60000)});
+ const url=new URL(endpoint);if(url.hostname.endsWith('.supabase.co'))url.searchParams.set('forceFunctionRegion','ap-southeast-2');
+ const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,args,generation}),signal:AbortSignal.timeout(60000)});
  const raw=await res.text();
  if(!res.ok){const e=Error('HTTP '+res.status+' '+raw.slice(0,200));e.status=res.status;throw e;}
  const j=JSON.parse(raw);
- return {...j,ms:Math.round(performance.now()-start),bytes:Buffer.byteLength(raw)};
+ return {...j,ms:Math.round(performance.now()-start),bytes:Buffer.byteLength(raw),region:res.headers.get('x-sb-edge-region')};
 }
 const v=await api("version",[]);
 if(v.batch!==meta.batch)throw Error('SQL source is not the tested SQLite batch');
@@ -60,12 +61,12 @@ for(const [method,args] of tests){
    const start=performance.now(),expected=await makeCatalog()[method](...args),source_ms=Math.round(performance.now()-start);
    const apiStart=performance.now();let r;
    if(method==='searchProductsPage'){
-     let bytes=0,calls=0;const data=await loadSQLProductPage(async(m,...a)=>{const x=await api(m,a,generation);bytes+=x.bytes;calls++;return x.data;},args[0]);
-     r={data,ms:Math.round(performance.now()-apiStart),bytes,calls};
+     let bytes=0,calls=0;const regions=new Set();const data=await loadSQLProductPage(async(m,...a)=>{const x=await api(m,a,generation);bytes+=x.bytes;calls++;if(x.region)regions.add(x.region);return x.data;},args[0]);
+     r={data,ms:Math.round(performance.now()-apiStart),bytes,calls,region:[...regions].join(',')};
    }else r=await api(method,args,generation);
    const actual=r.data;
    const equal=hash(expected)===hash(actual);
-   const result={method,args,passed:equal,source_ms,api_ms:r.ms,response_bytes:r.bytes,expected_total:expected?.total,actual_total:actual?.total,expected_hash:hash(expected),actual_hash:hash(actual)};
+   const result={method,args,passed:equal,source_ms,api_ms:r.ms,response_bytes:r.bytes,api_calls:r.calls??1,region:r.region,expected_total:expected?.total,actual_total:actual?.total,expected_hash:hash(expected),actual_hash:hash(actual)};
    if(!equal){const diffs=[];for(let i=0;i<Math.min(expected?.rows?.length||0,actual?.rows?.length||0)&&diffs.length<8;i++){const a=expected.rows[i],b=actual.rows[i];for(const k of new Set([...Object.keys(a),...Object.keys(b)])){if(hash(a[k]??null)!==hash(b[k]??null)){diffs.push({row:i,field:k,expected:a[k],actual:b[k]});if(diffs.length>=8)break;}}}result.differences=diffs;result.expected_ids=expected?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);result.actual_ids=actual?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);}
    results.push(result);console.log("FRT_SQL_PARITY="+JSON.stringify(result));
  }catch(e){results.push({method,args,passed:false,error:String(e.message||e)});console.log("FRT_SQL_PARITY_ERROR",label,String(e.message||e));}

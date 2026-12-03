@@ -4,7 +4,8 @@
 let selected;
 const cfg=()=>window.UBER_RADAR_CONFIG||{};
 const request=async(endpoint,method,args,generation=null)=>{
- const res=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
+ const url=new URL(endpoint);url.searchParams.set("forceFunctionRegion","ap-southeast-2");
+ const res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
    body:JSON.stringify({method,args,generation}),cache:"no-store",signal:AbortSignal.timeout(method==="version"?7000:45000)});
  const value=await res.json();
  if(res.status===409&&value.error==="catalog_version_changed"){

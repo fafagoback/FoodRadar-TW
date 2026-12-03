@@ -67,7 +67,7 @@ Deno.serve(async req=>{
   const body=JSON.parse(raw);const method=String(body.method),args=body.args;
   if(!Array.isArray(args)||args.length>2||!["version","overview","metadata","fastSummary","selectProductsPage","hydrateProductRows","searchProductsPage","searchStoresPage","discountCount","packedCurrentProduct","packedHistory"].includes(method))return reply({error:"invalid_method"},400);
   const result=await db.begin("isolation level repeatable read read only",async tx=>{
-   await tx.unsafe("SET LOCAL ROLE frt_catalog_reader; SET LOCAL statement_timeout='25s'");
+   await tx.unsafe("SET LOCAL ROLE frt_catalog_reader; SET LOCAL statement_timeout='25s'; SET LOCAL extra_float_digits=3");
    const pointer=(await tx.unsafe('SELECT generation,batch,sha256 FROM frt_catalog."FRT_release" WHERE singleton'))[0];
    if(!pointer?.generation)return {unavailable:true};
    const g=pointer.generation;
