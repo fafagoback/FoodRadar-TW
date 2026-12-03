@@ -1,0 +1,40 @@
+name: One-time offset interior sample
+on:
+  push:
+    branches: ['test/catalog-offset-999-20261203']
+    paths: ['.github/workflows/catalog-offset-random-sample.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check offset 1000 and 11 interior offsets
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request,urllib.parse,urllib.error
+          sid="43ffb6f5-c33c-5c7d-8311-f651f5863fe5"
+          ref="高雄市座標點#foodradar"
+          loc={"address":{"address1":ref,"address2":"","aptOrSuite":"","city":"高雄市","country":"TW","postalCode":"100","region":""},"latitude":22.871145,"longitude":120.460147,"reference":ref,"referenceType":"google_places","type":"google_places"}
+          h={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","Accept":"*/*","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json","Cookie":"uev2.loc="+urllib.parse.quote(json.dumps(loc,ensure_ascii=False))}
+          for offset in (1000,1,17,59,123,257,399,512,687,803,941,999):
+              payload={"storeFilters":{"storeUuid":sid,"sectionUuids":None,"subsectionUuids":None},"pagingInfo":{"enabled":True,"offset":offset},"sortAndFilters":None,"source":"NV_L2_CATALOG"}
+              req=urllib.request.Request("https://www.ubereats.com/api/getCatalogPresentationV2",data=json.dumps(payload).encode(),headers=h,method="POST")
+              time.sleep(1.5)
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as r: body=json.load(r);http=r.status
+              except urllib.error.HTTPError as e:
+                  print("RESULT "+json.dumps({"offset":offset,"http":e.code}),flush=True)
+                  if e.code in (401,403,429):raise SystemExit(1)
+                  continue
+              d=body.get("data") or {}
+              if body.get("status")!="success":
+                  print("RESULT "+json.dumps({"offset":offset,"http":http,"status":body.get("status"),"code":d.get("code")}),flush=True)
+                  if str(d.get("code")) in ("401","403","429"):raise SystemExit(1)
+                  continue
+              p=d.get("pagingInfo") or {}
+              items=[i for e in (d.get("catalog") or []) if isinstance(e,dict) for i in (((e.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems") or []) if isinstance(i,dict)]
+              print("RESULT "+json.dumps({"offset":offset,"http":http,"status":body.get("status"),"items":len(items),"hasMore":p.get("hasMore"),"nextOffset":p.get("offset")},ensure_ascii=False),flush=True)
+          
+          PY
