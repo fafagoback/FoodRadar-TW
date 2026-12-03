@@ -33,8 +33,7 @@ Deno.serve(async(req)=>{
   }
   const result=await db.begin(async tx=>{
    await tx.unsafe("SET LOCAL statement_timeout='120s'; SET LOCAL lock_timeout='15s'");
-   const rows=await tx.unsafe("SELECT frt_catalog.ingest($1,$2,$3,$4,$5::jsonb) AS result",
-     [op,generation,String(claims.run_id),Number(claims.run_attempt),JSON.stringify(payload)]);
+   const rows=await tx`SELECT frt_catalog.ingest(${op},${generation},${String(claims.run_id)},${Number(claims.run_attempt)},${tx.json(payload)}::jsonb) AS result`;
    return rows[0].result;
   });
   return response(result);

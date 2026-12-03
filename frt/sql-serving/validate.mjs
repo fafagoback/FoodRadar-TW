@@ -7,7 +7,8 @@ const [source,core,endpoint,out]=process.argv.slice(2);
 const sqlite=new DatabaseSync(source,{readOnly:true});
 const meta=Object.fromEntries(sqlite.prepare('SELECT key,value FROM relational_meta').all().map(r=>[r.key,JSON.parse(r.value)]));
 const {createV10Catalog}=await import(pathToFileURL(path.join(core,'web/catalog-v10-engine.js')));
-const catalog=createV10Catalog({meta,query:async q=>sqlite.prepare(q).all()});
+const makeCatalog=()=>createV10Catalog({meta,query:async q=>sqlite.prepare(q).all()});
+const catalog=makeCatalog();
 const tidy=x=>Array.isArray(x)?x.map(tidy):x&&typeof x==="object"?Object.fromEntries(Object.keys(x).sort().filter(k=>x[k]!==undefined).map(k=>[k,tidy(x[k])])):x;
 const hash=x=>crypto.createHash('sha256').update(JSON.stringify(tidy(x))).digest('hex');
 async function api(method,args,generation=null){
@@ -55,7 +56,7 @@ if(first.rows.length){
 for(const [method,args] of tests){
  const label=JSON.stringify({method,args});
  try{
-   const start=performance.now(),expected=await catalog[method](...args),source_ms=Math.round(performance.now()-start);
+   const start=performance.now(),expected=await makeCatalog()[method](...args),source_ms=Math.round(performance.now()-start);
    const r=await api(method,args,generation),actual=r.data;
    const equal=hash(expected)===hash(actual);
    const result={method,args,passed:equal,source_ms,api_ms:r.ms,response_bytes:r.bytes,expected_total:expected?.total,actual_total:actual?.total,expected_hash:hash(expected),actual_hash:hash(actual)};

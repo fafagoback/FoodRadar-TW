@@ -39,7 +39,7 @@ function internalQuery(tx:any,g:string,q:string){
  const query=q.replace(/\bFROM (relational_meta|relational_stores|relational_prices|dictionary|relational_frontend_index|uuid_chunks|shop_chunks|history_chunks)\b/g,(_,t)=>{
   if(!tableNames.includes(t))throw Error("reader_table_rejected");
   changed=true;
-  return '(SELECT * FROM frt_catalog."FRT_'+t+'" WHERE generation=$1) AS '+t;
+  return 'FROM (SELECT * FROM frt_catalog."FRT_'+t+'" WHERE generation=$1) AS '+t;
  }).replace(/X'([a-f0-9]{32})'/gi,"decode('$1','hex')");
  if(!changed)throw Error("reader_query_rejected");
  return tx.unsafe(query,[g]).then((rows:any[])=>rows.map(row=>{
@@ -86,7 +86,7 @@ Deno.serve(async req=>{
    let data;
    if(method==="searchProductsPage"||method==="discountCount"){
     const {opts,sqlOpts}=normOpts(args[0],method==="discountCount"?"discounts":undefined);
-    const sel=(await tx.unsafe("SELECT frt_catalog.search_products($1,$2::jsonb) result",[g,JSON.stringify(sqlOpts)]))[0].result;
+    const sel=(await tx`SELECT frt_catalog.search_products(${g},${tx.json(sqlOpts)}::jsonb) result`)[0].result;
     data=method==="discountCount"?sel.total:await catalog.hydrateSelected(opts,sel);
    }else if(method==="searchStoresPage"){
     const v=args[0]??{},location=safeLocation(v.location),page=Number(v.page??1),pageSize=Number(v.pageSize??50),keyword=String(v.keyword??""),city=String(v.city??""),sort=String(v.sort??"rating_desc");
