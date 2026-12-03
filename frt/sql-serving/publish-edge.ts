@@ -1,0 +1,47 @@
+import postgres from "npm:postgres@3.4.7";
+import {createRemoteJWKSet,jwtVerify} from "npm:jose@5.10.0";
+const issuer="https://token.actions.githubusercontent.com";
+const keys=createRemoteJWKSet(new URL(issuer+"/.well-known/jwks"));
+const allowed=new Set([
+ "fafagoback/FoodRadar-TW/.github/workflows/crawl.yml@refs/heads/main",
+ "fafagoback/FoodRadar-TW/.github/workflows/frt-sql-validation.yml@refs/heads/feature/frt-sql-serving"
+]);
+const db=postgres(Deno.env.get("SUPABASE_DB_URL")!,{prepare:false,max:1,idle_timeout:5,connect_timeout:10});
+const response=(x:unknown,status=200)=>new Response(JSON.stringify(x),{status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
+Deno.serve(async(req)=>{
+ if(req.method!=="POST")return response({error:"method_not_allowed"},405);
+ let claims;
+ try{
+  const token=req.headers.get("x-fr-workflow-token");if(!token)throw Error("missing");
+  ({payload:claims}=await jwtVerify(token,keys,{issuer,audience:"foodradar-tw:catalog-publish",algorithms:["RS256"],requiredClaims:["exp","iat","sub"]}));
+ }catch{return response({error:"invalid_workflow_token"},401);}
+ const ref=String(claims.ref),workflow=String(claims.workflow_ref);
+ if(String(claims.repository_id)!=="1346405360"||!allowed.has(workflow)||
+   !workflow.endsWith("@"+ref)||!["push","schedule","workflow_dispatch"].includes(String(claims.event_name))||
+   !/^\d+$/.test(String(claims.run_id))||!Number.isSafeInteger(Number(claims.run_attempt))||Number(claims.run_attempt)<1)
+  return response({error:"workflow_not_authorized"},403);
+ try{
+  if(Number(req.headers.get("content-length")||0)>6_000_000)return response({error:"request_too_large"},413);
+  const text=await req.text();if(text.length>6_000_000)return response({error:"request_too_large"},413);
+  const {op,generation,payload}=JSON.parse(text);
+  if(!["begin","status","chunk","finish"].includes(op)||!/^\d{14}_[a-f0-9]{16}$/.test(generation)||!payload||typeof payload!=="object")return response({error:"invalid_request"},400);
+  if(op==="chunk"){
+   if(typeof payload.rows_json!=="string"||payload.rows_json.length>4_000_000||!/^[0-9a-f]{64}$/.test(payload.sha256))return response({error:"invalid_chunk"},400);
+   const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload.rows_json))),v=>v.toString(16).padStart(2,"0")).join("");
+   if(hash!==payload.sha256)return response({error:"chunk_sha_mismatch"},400);
+   payload.rows=JSON.parse(payload.rows_json);delete payload.rows_json;
+  }
+  const result=await db.begin(async tx=>{
+   await tx.unsafe("SET LOCAL statement_timeout='120s'; SET LOCAL lock_timeout='15s'");
+   const rows=await tx.unsafe("SELECT frt_catalog.ingest($1,$2,$3,$4,$5::jsonb) AS result",
+     [op,generation,String(claims.run_id),Number(claims.run_attempt),JSON.stringify(payload)]);
+   return rows[0].result;
+  });
+  return response(result);
+ }catch(e){
+  const err=e as {code?:string,message?:string};
+  console.error("FRT_CATALOG_PUBLISH",err.code??"internal",String(err.message??"").slice(0,240));
+  if(err.code==="P0001")return response({error:"publication_rejected",detail:String(err.message).slice(0,200)},409);
+  return response({error:"publication_unavailable",code:err.code??"internal"},503);
+ }
+});
