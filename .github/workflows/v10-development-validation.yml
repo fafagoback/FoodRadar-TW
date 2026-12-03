@@ -1,0 +1,81 @@
+name: V10 development-only validation (do not merge)
+on:
+  push:
+    branches: [frt-v10-validation]
+    paths: ['.github/workflows/v10-development-validation.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: frt-v10-development-validation
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare real FRT browser assets
+        run: |
+          python frt/prepare_web.py
+          mv web "$RUNNER_TEMP/v10-web"
+          rm -rf scripts tests
+          python frt/bootstrap.py
+      - run: pip install -r requirements.txt PyYAML==6.0.2
+      - name: Offline tests (no UE, no publication)
+        run: |
+          python -m unittest discover -s tests -p 'test_delivery_projection.py' -v
+          python -m unittest discover -s tests -p 'test_compact_web_v10.py' -v
+          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
+          python -m py_compile src/fr_db/build_v10_candidate.py src/fr_db/v10_parity.py
+      - name: Build same-batch nationwide V10 candidate
+        run: python src/fr_db/build_v10_candidate.py --seed data/seeds/taiwan_scan_points_3km_land_only.csv --output data/v10-candidate
+      - name: Save verified candidate before browser testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-v10-candidate
+          path: |
+            data/v10-candidate/catalog.db
+            data/v10-candidate/report.json
+            data/v10-candidate/baseline-pointer.json
+            data/v10-candidate/delivery-identity.json
+          compression-level: 0
+          retention-days: 3
+      - name: Delivery holdout
+        run: python src/fr_db/v10_delivery_holdout.py --db data/v10-candidate/catalog.db --report data/v10-candidate/delivery-holdout.json
+      - name: Install dev-only browser and VFS dependencies
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3 playwright@1.52.0
+          WEB="$RUNNER_TEMP/v10-web"
+          mkdir -p "$WEB/vendor"
+          cp "$WEB/relational-v6-vfs-entry.js" .v10-vfs-entry.mjs
+          npx --no-install esbuild .v10-vfs-entry.mjs --bundle --format=esm --platform=browser --outfile="$WEB/vendor/relational-vfs.mjs" --minify
+          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > .v10-codecs-entry.mjs
+          npx --no-install esbuild .v10-codecs-entry.mjs --bundle --format=esm --platform=browser --outfile="$WEB/vendor/catalog-codecs.mjs" --minify
+          cp node_modules/sql.js-httpvfs/dist/sqlite.worker.js "$WEB/vendor/"
+          cp node_modules/sql.js-httpvfs/dist/sql-wasm.wasm "$WEB/vendor/"
+          npx --no-install playwright install --with-deps chromium webkit
+      - name: Browser Range comparison (development only)
+        run: node --experimental-default-type=module tests/web_v10_browser_perf.mjs data/v10-candidate "$RUNNER_TEMP/v10-web" data/v10-candidate/browser-report.json
+      - name: Save evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-v10-dev-report
+          path: |
+            data/v10-candidate/report.json
+            data/v10-candidate/baseline-pointer.json
+            data/v10-candidate/delivery-holdout.json
+            data/v10-candidate/browser-report.json
+          retention-days: 3
+          if-no-files-found: warn
