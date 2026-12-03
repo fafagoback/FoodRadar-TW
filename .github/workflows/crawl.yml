@@ -133,6 +133,46 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python frt/hf_inventory.py --report data/hf-inventory.json
 
+  v10_candidate:
+    name: V10｜同批正式 State 離線候選建庫與全量索引比對
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/frt-v10-search' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: 同批來源驗證、全台建庫及索引比對（不發布）
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
+        run: |
+          python -m py_compile src/fr_db/recover_delivery_raw.py src/fr_db/build_v10_candidate.py src/fr_db/v10_parity.py
+          python -m unittest discover -s tests -p 'test_delivery_projection.py' -v
+          python -m unittest discover -s tests -p 'test_compact_web_v10.py' -v
+          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
+          python src/fr_db/build_v10_candidate.py --seed data/seeds/taiwan_scan_points_3km_land_only.csv --output data/v10-candidate
+      - name: 保存候選資料庫及報告（不觸碰 HF pointer）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-v10-candidate
+          path: |
+            data/v10-candidate/catalog.db
+            data/v10-candidate/report.json
+            data/v10-candidate/baseline-pointer.json
+            data/v10-candidate/delivery-identity.json
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: warn
+
   discovery_plan:
     name: 全台掃描點位分工
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
