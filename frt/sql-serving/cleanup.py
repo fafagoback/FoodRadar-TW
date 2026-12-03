@@ -38,6 +38,9 @@ def cleanup(apply=False):
         return json.loads(Path(hf_hub_download(REPO,STATE,repo_type="dataset",revision=rev,token=api.token)).read_text())
     rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
     state=read(rev);paths=set(api.list_repo_files(REPO,repo_type="dataset",revision=rev))
+    if state.get("db",{}).get("backend")!="supabase" or state["db"].get("legacy_source_sha256"):
+        print("FRT_SQL_CLEANUP_DEFERRED: keep HF serving files until a fresh native SB batch is live",flush=True)
+        return
     targets=selection(paths,state);require_reader(state["db"])
     print("FRT_SQL_HF_CLEANUP",json.dumps({"apply":apply,"targets":len(targets),"obsolete_hf_db_files":sum(p.startswith("DB/") for p in targets)}),flush=True)
     if not apply:return
