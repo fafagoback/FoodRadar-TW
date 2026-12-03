@@ -13,8 +13,11 @@ on:
       - 'frt/prepare_web.py'
       - 'frt/location.js'
       - 'config.json'
+      - 'frt/sql-serving/catalog-client.js'
+      - '.github/workflows/pages.yml'
+      - 'frt/tests/pages_live_smoke.cjs'
 permissions:
-  contents: read
+  contents: write
   actions: write
   pages: write
   id-token: write
@@ -24,7 +27,7 @@ concurrency:
 jobs:
   release:
     name: 網站編譯與正式部署
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment:
       name: github-pages
@@ -32,33 +35,14 @@ jobs:
     steps:
       - name: 取得網站程式
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: 取得同版 FR 網站並加入 FRT 座標篩選
         run: python3 frt/prepare_web.py
       - name: Python 3.11（只使用標準函式庫）
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Node 與唯讀 SQLite WASM
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: 快取前端 npm 套件
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: ${{ runner.os }}-${{ runner.arch }}-fr-web-node22-vfs0812-esbuild0270-codecs1
-      - name: 編譯網站所需 SQLite WASM
-        run: |
-          npm install --no-save --ignore-scripts sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3
-          mkdir -p web/vendor
-          npx esbuild web/relational-v6-vfs-entry.js --bundle --format=esm --platform=browser --outfile=web/vendor/relational-vfs.mjs --minify
-          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/.catalog-codecs-entry.mjs
-          npx esbuild web/.catalog-codecs-entry.mjs --bundle --format=esm --platform=browser --outfile=web/vendor/catalog-codecs.mjs --minify
-          rm web/.catalog-codecs-entry.mjs
-          cp node_modules/sql.js-httpvfs/dist/sqlite.worker.js web/vendor/sqlite.worker.js
-          cp node_modules/sql.js-httpvfs/dist/sql-wasm.wasm web/vendor/sql-wasm.wasm
-      - name: 使用已發布的 HF 正式 SQLite
-        run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - uses: actions/download-artifact@v4
         if: ${{ inputs.source_run_id != '' }}
         with:
@@ -66,21 +50,28 @@ jobs:
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
           path: data/publication
+      - name: 安裝發布憑證讀取套件
+        run: python -m pip install 'huggingface_hub>=0.30,<2'
       - name: 讀取發布憑證並設定網站版本
-        run: python scripts/pages_release.py --source-report data/publication/published.json
+        id: sql_ready
+        run: python frt/sql-serving/pages_release.py --source-report data/publication/published.json --check-state
         env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           FR_PUBLICATION_SOURCE: ${{ inputs.source_run_id }}
       - name: 配置 Pages
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         uses: actions/configure-pages@v5
-      - name: 上傳僅有網頁、程式、SQLite WASM 的 Pages
+      - name: 上傳僅有網頁及程式的 Pages
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         uses: actions/upload-pages-artifact@v3
         with:
           path: web
-          name: frt-hf-sqlite-${{ github.run_attempt }}
+          name: frt-sql-${{ github.run_attempt }}
       - name: 等待 Pages Artifact 完成索引再部署
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT: frt-hf-sqlite-${{ github.run_attempt }}
+          ARTIFACT: frt-sql-${{ github.run_attempt }}
         run: |
           python - <<'PY'
           import json,os,time
@@ -112,13 +103,61 @@ jobs:
           else:raise SystemExit('No indexed Pages artifact; prevent stale deployment')
           PY
       - name: 正式部署
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         uses: actions/deploy-pages@v4
         id: deployment
         with:
-          artifact_name: frt-hf-sqlite-${{ github.run_attempt }}
+          artifact_name: frt-sql-${{ github.run_attempt }}
+
+
+      - uses: actions/setup-node@v4
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        with:
+          node-version: '22'
+      - name: 安裝真實瀏覽器驗收環境
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        run: |
+          npm install --no-save playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: 驗收測試網站確實向 SB 查詢商品與走勢
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        run: |
+          export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
+          export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
+          BASE_URL=https://fafagoback.github.io/FoodRadar-TW/ SCREENSHOT_DIR=screenshots/test node frt/tests/pages_live_smoke.cjs
+      - name: 僅首次切換將已驗證 main 版本發布 release
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        run: |
+          set -euo pipefail
+          if curl -fsS --max-time 30 "https://discount.monsterport.com/version.json?verify=$GITHUB_RUN_ID" | jq -e '.storage == "supabase-sql"'; then
+            echo "Cloudflare production already uses SB"; exit 0
+          fi
+          git fetch origin release
+          old=$(git rev-parse origin/release)
+          if [[ "$old" != 6d6d58f4d97a11391d91917c5c9cb5ab8fe40747 ]]; then
+            echo "::error::release has changed; refuse to overwrite an unverified deployment"; exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          new=$(git commit-tree "$(git rev-parse "$GITHUB_SHA^{tree}")" -p "$old" -p "$GITHUB_SHA" -m "Deploy tested FRT SB SQL reader to release")
+          git push origin "$new:refs/heads/release"
+          echo "FRT_RELEASE_PROMOTED=$new"
+      - name: 驗收正式網站確實向 SB 查詢商品與走勢
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        run: |
+          export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
+          export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
+          BASE_URL=https://discount.monsterport.com/ SCREENSHOT_DIR=screenshots/production node frt/tests/pages_live_smoke.cjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.sql_ready.outputs.ready == 'true' }}
+        with:
+          name: frt-live-sql-acceptance
+          path: screenshots
+          retention-days: 7
+          if-no-files-found: warn
 
       - name: 啟動 03 儲存空間清理
-        if: ${{ inputs.source_run_id != '' && github.ref == 'refs/heads/main' }}
+        if: ${{ steps.sql_ready.outputs.ready == 'true' && inputs.source_run_id != '' && github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f dry_run=false

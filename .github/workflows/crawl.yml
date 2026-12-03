@@ -56,7 +56,7 @@ env:
   FR_POOL_RESUME_RUN: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
 jobs:
   offline_verify:
-    name: 離線驗證｜15＋1 工作機、單一 SQLite、三階段接線（不爬取）
+    name: 離線驗證｜15＋1 工作機、單一 SQL 資料源、三階段接線（不爬取）
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') }}
     runs-on: ubuntu-latest
     steps:
@@ -74,7 +74,12 @@ jobs:
           python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
           python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
+          python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
+          python -m unittest discover -s tests -p 'test_live_artifact_workers.py' -v
+          python -m unittest discover -s tests -p 'test_distributed_crawl.py' -v
           python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
+          python -m unittest discover -s tests -p 'test_release_policy.py' -v
+          python -m unittest discover -s tests -p 'test_partial_raw_replay.py' -v
           python -m unittest discover -s tests -p 'test_resume_pool_identity.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
@@ -83,6 +88,7 @@ jobs:
           python -m unittest discover -s src/fr_db/tests -v
           python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
           python -m unittest discover -s frt -p 'test_workflow_parity.py' -v
+          python -m unittest discover -s frt -p 'test_adapter.py' -v
           node --check frt/tests/pages_live_smoke.cjs
       - name: 全量離線驗收
         if: ${{ github.event_name != 'push' }}
@@ -103,6 +109,8 @@ jobs:
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
+          python -m unittest discover -s tests -p 'test_release_policy.py' -v
+          python -m unittest discover -s tests -p 'test_partial_raw_replay.py' -v
           python -m unittest discover -s tests -p 'test_resume_pool_identity.py' -v
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
           python -m unittest discover -s tests -p 'test_stream_raw_io.py' -v
@@ -135,30 +143,6 @@ jobs:
       actions: write
       id-token: write
     steps:
-      - name: 確認舊版執行已停止後才開始資料作業
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          api="repos/$GH_REPO/actions"
-          runs=$(gh api "$api/workflows/crawl.yml/runs?branch=main&per_page=100" --jq '.workflow_runs[] | select(.event != "schedule") | [.id,.run_number,.status] | map(tostring) | join("|")')
-          while IFS="|" read -r id number state; do
-            [[ -n "$id" && "$id" != "$GITHUB_RUN_ID" && "$number" -lt "$GITHUB_RUN_NUMBER" && "$state" != completed ]] || continue
-            if ! gh api -X POST "$api/runs/$id/force-cancel"; then
-              state=$(gh api "$api/runs/$id" --jq .status)
-              [[ "$state" == completed ]] || gh api -X POST "$api/runs/$id/cancel"
-            fi
-            for i in {1..60}; do
-              state=$(gh api "$api/runs/$id" --jq .status)
-              [[ "$state" == completed ]] && break
-              sleep 3
-            done
-            [[ "$state" == completed ]] || { echo "舊任務 #$number 未停止，禁止開始新作業" >&2; exit 1; }
-            echo "已停止舊版 #$number" >> "$GITHUB_STEP_SUMMARY"
-          done <<< "$runs"
-
       - uses: actions/checkout@v4
       - name: 使用唯一 FR 核心程式
         run: python3 frt/bootstrap.py
@@ -171,12 +155,6 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - run: pip install -r requirements.txt
-      - name: 全台掃描合併前驗證 FRT 自有 Adapter（不發出 UE API）
-        run: |
-          python -m unittest discover -s frt/tests -v
-          python -m unittest discover -s src/fr_db/tests -v
-          python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
-          python -m unittest discover -s frt -p 'test_adapter.py' -v
       - name: 確認新 HF Dataset 有效且可由本次 Token 存取
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -358,79 +336,8 @@ jobs:
       - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
         env:
           FR_CRAWL_WAVE: '0'
-          FOODRADAR_CATALOG_429_RETRIES: '10'
-          FOODRADAR_STORE_RETRIES: '9'
-          FOODRADAR_PARALLEL_SECTIONS: '1'
-          FOODRADAR_SECTION_THREADS: '4'
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: crawl
-          index: ${{ matrix.shard }}
-
-  plan_recovery:
-    name: 檢查是否需要故障接手
-    needs: [discover_once, crawl_shard]
-    if: ${{ !cancelled() && needs.discover_once.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      id-token: write
-      actions: read
-      contents: write
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      missing_count: ${{ steps.plan.outputs.missing_count }}
-      progress: ${{ steps.plan.outputs.progress }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
-      - name: 檢查完成狀態，只在有缺漏時建立接手任務
-        id: plan
-        env:
-          EPOCH: ${{ needs.discover_once.outputs.epoch }}
-        run: python3 scripts/plan_batch_recovery.py
-
-  recover_shard:
-    name: "接手 01｜工作機 ${{ matrix.worker }}"
-    needs: [discover_once, plan_recovery]
-    if: ${{ !cancelled() && needs.plan_recovery.result == 'success' && needs.plan_recovery.outputs.missing_count != '0' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 15
-      matrix: ${{ fromJSON(needs.plan_recovery.outputs.matrix) }}
-    permissions:
-      id-token: write
-      contents: write
-      actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
-      - name: 準備程式執行環境
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: requirements-crawl.txt
-      - name: 安裝程式所需套件
-        run: pip install -r requirements-crawl.txt
-      - name: 下載精簡工作機請求清單
-        uses: actions/download-artifact@v4
-        with:
-          name: fr-worker-roster-${{ needs.discover_once.outputs.epoch }}
-          path: data/discovery
-      - name: 準備執行中 Artifact 上傳器
-        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
-      - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
-        env:
-          FR_CRAWL_WAVE: '1'
-          FOODRADAR_CATALOG_429_RETRIES: '10'
-          FOODRADAR_STORE_RETRIES: '9'
-          FOODRADAR_PARALLEL_SECTIONS: '1'
-          FOODRADAR_SECTION_THREADS: '4'
+          FOODRADAR_CATALOG_429_RETRIES: '5'
+          FOODRADAR_STORE_RETRIES: '5'
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: crawl
@@ -438,8 +345,8 @@ jobs:
 
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
-    needs: [discover_once, crawl_shard, plan_recovery, recover_shard]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || (needs.plan_recovery.result == 'success' && (needs.plan_recovery.outputs.missing_count == '0' || needs.recover_shard.result == 'success'))) }}
+    needs: [discover_once, crawl_shard]
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || needs.discover_once.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     concurrency:
@@ -480,6 +387,7 @@ jobs:
           HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
           RESUME_SOURCE: ${{ inputs.mode == 'resume' && inputs.source_run_id || '' }}
           RESUME_MODE: ${{ inputs.mode == 'resume' && '1' || '0' }}
+          FRT_DELIVERY_PROJECTION: '1'
         run: |
           set -euo pipefail
           df -h
@@ -489,8 +397,6 @@ jobs:
           fi
           if [[ "$RESUME_MODE" == 1 ]]; then
             [[ "$RESUME_SOURCE" =~ ^[0-9]+$ && "$RESUME_SOURCE" != "$GITHUB_RUN_ID" ]]
-            python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
-            python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
             python src/stream_ingest.py --source-run-id "$RESUME_SOURCE"
           else
             python src/stream_ingest.py
@@ -538,6 +444,8 @@ jobs:
             data/raw-stage/capture.index.json.zst
             data/raw-stage/manifest.json
             data/raw-stage/raw-receipt.json
+            data/raw-stage/delivery-roster.json.zst
+            data/raw-stage/delivery-identity.json
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
@@ -556,8 +464,8 @@ jobs:
 
   report:
     name: 彙整本次繁體中文爬蟲報告
-    needs: [discover_once, crawl_shard, plan_recovery, recover_shard, ingest]
-    if: ${{ always() && needs.ingest.result == 'success' }}
+    needs: [discover_once, crawl_shard, ingest]
+    if: ${{ always() && !cancelled() && needs.ingest.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -575,9 +483,6 @@ jobs:
         env:
           DISCOVER_RESULT: ${{ needs.discover_once.result }}
           SHARD_RESULT: ${{ needs.crawl_shard.result }}
-          RECOVERY_PLAN_RESULT: ${{ needs.plan_recovery.result }}
-          RECOVERY_RESULT: ${{ needs.recover_shard.result }}
-          RECOVERY_COUNT: ${{ needs.plan_recovery.outputs.missing_count }}
           INGEST_RESULT: ${{ needs.ingest.result }}
         run: python scripts/action_summary.py crawl
 
@@ -636,6 +541,7 @@ jobs:
         id: plan
         env:
           REUSE_PLAN: ${{ steps.existing.outputs.found }}
+          FRT_DELIVERY_RAW_RUN: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           MODE: ${{ inputs.db_mode || 'auto' }}
@@ -995,7 +901,7 @@ jobs:
           index: ${{ matrix.index }}
 
   db_merge:
-    name: DB 16｜驗收、合併、壓縮及 HF 發布
+    name: DB 16｜驗收、合併、直接發布 SB
     needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers]
     if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success'))) }}
     concurrency:
@@ -1005,6 +911,7 @@ jobs:
     timeout-minutes: 350
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - run: python3 frt/bootstrap.py
@@ -1074,15 +981,14 @@ jobs:
           test -s data/db16/report.json
           rm -rf -- data/db-artifacts
           df -h .
-      - name: 沿用前 15 台已清理與壓縮的歷史，建立全域字典及正式 SQLite
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: DB16 直接編碼並發布 SB（不建立網站 SQLite、不上傳 HF DB）
         run: |
           set -euo pipefail
-          python src/fr_db/prepare_release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
+          python frt/sql-serving/release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
           cp data/db16/report.json data/frt-release/db16-report.json
-      - name: 驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python src/fr_db/publish_release.py --release data/frt-release --report data/frt-release/published.json
       - name: 保存正式批次供 02 網站部署
         run: python -c 'import json; print(json.load(open("data/frt-release/state/receipt.json"))["batch_id"])' > data/fr-published-batch.txt
       - uses: actions/upload-artifact@v4
@@ -1092,7 +998,7 @@ jobs:
           path: data/fr-published-batch.txt
           retention-days: 3
           if-no-files-found: error
-      - name: 保存正式壓縮及 HF 發布證據
+      - name: 保存正式 SQL 及 State 發布證據
         uses: actions/upload-artifact@v4
         with:
           name: frt-publish-report
@@ -1101,23 +1007,23 @@ jobs:
             data/frt-release/db16-report.json
             data/frt-release/report.json
             data/frt-release/published.json
+            data/frt-release/sql-publish-report.json
             data/frt-release/state/receipt.json
           retention-days: 14
           if-no-files-found: error
   final_gate:
-    name: 01｜HF 正式 SQLite 完成後才啟動網站 02
-    needs: [discover_once, plan_recovery, ingest, db_plan, db_workers, db_recovery_workers, db_merge]
+    name: 01｜SB 正式 SQL 完成後才啟動網站 02
+    needs: [discover_once, ingest, db_plan, db_workers, db_recovery_workers, db_merge]
     if: ${{ always() && !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
     steps:
-      - name: 本 Run SQLite 驗證及發布成功才進行 Pages
+      - name: 本 Run SQL 驗證及發布成功才進行 Pages
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.db_plan.result }}
           ACTIVE: ${{ needs.db_plan.outputs.active }}
           PUBLISH: ${{ needs.db_merge.result }}
           DISCOVERY: ${{ needs.discover_once.result }}
-          RECOVERY_PLAN: ${{ needs.plan_recovery.result }}
           INGEST: ${{ needs.ingest.result }}
           DB_WORKERS: ${{ needs.db_workers.result }}
           DB_RECOVERY_WORKERS: ${{ needs.db_recovery_workers.result }}
@@ -1137,7 +1043,7 @@ jobs:
           fi
           [[ "$PLAN" == success ]] || { echo "::error::DB 計畫失敗"; exit 1; }
           if [[ "$RUN_MODE" == crawl ]]; then
-            [[ "$DISCOVERY" == success && "$RECOVERY_PLAN" == success && "$INGEST" == success ]]
+            [[ "$DISCOVERY" == success && "$INGEST" == success ]]
           elif [[ "$RUN_MODE" == resume ]]; then
             [[ "$INGEST" == success ]]
           fi
@@ -1145,45 +1051,36 @@ jobs:
             echo "DB 工作機部分未成功；以 DB16 完整性驗證及正式發布結果為準" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "$ACTIVE" == false ]]; then
-            echo "無新 HF Raw，維持現有正式 SQLite" >> "$GITHUB_STEP_SUMMARY"
+            echo "無新 HF Raw，維持現有正式 SQL" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          [[ "$PUBLISH" == success ]] || { echo "::error::DB16/壓縮/HF 發布失敗"; exit 1; }
+          [[ "$PUBLISH" == success ]] || { echo "::error::DB16/SQL 發布失敗"; exit 1; }
           [[ "$GITHUB_REF_NAME" == main ]] || exit 0
           gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
-          echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQLite 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
+          echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQL 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
 
 
-  dispatch_replacement_crawl:
-    name: 一次性結束重複 DB16 並啟動正式爬蟲
-    needs: offline_verify
-    if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'fix FRT resume DB16 final gate and launch replacement crawl 46838433212' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    env:
-      GH_TOKEN: ${{ github.token }}
+  verify_private_blob_storage_once:
+    name: 本次 SB 私有明細區塊無損測試
+    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'FRT keep SQL searchable indexes within free capacity using private compressed block storage 20261204' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - name: 核對正式發布、停止重複 DB16、啟動最新 main
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests==2.32.5
+      - name: 驗證 SB 私有物件寫入、還原、雜湊及移除
         run: |
-          set -euo pipefail
-          api="repos/$GITHUB_REPOSITORY/actions"
-          source=46820352289
-          duplicate=46838433212
-          gh api "$api/runs/$source/jobs?per_page=100" | jq -e '[.jobs[] | select(.name | startswith("DB 16｜")) | select(.conclusion == "success")] | length == 1'
-          gh api "$api/runs/$source/artifacts?per_page=100" | jq -e '[.artifacts[] | select(.name=="frt-publish-report" and .expired==false)] | length == 1'
-          gh api "$api/runs/46841810343" | jq -e '.conclusion=="success" and .path==".github/workflows/pages.yml"'
-          curl --fail --silent --show-error --location --max-time 30 --retry 3 "https://huggingface.co/datasets/hub-google/Foodradar-TW/resolve/main/DB/current.json" | jq -e '.batch == "20261202011050" and .sha256 == "c3a4614c903867a544c12f039d1a8b12e2a14b42d2051159ee4bdc480d191d61"'
-          gh api "$api/runs/$duplicate" | jq -e '.head_branch=="main" and .path==".github/workflows/crawl.yml"'
-          state() { gh api "$api/runs/$duplicate" --jq .status; }
-          if [[ "$(state)" != completed ]]; then
-            gh api --method POST "$api/runs/$duplicate/cancel" || [[ "$(state)" == completed ]]
-            for _ in {1..12}; do [[ "$(state)" == completed ]] && break; sleep 5; done
-            if [[ "$(state)" != completed ]]; then
-              gh api --method POST "$api/runs/$duplicate/force-cancel" || [[ "$(state)" == completed ]]
-              for _ in {1..24}; do [[ "$(state)" == completed ]] && break; sleep 5; done
-            fi
-          fi
-          [[ "$(state)" == completed ]] || { echo "::error::Duplicate DB16 not stopped"; exit 1; }
-          gh api --paginate "$api/workflows/crawl.yml/runs?branch=main&per_page=100" | jq -s -e '[.[].workflow_runs[] | select(.event != "push" and .status != "completed")] | length == 0'
-          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
-          echo "正式 DB 已發布，重複 DB16 停止，已發出最新 main 正式爬蟲。" >> "$GITHUB_STEP_SUMMARY"
+          PYTHONPATH=frt/sql-serving python - <<'PY'
+          import json
+          from publish import RemoteTransport
+          endpoint=json.load(open("config.json"))["sql_serving"]["publish_endpoint"]
+          result=RemoteTransport(endpoint).call("storage_probe","20990101000000_0000000000000000",{})
+          assert result["status"]=="verified" and result["bytes"]==16384
+          print("FRT_PRIVATE_STORAGE_PROBE="+json.dumps(result))
+          PY

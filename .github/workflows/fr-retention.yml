@@ -13,6 +13,10 @@ on:
         description: '只盤點，不刪除'
         type: boolean
         default: false
+      allow_history_squash:
+        description: '明確允許不可逆 HF 歷史壓縮（預設否）'
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: write
@@ -21,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   cleanup:
-    name: 03｜僅清理被取代 SQLite、過期 Raw、舊 State 與暫存
+    name: 03｜清理已退役 HF 網站 DB、過期 Raw 及舊 State
     if: ${{ github.ref == 'refs/heads/main' }}
     concurrency:
       group: foodradar-database-publisher
@@ -83,13 +87,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FRT_ALLOW_HISTORY_SQUASH: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_history_squash == true }}
           FRT_DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
           if [[ "$FRT_DRY_RUN" == true ]]; then
-            python src/fr_db/hf_cleanup.py
+            python frt/sql-serving/cleanup.py
           else
-            python src/fr_db/hf_cleanup.py --apply
+            python frt/sql-serving/cleanup.py --apply
           fi
       - name: 確認本次清理確實完成
         if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
-        run: echo '03 完成受保護的清理，保留最新單一 SQLite、State 和 60 天 Raw。' >> "$GITHUB_STEP_SUMMARY"
+        run: echo '03 完成受保護的清理，保留 SB 正式資料、State 和 60 天 Raw。' >> "$GITHUB_STEP_SUMMARY"

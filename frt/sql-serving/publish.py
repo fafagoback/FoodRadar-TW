@@ -1,0 +1,202 @@
+"""Publish each validated V10 release to the FRT SQL serving database.
+
+The upload uses short-lived GitHub OIDC, a private typed ingestion function,
+and immutable generations. No HF writes and no long-lived database credentials.
+"""
+import argparse, hashlib, json, os, re, sqlite3, sys, tempfile, time
+from pathlib import Path
+
+def dump(x):
+    return json.dumps(x,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+def hashbytes(x):return hashlib.sha256(x).hexdigest()
+def hexbyte(v):return '\\x'+bytes(v).hex()
+def filehash(path):
+    with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def jsonlines(path):
+    with path.open(encoding='utf-8') as f:
+        for line in f:yield json.loads(line)
+SOURCE_COLUMNS={
+ 'relational_meta':['key','value'],
+ 'relational_stores':['id','uuid','name','city','locality','lat','lon','rating','review_count','active'],
+ 'relational_prices':['id','original_cents','effective_cents','quantity','promotion'],
+ 'dictionary':['key','payload'],'relational_frontend_index':['key','payload'],
+ 'uuid_chunks':['id','payload'],'shop_chunks':['id','payload'],'history_chunks':['id','payload']}
+def native_identity(src):
+    m=json.loads((src/'manifest.json').read_text())
+    if m['format']!='frt-native-rows-v1' or set(m['tables'])!=set(SOURCE_COLUMNS):raise ValueError('Native manifest inventory')
+    h=hashlib.sha256()
+    for t,v in sorted(m['tables'].items()):
+        p=src/(t+'.jsonl');actual=filehash(p)
+        if actual!=v['sha256']:raise ValueError('Native source hash mismatch '+t)
+        h.update(t.encode()+b'\0'+bytes.fromhex(actual))
+    if h.hexdigest()!=m['sha256']:raise ValueError('Native source identity mismatch')
+    return m
+def rows_for(src,out):
+    direct=src.is_dir()
+    db=None if direct else sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True)
+    try:
+        if direct:native_identity(src)
+        else:
+            db.row_factory=sqlite3.Row
+            assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'
+            inventory={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if inventory!=set(SOURCE_COLUMNS):raise ValueError(f'Unexpected source inventory {inventory}')
+        master={r['id']:r for r in jsonlines(out/'store-search.jsonl')}
+        for t,cols in SOURCE_COLUMNS.items():
+            if db is not None and [r[1] for r in db.execute(f'PRAGMA table_info({t})')]!=cols:
+                raise ValueError('Source schema changed: '+t)
+            def source(t=t,cols=cols):
+                rows=jsonlines(src/(t+'.jsonl')) if direct else db.execute(f"SELECT * FROM {t} ORDER BY {cols[0]}")
+                for row in rows:
+                    if set(row.keys())!=set(cols):raise ValueError('Native columns changed '+t)
+                    d={k:hexbyte(row[k]) if isinstance(row[k],bytes) else row[k] for k in cols}
+                    if t=='relational_stores':
+                        s=master[d['id']];d.update(name_rank=s['name_rank'],search_norm=s['search_norm'])
+                    yield d
+            yield 'FRT_'+t,source()
+        geo=json.loads((out/'geo.json').read_text())
+        geo_cols=['id','lat','lon','active','products','current_count','ref_count','promos','new_stores','new_products','deals','max_savings','rating']
+        def geos():
+            for g in geo['geo']:
+                d=dict(zip(geo_cols,g));d['active']=bool(d['active']);yield d
+        yield 'FRT_geo_scope',geos()
+        yield 'FRT_delivery_scope',(dict(zip(['id','lat','lon','store_ids'],r)) for r in geo['points'])
+        cols=['store_id','name_ids','category_ids','price_ids','flags','discount_pct','savings','verified_pct','seen_ids','first_ids']
+        yield 'FRT_search_store',(dict(zip(cols,r)) for r in jsonlines(out/'search.jsonl'))
+        yield 'FRT_search_text',jsonlines(out/'search-text.jsonl')
+        yield 'FRT_search_time',({'id':i,'epoch_ms':v} for i,v in enumerate(json.loads((out/'timestamps.json').read_text())))
+    finally:
+        if db is not None:db.close()
+
+def prepare(src,out,spool):
+    if src.is_dir():
+        identity=native_identity(src)
+        meta={r['key']:json.loads(r['value']) for r in jsonlines(src/'relational_meta.jsonl')}
+    else:
+        with sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True) as db:
+            meta={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM relational_meta')}
+        identity={'sha256':filehash(src),'source_bytes':src.stat().st_size}
+    expected=json.loads((out/'expected.json').read_text())
+    batch=meta['batch'];sha=identity['sha256'];gen=batch+'_'+sha[:16]
+    assert meta['format']=='foodradar-relational-overlay-v10' and re.fullmatch(r'\d{14}',batch)
+    assert expected['stores']==meta['counts']['stores'] and expected['products']==meta['counts']['searchable_links']
+    manifest=dict(batch=batch,sha256=sha,source_bytes=identity['source_bytes'],
+                  stores=expected['stores'],products=expected['products'],cases=expected['cases'],tables={})
+    for table,rows in rows_for(src,out):
+        folder=spool/table;folder.mkdir()
+        chunk=0;count=0;parts=[];nbytes=2
+        def flush():
+            nonlocal parts,nbytes,chunk
+            if not parts:return
+            value='['+','.join(parts)+']'
+            (folder/f'{chunk:05}.json').write_text(value,encoding='utf-8')
+            chunk+=1;parts=[];nbytes=2
+        for row in rows:
+            row={'generation':gen,**row}
+            text=dump(row);size=len(text.encode('utf-8'))+1
+            if size>4_000_000:raise ValueError(f'Oversized independent row in {table}: {size}')
+            if parts and (nbytes+size>1_250_000 or len(parts)>=1500):flush()
+            parts.append(text);nbytes+=size;count+=1
+        flush()
+        manifest['tables'][table]={'rows':count,'chunks':chunk,'sha256':[filehash(folder/f'{i:05}.json') for i in range(chunk)]}
+        print('FRT_EXPORT',table,count,chunk,flush=True)
+    assert manifest['tables']['FRT_relational_stores']['rows']==expected['stores']
+    assert manifest['tables']['FRT_geo_scope']['rows']==expected['stores']
+    return gen,manifest
+
+class LocalTransport:
+    def __init__(self,runid,attempt):
+        import psycopg
+        self.pg=psycopg.connect(autocommit=True)
+        self.runid=runid;self.attempt=attempt
+    def call(self,op,gen,payload):
+        from psycopg.types.json import Jsonb
+        if op=='chunk':
+            raw=payload.pop('rows_json')
+            assert hashbytes(raw.encode())==payload['sha256']
+            payload['rows']=json.loads(raw)
+        return self.pg.execute('SELECT frt_catalog.ingest(%s,%s,%s,%s,%s)',
+             (op,gen,self.runid,self.attempt,Jsonb(payload))).fetchone()[0]
+
+class RemoteTransport:
+    def __init__(self,endpoint):
+        # Existing FRT GitHub OIDC transport; no service-role secret in GitHub.
+        import requests
+        from urllib.parse import urlencode
+        self.endpoint=endpoint.rstrip('/')
+        if not re.fullmatch(r'https://[a-z0-9]+\.supabase\.co/functions/v1/frt-catalog-publish',self.endpoint):
+            raise ValueError('Unexpected FRT publish endpoint')
+        self.session=requests.Session()
+        self.token=None;self.expires=0
+        self.urlencode=urlencode
+    def get_token(self):
+        if self.token and time.monotonic()<self.expires:return self.token
+        base=os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+        url=base+('&' if '?' in base else '?')+self.urlencode({'audience':'foodradar-tw:catalog-publish'})
+        r=self.session.get(url,headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']},timeout=20)
+        r.raise_for_status();self.token=r.json()['value'];self.expires=time.monotonic()+150
+        return self.token
+    def call(self,op,gen,payload):
+        import requests
+        body=dump({'op':op,'generation':gen,'payload':payload}).encode('utf-8')
+        for attempt in range(5):
+            try:
+                r=self.session.post(self.endpoint,params={"forceFunctionRegion":"ap-southeast-2"},data=body,headers={'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token()},timeout=145)
+                if r.ok:return r.json()
+                if r.status_code in (401,403):
+                    self.token=None
+                elif r.status_code not in (408,429,500,502,503,504,546):
+                    raise ValueError(f'FRT publish {op}: HTTP {r.status_code} {r.text[:300]}')
+                if r.status_code in (401,403) and attempt>=1:
+                    raise ValueError(f'FRT publish authorization failed: {r.status_code}')
+            except requests.RequestException:
+                pass
+            if attempt==4:break
+            time.sleep(min(8,2**attempt))
+        raise RuntimeError(f'FRT publish {op} exhausted retries')
+
+def publish(transport,gen,manifest,spool):
+    started=time.monotonic()
+    begin=transport.call('begin',gen,manifest)
+    if begin['status']=='active':
+        return {**begin,'already_active':True}
+    status=transport.call('status',gen,{})
+    received={k:set(v) for k,v in status['received'].items()}
+    for table,spec in manifest['tables'].items():
+        for i in range(spec['chunks']):
+            if i in received.get(table,set()):continue
+            raw=(spool/table/f'{i:05}.json').read_text(encoding='utf-8')
+            response=transport.call('chunk',gen,{'table':table,'chunk':i,'sha256':hashbytes(raw.encode('utf-8')),'rows_json':raw})
+            if response.get('status')!='received':raise ValueError('Unexpected receipt')
+            if i%25==0 or i+1==spec['chunks']:
+                print('FRT_UPLOAD',table,i+1,spec['chunks'],flush=True)
+    checks=[{'check':'inventory'}]+[{'check':f'{i}:{kind}','case':i,'kind':kind} for i in range(len(manifest['cases'])) for kind in ('geo','global','promos','discounts','newProducts')]
+    for check in checks:
+        response=transport.call('validate',gen,check)
+        if response.get('status')!='validated' or response.get('check')!=check['check']:
+            raise ValueError('Missing validation receipt')
+        print('FRT_VALIDATED',check['check'],flush=True)
+    result=transport.call('finish',gen,{})
+    if result.get('status')!='active' or result.get('generation')!=gen:
+        raise ValueError('FRT generation did not activate')
+    result['elapsed_seconds']=round(time.monotonic()-started,2)
+    return result
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('source',type=Path);p.add_argument('projection',type=Path)
+    p.add_argument('--local',action='store_true');p.add_argument('--endpoint')
+    p.add_argument('--run-id',default=os.environ.get('GITHUB_RUN_ID','1'))
+    p.add_argument('--attempt',type=int,default=int(os.environ.get('GITHUB_RUN_ATTEMPT','1')))
+    a=p.parse_args()
+    if not a.local and not a.endpoint:p.error('--endpoint is required for remote publication')
+    with tempfile.TemporaryDirectory(prefix='frt-sql-') as tmp:
+        spool=Path(tmp);gen,manifest=prepare(a.source,a.projection,spool)
+        transport=LocalTransport(a.run_id,a.attempt) if a.local else RemoteTransport(a.endpoint)
+        result=publish(transport,gen,manifest,spool)
+        report={'generation':gen,'batch':manifest['batch'],'sha256':manifest['sha256'],
+                'source_bytes':manifest['source_bytes'],'stores':manifest['stores'],
+                'products':manifest['products'],'tables':manifest['tables'],'result':result}
+        (a.projection/'sql-publish-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+        print('FRT_SQL_PUBLISH='+dump(report),flush=True)
+if __name__=='__main__':main()

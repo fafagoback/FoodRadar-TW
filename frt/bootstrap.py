@@ -115,15 +115,7 @@ def main():
             else:
                 shutil.copy2(source, destination)
         shutil.copy2(ROOT / "frt/national_discovery.py", ROOT / "src/national_discovery.py")
-        # Point FR's HF dataset references to the isolated FRT dataset.
-        for path in (
-            "src/raw_capture.py",
-            "scripts/audit_full_catalog.py",
-            "scripts/publish_relational_overlay_v9.py",
-            "scripts/cleanup_sqlite_previews.py",
-            "scripts/repair_hf_batch.py",
-        ):
-            replace_file(path, [("hub-google/FoodRadar", settings["hf_repo_id"])])
+        # The shared crawler and HF utilities now read the project config.
 
         # Register the reviewed FRT compact-contract successor so FRT's
         # existing 60-day State/current checkpoint on HF remains directly reusable.
@@ -150,10 +142,6 @@ def main():
             ),
         ])
 
-        replace_file("src/sb_task_pool.py", [
-            ("/functions/v1/fr-task-pool", "/functions/v1/frt-task-pool"),
-            ("foodradar:task-pool", "foodradar-tw:task-pool"),
-        ])
         replace_file("scripts/fr_clear_task_pool.py", [
             ("/functions/v1/fr-task-pool-clear", "/functions/v1/frt-task-pool-clear"),
             ("foodradar:task-pool-clear", "foodradar-tw:task-pool-clear"),
@@ -168,15 +156,26 @@ def main():
         replace_file("scripts/build_sqlite_site_version.py", [
             ("fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json"),
         ])
-        replace_file("scripts/action_summary.py", [
-            ("https://fafagoback.github.io/FoodRadar/", "https://fafagoback.github.io/FoodRadar-TW/"),
-            ("[開啟 FoodRadar]", "[開啟 FoodRadar-TW]"),
-            ("fafagoback/FoodRadar", "fafagoback/FoodRadar-TW"),
-            ("01｜資料爬取與更新", "01｜全台資料爬取與更新"),
-            ('"## FoodRadar "', '"## FRT "'),
-        ])
         replace_file("scripts/cleanup_artifacts.py", [
             ("## FoodRadar 03｜儲存空間清理", "## FRT 03｜儲存空間清理"),
+        ])
+
+        # FRT production also reads the live HF pointer; check the actual
+        # deployed reader before removing older data, without requiring a
+        # Cloudflare code deployment for every new data batch.
+        shutil.copy2(ROOT / "frt/retention_guard.py", ROOT / "src/fr_db/retention_guard.py")
+        replace_file("src/fr_db/hf_cleanup.py", [
+            ("    return version\n", "    if repo.lower() == 'hub-google/foodradar-tw':\n"
+             "        from retention_guard import require_cloudflare_reader\n"
+             "        require_cloudflare_reader(db_pointer, repo)\n"
+             "    return version\n"),
+            ('if targets and os.getenv("GITHUB_REPOSITORY") and os.getenv("GH_TOKEN"):',
+             'if os.getenv("FRT_ALLOW_HISTORY_SQUASH") == "true" and os.getenv("GITHUB_REPOSITORY") and os.getenv("GH_TOKEN"):'),
+        ])
+        # Existing shared cleanup test mocks only the GitHub Pages response.
+        # Retain its original scope and separately test the FRT production gate.
+        replace_file("src/fr_db/tests/test_hf_cleanup.py", [
+            ("require_deployed_db(db)", 'require_deployed_db(db, repo="hub-google/FoodRadar")'),
         ])
 
         # Shared FR frontend tests now verify the actual store map hyperlink.
@@ -209,10 +208,29 @@ def main():
             encoding="utf-8",
         )
 
+        # The next DB plan checks the active SB generation rather than an obsolete HF serving file.
+        replace_file("src/fr_db/hf_plan.py", [
+            ('    live=hf_hub_download(repo,"DB/current.json",repo_type="dataset",token=token)\n'
+             '    pointer=json.loads(Path(live).read_text())',
+             '    if current.get("db",{}).get("backend")=="supabase":\n'
+             '        from urllib.request import Request,urlopen\n'
+             '        endpoint=json.loads((ROOT/"config.json").read_text())["sql_serving"]["endpoint"]\n'
+             '        req=Request(endpoint,data=b\'{"method":"version","args":[]}\',headers={"Content-Type":"application/json"})\n'
+             '        with urlopen(req,timeout=30) as response: pointer=json.load(response)["data"]\n'
+             '    else:\n'
+             '        live=hf_hub_download(repo,"DB/current.json",repo_type="dataset",token=token)\n'
+             '        pointer=json.loads(Path(live).read_text())')
+        ])
         # FR native configuration is the authoritative structure; only FRT
         # scanning coordinates and storage identity are overlaid.
         frconfig = json.loads((old / "config.json").read_text(encoding="utf-8"))
         frconfig.update(
+            project=settings["project"],
+            fr_reader_sha=settings.get("fr_reader_sha",sha),
+            sql_serving=settings.get("sql_serving",{}),
+            serving_format=settings.get("serving_format","v9"),
+            v10_reader=settings.get("v10_reader",False),
+            catalog_grouping=settings.get("catalog_grouping",False),
             hf_repo_id=settings["hf_repo_id"],
             hf_folder=settings["hf_folder"],
             discovery_scope="custom",

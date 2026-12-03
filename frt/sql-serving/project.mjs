@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// Build only compact SQL search projections. Original payloads are preserved untouched.
+import fs from 'node:fs';
+import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {pathToFileURL} from 'node:url';
+const [src,core,out]=process.argv.slice(2);
+// SQLite is supported only as a historical benchmark fixture. Production
+// receives direct native table rows from the DB16 encoder.
+const direct=fs.statSync(src).isDirectory();
+const sql=direct?null:new DatabaseSync(src,{readOnly:true});
+const lines=table=>fs.readFileSync(path.join(src,table+'.jsonl'),'utf8').split('\n').filter(Boolean).map(JSON.parse);
+const table=direct?Object.fromEntries(['relational_meta','relational_prices','relational_stores','dictionary','relational_frontend_index'].map(t=>[t,lines(t)])):null;
+const indexed=direct?Object.fromEntries(['dictionary','relational_frontend_index'].map(t=>[t,new Map(table[t].map(r=>[r.key,Buffer.from(r.payload.slice(2),'hex')]))])):null;
+const meta=Object.fromEntries((direct?table.relational_meta:sql.prepare('SELECT key,value FROM relational_meta').all()).map(x=>[x.key,JSON.parse(x.value)]));
+const {v10Primitives:P}=await import(pathToFileURL(path.join(core,'web','sqlite-catalog.js')));
+const {decodeV10Block,resolveScope}=await import(pathToFileURL(path.join(core,'web','catalog-v10-engine.js')));
+const payload=(table,key)=>{const row=direct?{payload:indexed[table].get(key)}:sql.prepare('SELECT payload FROM '+table+' WHERE key=?').get(key);if(!row?.payload)throw Error('Missing '+key);return P.unpack(row.payload);};
+const idx=k=>payload('relational_frontend_index',k);
+const geo=idx('geo_stores'),manifest=idx('geo_manifest'),delivery=idx('delivery_points');
+const geos=new Map(geo.map(g=>[g[0],g]));
+if(geos.size!==meta.counts.stores||delivery.source.batch_id!==meta.batch)throw Error('Scope inventory mismatch');
+const memberships=new Map();
+for(const key of new Set(delivery.points.map(p=>p[3])))for(const [id,n,b] of idx(key)){
+  let prev=0;const ids=P.leb128Decode(new Uint8Array(b),n).map(v=>prev+=v);
+  if(memberships.has(id)||ids.some(x=>!geos.has(x)))throw Error('Invalid delivery membership');
+  memberships.set(id,ids);
+}
+if(memberships.size!==delivery.points.length)throw Error('Delivery coverage mismatch');
+const routes=[];
+for(const [kind,items] of [['header',manifest.headers],['product',manifest.products]])for(const [key,ids,flags] of items)routes.push([key,kind,ids,flags??0]);
+const samples=[[25.033,121.5654,5],[25.0478,121.517,1],[24.1477,120.6736,5],[22.6273,120.3014,5],[23.991,121.611,5],[23.002,120.227,3]];
+const cases=samples.map(([latitude,longitude,radiusKm])=>{
+  const scope=resolveScope(geos,delivery.points,memberships,{enabled:true,latitude,longitude,radiusKm});
+  return {latitude,longitude,radiusKm,nearby:[...scope.nearby].sort((a,b)=>a-b),observed:[...scope.observed].sort((a,b)=>a-b),ids:scope.ids,products:0,promos:0,deals:0,newProducts:0,priceTop:[]};
+});
+fs.writeFileSync(path.join(out,'geo.json'),JSON.stringify({geo:geo.map(g=>g.slice(0,13)),points:delivery.points.map(([id,lat,lon])=>[id,lat,lon,memberships.get(id)]),routes,source:delivery.source}));
+const prices=new Map((direct?table.relational_prices:sql.prepare('SELECT id,effective_cents FROM relational_prices').all()).map(p=>[Number(p.id),Number(p.effective_cents)]));
+const cjk=payload('dictionary','__cjk');
+const tokens=payload('dictionary','__tokens');
+const collator=new Intl.Collator("zh-TW-u-co-stroke",{numeric:true,sensitivity:"base"});
+function ranks(values){
+  const sorted=[...new Set(["",...values.map(v=>String(v??""))])].sort(collator.compare);
+  const map=new Map();let rank=0,prev=null;
+  for(const v of sorted){if(prev!==null&&collator.compare(prev,v)!==0)rank++;map.set(v,rank);prev=v;}
+  if(map.get("")!==0)throw Error("Missing text rank contract");
+  return map;
+}
+const segments=[];
+for(const {key,payload:bytes} of (direct?table.dictionary.filter(r=>/^(product_name|category):/.test(r.key)).map(r=>({...r,payload:indexed.dictionary.get(r.key)})):sql.prepare("SELECT key,payload FROM dictionary WHERE key LIKE 'product_name:%' OR key LIKE 'category:%' ORDER BY key").iterate())){
+  const [kind,seg]=key.split(':');const vals=P.unpackStringDict(P.unpack(bytes),cjk).map(v=>String(v??""));
+  segments.push([kind==="product_name"?0:1,Number(seg),vals]);
+}
+const nameRanks=ranks(segments.filter(x=>x[0]===0).flatMap(x=>x[2]));
+const df=fs.openSync(path.join(out,'search-text.jsonl'),'w');
+for(const [kind,seg,values] of segments){
+  const row={kind,segment:seg,vals:kind===1?values:values.map(()=>""),norms:values.map(P.norm),
+    ranks:kind===0?values.map(v=>nameRanks.get(v)):values.map(()=>0)};
+  fs.writeSync(df,JSON.stringify(row)+'\n');
+}
+fs.closeSync(df);
+const master=direct?table.relational_stores:sql.prepare('SELECT id,name,locality FROM relational_stores ORDER BY id').all();
+const masterById=new Map(master.map(s=>[s.id,s]));
+const storeRanks=ranks(master.map(s=>s.name));
+const sf=fs.openSync(path.join(out,'store-search.jsonl'),'w');
+fs.writeFileSync(path.join(out,'timestamps.json'),JSON.stringify(tokens.ts.map(t=>{const v=P.observedTime(t);return Number.isFinite(v)?v:null;})));
+const byKey=new Map();
+for(const [key,ids] of manifest.products)for(const id of ids){if(!byKey.has(id))byKey.set(id,[]);byKey.get(id).push(key);}
+const fd=fs.openSync(path.join(out,'search.jsonl'),'w');
+let stores=0,products=0;const seen=new Set();
+for(const [headerKey,members] of manifest.headers){
+  const headers=idx(headerKey),wanted=new Set(members),byId=new Map(members.map(id=>[id,[]]));
+  const keys=new Set(members.flatMap(id=>byKey.get(id)||[]));
+  for(const key of keys){
+    const {n,cols:c}=decodeV10Block(idx(key));
+    for(let i=0;i<n;i++){
+      const id=c[0][i];if(!wanted.has(id))continue;
+      // Exact production V10 projection: ordinal, name, category, price,
+      // bit flags, discount, savings, verified discount, seen/first token.
+      byId.get(id).push([c[1][i],c[2][i],c[3][i],c[4][i],c[5][i],c[6][i],c[7][i],c[10][i],c[8][i],c[9][i]]);
+    }
+  }
+  for(const h of headers){
+    const id=h[0];if(seen.has(id)||!wanted.has(id))throw Error('Duplicate/unknown store header');seen.add(id);
+    const m=masterById.get(id);if(!m)throw Error("Missing store master "+id);
+    fs.writeSync(sf,JSON.stringify({id,name_rank:storeRanks.get(String(m.name??"")),search_norm:P.norm([m.name,m.locality,h[4]].join(" "))})+'\n');
+    const rows=byId.get(id).sort((a,b)=>a[0]-b[0]);
+    if(rows.length!==h[10]||rows.some((r,i)=>r[0]!==i))throw Error('Product ordinal mismatch '+id);
+    const cols=Array.from({length:9},(_,i)=>rows.map(r=>r[i+1]));
+    if(rows.some(r=>!prices.has(r[3])))throw Error('Unknown price ID');
+    if(rows.some(r=>!Number.isSafeInteger(r[3])||r[3]<0||r[3]>2147483647||r[4]<0||r[4]>255))throw Error('Invalid SQL projection integer');
+    if(rows.length)fs.writeSync(fd,JSON.stringify([id,...cols])+'\n');
+    stores++;products+=rows.length;
+    for(const test of cases){
+      if(!test.ids.has(id))continue;
+      const g=geos.get(id);
+      for(const [ord,name,category,price,flags,discount,savings,verified,last,first] of rows){
+        if(!(flags&1))continue;
+        test.products++;
+        if(flags&64)test.promos++;
+        if((flags&2)&&discount>=30)test.deals++;
+        if(flags&16)test.newProducts++;
+        const v=(flags&128)&&prices.get(price)>0?prices.get(price):null;
+        test.priceTop.push([id,ord,v,Number(g[12])||0]);
+      }
+    }
+  }
+  if(stores%1000<headers.length)console.log('Projected',stores,'stores',products,'products');
+}
+fs.closeSync(fd);fs.closeSync(sf);
+if(stores!==meta.counts.stores||products!==meta.counts.searchable_links)throw Error('V10 inventory mismatch: '+JSON.stringify({stores,products,source:meta.counts}));
+for(const test of cases){
+  test.priceTop.sort((a,b)=>(a[2]===null)-(b[2]===null)||(a[2]??0)-(b[2]??0)||b[3]-a[3]||a[0]-b[0]||a[1]-b[1]);
+  test.priceTop=test.priceTop.slice(0,50).map(x=>x.slice(0,3));delete test.ids;
+}
+fs.writeFileSync(path.join(out,'expected.json'),JSON.stringify({stores,products,cases}));
+console.log('Projection verified',stores,products);

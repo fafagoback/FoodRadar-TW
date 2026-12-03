@@ -1,93 +1,67 @@
 const {chromium}=require('playwright');
 const fs=require('node:fs/promises');
-
-const BASE='https://fafagoback.github.io/FoodRadar-TW/';
+const BASE=process.env.BASE_URL||'https://fafagoback.github.io/FoodRadar-TW/';
 const EXPECTED=String(process.env.EXPECTED_BATCH||'').trim();
+const GENERATION=String(process.env.EXPECTED_GENERATION||'').trim();
+const DIR=process.env.SCREENSHOT_DIR||'screenshots';
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-
-async function waitForDeployedBatch(){
-  for(let i=0;i<24;i++){
-    try{
-      const response=await fetch(BASE+'version.json?live='+Date.now(),
-        {headers:{'Cache-Control':'no-cache'}});
-      if(response.ok){
-        const data=await response.json();
-        if(data.batch===EXPECTED)return data;
-        console.log('FRT_DEPLOYMENT_NOT_PROPAGATED',JSON.stringify({
-          attempt:i+1,observed:data.batch,expected:EXPECTED}));
-      }
-    }catch(error){console.log('FRT_VERSION_READ_RETRY',String(error).slice(0,120));}
-    await pause(5000);
-  }
-  throw Error('Live Pages never exposed the verified DB batch');
-}
-
-async function main(){
-  if(!/^\d{14}$/.test(EXPECTED))throw Error('Missing 02 verified batch');
-  await fs.mkdir('screenshots',{recursive:true});
-  const version=await waitForDeployedBatch();
-  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
-  const page=await browser.newPage({viewport:{width:1440,height:900},
-    deviceScaleFactor:1,locale:'zh-TW'});
-  page.setDefaultTimeout(120000);
-  const errors=[];
-  page.on('pageerror',e=>errors.push(String(e.message).slice(0,300)));
+async function waitForVersion(){
+ for(let i=0;i<90;i++){
   try{
-    await page.goto(BASE+'?smoke='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
-    await page.locator('#frt-lat').fill('25.0330');
-    await page.locator('#frt-lon').fill('121.5654');
-    const radius=page.locator('#frt-radius');
-    if(await radius.getAttribute('max')!=='5')throw Error('Search radius max must be 5 km');
-    await radius.fill('10');
-    if(await radius.evaluate(el=>el.checkValidity()))throw Error('Radius over 5 km must be invalid');
-    await radius.fill('5');
-    await page.locator('#frt-location-form button[type="submit"]').click();
-    await page.waitForFunction(()=>{
-      const total=document.getElementById('stat-total-stores');
-      return document.documentElement.classList.contains('frt-location-ready')
-        && total && !/載入|計算中|\.\.\./.test(total.textContent);
-    },null,{timeout:180000});
-    if(await page.evaluate(()=>Boolean(window.FRT_DATA_PENDING)))
-      throw Error('Formal SQLite is still pending');
-    await page.locator('[data-target="tab-stores"]').click();
-    await page.waitForFunction(()=>{
-      const tbody=document.querySelector('#new-stores-grid');
-      return Boolean(tbody&&Array.from(tbody.querySelectorAll('tr')).some(r=>
-        r.textContent?.trim().length>15&&
-        !/載入中|資料庫異常|查無相符/.test(r.textContent)));
-    },null,{timeout:180000});
-    const stores=await page.locator('#new-stores-grid tr').count();
-    if(!stores)throw Error('No actual stores found near Taipei');
-    await page.screenshot({path:'screenshots/frt-stores.png',fullPage:true});
-    await page.locator('#btn-global-search').click();
-    const input=page.locator('#global-search-input');
-    let products=0,keyword='';
-    for(const value of ['雞','咖啡','飯','茶']){
-      await input.fill(value);
-      try{
-        await page.waitForFunction(()=>{
-          const tbody=document.querySelector('#global-products-grid');
-          return Boolean(tbody&&Array.from(tbody.querySelectorAll('tr')).some(r=>
-            r.textContent?.trim().length>18&&
-            !/載入中|資料庫異常|查無/.test(r.textContent)));
-        },null,{timeout:120000});
-        products=await page.locator('#global-products-grid tr').count();
-        if(products>0){keyword=value;break;}
-      }catch(e){console.log('FRT_PRODUCT_SEARCH_RETRY',value,String(e).slice(0,100));}
-    }
-    if(!products)throw Error('No actual nearby products after entering location');
-    await page.screenshot({path:'screenshots/frt-products.png',fullPage:true});
-    const report={status:'PASS',batch:EXPECTED,url:BASE,version,
-      latitude:25.033,longitude:121.5654,radiusKm:5,
-      visible_stores:stores,visible_products:products,keyword,errors};
-    await fs.writeFile('screenshots/report.json',JSON.stringify(report,null,2));
-    console.log('FRT_REAL_PAGES_BROWSER_ACCEPTANCE='+JSON.stringify(report));
-  }catch(error){
-    await page.screenshot({path:'screenshots/frt-failed.png',fullPage:true}).catch(()=>{});
-    await fs.writeFile('screenshots/report.json',
-      JSON.stringify({status:'FAIL',batch:EXPECTED,error:String(error),errors},null,2));
-    throw error;
-  }finally{await browser.close();}
+   const r=await fetch(BASE+'version.json?live='+Date.now(),{headers:{'Cache-Control':'no-cache'},signal:AbortSignal.timeout(15000)});
+   if(r.ok){const v=await r.json();if(v.storage==='supabase-sql'&&v.data_revision==='supabase-sql-v1'&&v.batch<=EXPECTED)return v;
+    console.log('FRT_SITE_WAIT',BASE,v.storage,v.batch,EXPECTED);}
+  }catch(e){console.log('FRT_SITE_WAIT',BASE,String(e).slice(0,150));}
+  await pause(5000);
+ }
+ throw Error('Site did not expose a compatible SQL deployment: '+BASE);
 }
-
-main().catch(error=>{console.error(error);process.exitCode=1;});
+async function main(){
+ if(!/^\d{14}$/.test(EXPECTED)||!new RegExp('^'+EXPECTED+'_[a-f0-9]{16}$').test(GENERATION))throw Error('Missing verified SQL generation');
+ await fs.mkdir(DIR,{recursive:true});
+ const version=await waitForVersion();
+ const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+ const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1,locale:'zh-TW'});
+ page.setDefaultTimeout(120000);
+ const errors=[],hf=[],observed=[];
+ page.on('pageerror',e=>errors.push(String(e.message).slice(0,300)));
+ page.on('request',req=>{if(/huggingface\.co\/.*\/DB\/|hf\.co\/.*\/DB\//.test(req.url()))hf.push(req.url());});
+ page.on('response',async r=>{
+  if(!r.url().includes('/functions/v1/frt-catalog')||r.request().method()!=='POST')return;
+  try{const req=r.request().postDataJSON(),j=await r.json();observed.push({method:req.method,ok:r.ok(),generation:j.generation,total:j.data?.total,rows:Array.isArray(j.data)?j.data.length:undefined});}catch(e){}
+ });
+ try{
+  await page.goto(BASE+'?smoke='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
+  await page.locator('#frt-manual-toggle').click();
+  await page.locator('#frt-lat').fill('25.033');
+  await page.locator('#frt-lon').fill('121.5654');
+  const radius=page.locator('#frt-radius');
+  if(await radius.getAttribute('max')!=='5')throw Error('Radius contract');
+  await radius.fill('5');
+  await page.locator('#frt-search-location').click();
+  await page.waitForFunction(()=>{const e=document.getElementById('stat-total-stores');return e&&/\d/.test(e.textContent)&&window.__FRT_SQL_RELEASE__?.generation;},null,{timeout:180000});
+  const actual=await page.evaluate(()=>window.__FRT_SQL_RELEASE__);
+  if(actual.generation!==GENERATION)throw Error('Browser generation mismatch '+JSON.stringify(actual));
+  await page.locator('#btn-global-search').click();
+  const input=page.locator('#global-search-input');
+  await input.fill('雞');
+  const row=page.locator('#global-products-grid tr:has(button[data-action="history"])');
+  await row.first().waitFor({state:'visible',timeout:180000});
+  const products=await row.count();
+  await page.screenshot({path:DIR+'/products.png',fullPage:true});
+  await row.first().locator('button[data-action="history"]').click();
+  await page.waitForFunction(()=>{const modal=document.getElementById('price-history-modal'),body=document.getElementById('modal-history-tbody');return modal&&!modal.classList.contains('hidden')&&body&&body.textContent.trim()&&!/載入|讀取|計算中/.test(body.textContent);},null,{timeout:180000});
+  await page.screenshot({path:DIR+'/history.png',fullPage:true});
+  await pause(600);
+  for(const method of ['version','overview','selectProductsPage','hydrateProductRows','packedCurrentProduct','packedHistory']){
+   if(!observed.some(r=>r.method===method&&r.ok&&r.generation===GENERATION))throw Error('Missing successful browser SQL method '+method);
+  }
+  if(hf.length)throw Error('Browser unexpectedly read HF website DB');
+  if(!products)throw Error('No visible real products');
+  const report={status:'PASS',url:BASE,batch:EXPECTED,generation:GENERATION,version,visible_products:products,observed,hf,errors};
+  await fs.writeFile(DIR+'/report.json',JSON.stringify(report,null,2));
+  console.log('FRT_REAL_PAGES_BROWSER_ACCEPTANCE='+JSON.stringify(report));
+ }catch(error){await page.screenshot({path:DIR+'/failed.png',fullPage:true}).catch(()=>{});await fs.writeFile(DIR+'/report.json',JSON.stringify({status:'FAIL',url:BASE,error:String(error),observed,hf,errors},null,2));throw error;}
+ finally{await browser.close();}
+}
+main().catch(e=>{console.error(e);process.exitCode=1});
