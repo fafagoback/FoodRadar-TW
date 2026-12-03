@@ -1,0 +1,146 @@
+name: FRT experiment | Browser source latency comparison
+on:
+  push:
+    branches: ['experiment/sb-browser-bench']
+    paths:
+      - 'experiments/sb-browser-bench/**'
+      - '.github/workflows/experiment-sb-browser-bench.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/experiment/sb-browser-bench'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgis/postgis:15-3.4
+        env:
+          POSTGRES_DB: frt_size_test
+          POSTGRES_USER: frt_test
+          POSTGRES_PASSWORD: ephemeral-runner-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U frt_test -d frt_size_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGDATABASE: frt_size_test
+      PGUSER: frt_test
+      PGPASSWORD: ephemeral-runner-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download exact V10 production activation artifact from GitHub
+        uses: actions/download-artifact@v4
+        with:
+          run-id: '47055099368'
+          github-token: ${{ github.token }}
+          name: frt-v10-candidate
+          path: sizing-input
+      - name: Verify the immutable production candidate (no HF access)
+        run: |
+          mkdir -p sizing-output
+          python - <<'PY'
+          import hashlib,json,shutil,sqlite3
+          from pathlib import Path
+          root=Path('sizing-input')
+          report=json.loads((root/'report.json').read_text())
+          baseline=json.loads((root/'baseline-pointer.json').read_text())
+          src=root/'catalog.db'
+          expected='67f25093647b90614df53e7bb3d14db1f0ba23c09ad7c8b6cf83e78bdfc66817'
+          with src.open('rb') as stream:
+              actual=hashlib.file_digest(stream,'sha256').hexdigest()
+          assert actual==expected==report['sha256'], 'V10 artifact SHA mismatch'
+          assert report['batch']==baseline['batch']=='20261203013838'
+          assert report['master_rows_and_inventory_equal']
+          assert report['index_parity']['verified_product_links']==5089452
+          assert src.stat().st_size==73963520
+          with sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True) as db:
+              meta={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM relational_meta')}
+          assert meta['format']=='foodradar-relational-overlay-v10'
+          assert meta['batch']==report['batch']
+          assert meta['counts']['searchable_links']==5089452 and meta['counts']['stores']==77144
+          pointer={'format':meta['format'],'batch':meta['batch'],'size':src.stat().st_size,'sha256':actual,'counts':meta['counts'],'source':'github-actions','source_run_id':47055099368,'source_artifact_id':15700976948}
+          Path('sizing-output/pointer.json').write_text(json.dumps(pointer,indent=2))
+          shutil.move(src,'sizing-output/source.db')
+          print('VERIFIED_GITHUB_V10='+json.dumps(pointer),flush=True)
+          PY
+      - name: Obtain exact production V10 decoder in temporary checkout
+        run: |
+          git init -q sizing-core
+          git -C sizing-core fetch -q --depth=1 https://github.com/fafagoback/FoodRadar.git 8a6c432c852d6a8496dec57d5813e321b8eb915d
+          git -C sizing-core checkout -q --detach FETCH_HEAD
+          test "$(git -C sizing-core rev-parse HEAD)" = 8a6c432c852d6a8496dec57d5813e321b8eb915d
+          cd sizing-core
+          printf '{"type":"module","private":true}\n' > package.json
+          npm install --no-save --ignore-scripts fzstd@0.1.1 @msgpack/msgpack@3.1.3
+          mkdir -p web/vendor
+          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/vendor/catalog-codecs.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned PostgreSQL driver
+        run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: Extract compact per-store SQL search projection
+        run: |
+          node --check experiments/sb-size-v2/project.mjs
+          node --max-old-space-size=4096 experiments/sb-size-v2/project.mjs sizing-output/source.db "$(pwd)/sizing-core" sizing-output
+      - name: Measure exact packed DB and geo plus SQL hybrid variants
+        run: |
+          python -m py_compile experiments/sb-size-v2/measure.py
+          python -u experiments/sb-size-v2/measure.py sizing-output/source.db sizing-output
+      - name: Build private local PostgREST read API
+        run: |
+          psql -v ON_ERROR_STOP=1 -f experiments/sb-browser-bench/api.sql
+          docker run -d --name frt-bench-rest --network host \
+            -e PGRST_DB_URI=postgres://frt_test:ephemeral-runner-only@127.0.0.1:5432/frt_size_test \
+            -e PGRST_DB_SCHEMAS=frt_bench \
+            -e PGRST_DB_ANON_ROLE=frt_bench_reader \
+            -e PGRST_SERVER_HOST=127.0.0.1 \
+            postgrest/postgrest:v12.2.3
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS -X POST http://127.0.0.1:3000/rpc/top_page -H 'Content-Type: application/json' -d '{"a":25.033,"b":121.5654,"r":5,"descending":false}' | python -c 'import sys,json; x=json.load(sys.stdin); assert x["total"]>0 and len(x["selected"])==50; print("Verified local SQL API",x["total"])'
+      - name: Build exact V10 browser WASM and install Chromium
+        run: |
+          cd sizing-core
+          npm install --no-save --ignore-scripts sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3 playwright@1.51.1
+          npx esbuild web/relational-v6-vfs-entry.js --bundle --format=esm --platform=browser --outfile=web/vendor/relational-vfs.mjs --minify
+          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/.catalog-codecs-entry.mjs
+          npx esbuild web/.catalog-codecs-entry.mjs --bundle --format=esm --platform=browser --outfile=web/vendor/catalog-codecs.mjs --minify
+          cp node_modules/sql.js-httpvfs/dist/sqlite.worker.js web/vendor/sqlite.worker.js
+          cp node_modules/sql.js-httpvfs/dist/sql-wasm.wasm web/vendor/sql-wasm.wasm
+          npx playwright install --with-deps chromium
+      - name: Measure cold, warm and reverse-sort browser timings
+        run: |
+          node experiments/sb-browser-bench/prepare.mjs "$(pwd)/sizing-core" sizing-output
+          cp experiments/sb-browser-bench/adapter.mjs sizing-core/web/bench-adapter.mjs
+          cp experiments/sb-browser-bench/client.mjs sizing-core/web/bench-client.mjs
+          cp experiments/sb-browser-bench/runner.mjs sizing-core/bench-runner.mjs
+          cd sizing-core
+          node --check bench-runner.mjs
+          node --max-old-space-size=4096 bench-runner.mjs ../sizing-output
+      - name: Upload benchmark measurements only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-browser-bench-report
+          path: |
+            sizing-output/browser-bench.json
+            sizing-output/browser-bench.md
+            sizing-output/report-v2.json
+            sizing-output/pointer.json
+          if-no-files-found: warn
+          retention-days: 7
