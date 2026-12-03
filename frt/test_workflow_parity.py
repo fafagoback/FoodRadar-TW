@@ -43,6 +43,7 @@ class WorkflowParity(unittest.TestCase):
         self.assertNotIn("per_page=100",str(steps))
         self.assertNotIn("force-cancel",str(steps))
         expected_group = "${{ github.event_name == 'push' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}"
+        jobs = crawl["jobs"]
         if "v10_perf" in jobs:
             # Candidate-only push runs must not cancel the already-running build.
             expected_group = "${{ github.event_name == 'push' && (github.ref == 'refs/heads/frt-v10-search' && 'frt-v10-perf-check' || 'frt-offline-check') || 'frt-crawl-pipeline-v3' }}"
