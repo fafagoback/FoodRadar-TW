@@ -1,0 +1,52 @@
+name: One-time V1 V2 UUID comparison
+on:
+  push:
+    branches: ['test/catalog-offset-999-20261203']
+    paths: ['.github/workflows/catalog-v1-v2-compare.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Compare same-session V1 and V2
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request,urllib.parse,urllib.error
+          cases=[("龍馬乾麵","eaa2943f-67e1-5538-891b-4684655f6a6c",25.106016,121.506937,"台北市"),("老虎醬溫州大餛飩 石牌店","ef807b1f-fe9f-4418-a466-aed0e4d17279",25.146551,121.532873,"台北市"),("LAC忠二門市","5855016e-983c-5688-ab45-b60f1927cf44",25.02458,121.558088,"台北市"),("MT娜花藝設計","c43e4b4d-1e55-5fdc-b900-9bf50c22ed9f",22.748755,120.334147,"高雄市"),("Krispy Kreme 大直店","ef30085a-3e88-4d61-8e7b-0b1136b3f661",25.106016,121.506937,"台北市")]
+          def req(api,payload,h):
+              time.sleep(1.5)
+              r=urllib.request.Request("https://www.ubereats.com/api/"+api,data=json.dumps(payload).encode(),headers=h,method="POST")
+              with urllib.request.urlopen(r,timeout=15) as response: d=json.load(response)
+              if d.get("status")!="success": raise RuntimeError("API failure "+str((d.get("data") or {}).get("code")))
+              return d["data"]
+          def ids(entries):
+              return {i["uuid"] for e in entries if isinstance(e,dict) for i in (((e.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems") or []) if isinstance(i,dict) and i.get("uuid")}
+          for name,sid,lat,lon,county in cases:
+              out={"name":name,"uuid":sid}
+              try:
+                  ref=county+"座標點#foodradar"
+                  loc={"address":{"address1":ref,"address2":"","aptOrSuite":"","city":county,"country":"TW","postalCode":"100","region":""},"latitude":lat,"longitude":lon,"reference":ref,"referenceType":"google_places","type":"google_places"}
+                  h={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36","Accept":"*/*","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json","Cookie":"uev2.loc="+urllib.parse.quote(json.dumps(loc,ensure_ascii=False))}
+                  v1=req("getStoreV1",{"storeUuid":sid,"sfNuggetCount":24},h)
+                  a=ids([e for es in (v1.get("catalogSectionsMap") or {}).values() for e in es])
+                  out.update(v1=len(a),menuDisplayType=v1.get("menuDisplayType"),aisles=sum(len(es) for es in (v1.get("aisles") or {}).values()),paging=v1.get("catalogSectionPagingInfo"),shouldRenderAllItems=v1.get("shouldRenderAllItems"))
+                  b=set();off=0;terminal=False
+                  for page in range(8):
+                      v2=req("getCatalogPresentationV2",{"storeFilters":{"storeUuid":sid,"sectionUuids":None,"subsectionUuids":None},"pagingInfo":{"enabled":True,"offset":off},"sortAndFilters":None,"source":"NV_L2_CATALOG"},h)
+                      b.update(ids(v2.get("catalog") or []))
+                      p=v2.get("pagingInfo") or {}
+                      if p.get("hasMore") is False:terminal=True;break
+                      nxt=p.get("offset")
+                      if not isinstance(nxt,int) or nxt<=off:break
+                      off=nxt
+                  out.update(v2=len(b),v2_extra=len(b-a),v1_extra=len(a-b),terminal=terminal)
+              except Exception as e:
+                  out["error"]=str(e)
+                  print("RESULT "+json.dumps(out,ensure_ascii=False),flush=True)
+                  if any(c in str(e) for c in ("401","403","429")):raise SystemExit(1)
+                  continue
+              print("RESULT "+json.dumps(out,ensure_ascii=False),flush=True)
+          
+          PY
