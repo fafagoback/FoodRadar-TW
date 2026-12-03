@@ -23,6 +23,7 @@ async function get(){
        if(!/^\d{14}_[a-f0-9]{16}$/.test(generation||""))throw Error("SQL generation unavailable");
        window.__FRT_SQL_RELEASE__={generation,batch:version.batch,sha256:version.data.sha256};
        window.__FR_SQLITE_RELEASE__={batch:version.batch};
+       window.__FR_SQLITE_POINTER_META__={batch:version.batch,sha256:version.data.sha256,generation,backend:"supabase"};
        return {kind:"sql",call:async(method,...args)=>{
          const value=await request(endpoint,method,args,generation);
          if(value.generation!==generation)throw Error("SQL version mismatch");
