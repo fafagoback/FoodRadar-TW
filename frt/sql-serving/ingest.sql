@@ -1,3 +1,8 @@
+CREATE TABLE IF NOT EXISTS frt_catalog."FRT_validation"(
+ generation text NOT NULL REFERENCES frt_catalog."FRT_generation"(generation) ON DELETE CASCADE,
+ check_key text NOT NULL, PRIMARY KEY(generation,check_key));
+ALTER TABLE frt_catalog."FRT_validation" ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON frt_catalog."FRT_validation" FROM PUBLIC,anon,authenticated,frt_catalog_reader;
 -- OIDC-gated publisher calls this private function as the database owner.
 -- Only FRT_ serving partitions are created/dropped. Existing projects' tables
 -- and FRT task pools are never touched.
@@ -10,7 +15,7 @@ DECLARE
  n integer; cnt bigint; chunks bigint; rows_expected bigint; chunks_expected bigint; received bigint;
  sample jsonb; opts jsonb; result jsonb; expected_ids jsonb; actual_ids jsonb;
  radius float8; a float8; b float8; nearby jsonb; observed jsonb;
- dbsize bigint; newbytes bigint;
+ dbsize bigint; newbytes bigint; validation_key text; case_no integer; check_kind text;
 BEGIN
  IF g !~ '^[0-9]{14}_[0-9a-f]{16}$' OR runid !~ '^[0-9]+$' OR attempt<1 THEN RAISE EXCEPTION 'invalid publication identity'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('frt-catalog-publication-v1',0));
@@ -78,8 +83,10 @@ BEGIN
   IF pg_database_size(current_database())>450000000 THEN RAISE EXCEPTION 'FRT serving capacity guard'; END IF;
   RETURN jsonb_build_object('status','received','rows',cnt);
  END IF;
- IF op<>'finish' THEN RAISE EXCEPTION 'unsupported publication operation'; END IF;
+ IF op='validate' THEN
+ IF EXISTS(SELECT 1 FROM "FRT_validation" v WHERE v.generation=g AND v.check_key=p->>'check') THEN RETURN jsonb_build_object('status','validated','check',p->>'check'); END IF;
  -- Full count/receipt/ordinal checks before switching the single active pointer.
+ IF p->>'check'='inventory' THEN
  FOREACH t IN ARRAY tables LOOP
   rows_expected:=(stage.manifest->'tables'->t->>'rows')::bigint;
   chunks_expected:=(stage.manifest->'tables'->t->>'chunks')::bigint;
@@ -96,24 +103,39 @@ BEGIN
  cardinality(name_ids)<>cardinality(flags) OR cardinality(name_ids)<>cardinality(discount_pct) OR
  cardinality(name_ids)<>cardinality(savings) OR cardinality(name_ids)<>cardinality(verified_pct) OR
  cardinality(name_ids)<>cardinality(seen_ids) OR cardinality(name_ids)<>cardinality(first_ids))) THEN RAISE EXCEPTION 'projection ordinal mismatch'; END IF;
- FOR sample IN SELECT * FROM jsonb_array_elements(stage.manifest->'cases') LOOP
-  a:=(sample->>'latitude')::float8;b:=(sample->>'longitude')::float8;radius:=(sample->>'radiusKm')::float8;
+ INSERT INTO "FRT_validation" VALUES(g,'inventory') ON CONFLICT DO NOTHING;
+ RETURN jsonb_build_object('status','validated','check','inventory');
+ END IF;
+
+ IF NOT EXISTS(SELECT 1 FROM "FRT_validation" v WHERE v.generation=g AND v.check_key='inventory') THEN RAISE EXCEPTION 'inventory not validated'; END IF;
+ case_no:=(p->>'case')::integer;check_kind:=p->>'kind';validation_key:=case_no::text||':'||check_kind;
+ IF case_no IS NULL OR case_no<0 OR case_no>=jsonb_array_length(stage.manifest->'cases') OR check_kind NOT IN('geo','global','promos','discounts','newProducts') OR p->>'check' IS DISTINCT FROM validation_key THEN RAISE EXCEPTION 'invalid validation case'; END IF;
+ sample:=stage.manifest->'cases'->case_no;
+ a:=(sample->>'latitude')::float8;b:=(sample->>'longitude')::float8;radius:=(sample->>'radiusKm')::float8;
+ IF check_kind='geo' THEN
   SELECT coalesce(jsonb_agg(store_id ORDER BY store_id) FILTER(WHERE NOT outside_radius),'[]'::jsonb),
    coalesce(jsonb_agg(store_id ORDER BY store_id) FILTER(WHERE outside_radius),'[]'::jsonb)
    INTO nearby,observed FROM search_scope(g,a,b,radius);
   IF nearby<>sample->'nearby' OR observed<>sample->'observed' THEN RAISE EXCEPTION 'source geographic parity mismatch'; END IF;
-  opts:=jsonb_build_object('a',a,'b',b,'r',radius,'kind','global','sort','price_asc','promoType','','page',1,'pageSize',50);
+ ELSE
+  opts:=jsonb_build_object('a',a,'b',b,'r',radius,'kind',check_kind,'sort',CASE WHEN check_kind='discounts' THEN 'discount_desc' WHEN check_kind='newProducts' THEN 'new_desc' ELSE 'price_asc' END,'promoType','','page',1,'pageSize',50);
   result:=search_products(g,opts);
-  SELECT coalesce(jsonb_agg(jsonb_build_array(v->0,v->1) ORDER BY ord),'[]'::jsonb) INTO actual_ids FROM jsonb_array_elements(result->'selected') WITH ORDINALITY q(v,ord);
-  SELECT coalesce(jsonb_agg(jsonb_build_array(v->0,v->1) ORDER BY ord),'[]'::jsonb) INTO expected_ids FROM jsonb_array_elements(sample->'priceTop') WITH ORDINALITY q(v,ord);
-  IF result->'total'<>sample->'products' OR actual_ids<>expected_ids THEN RAISE EXCEPTION 'source price-sort parity mismatch'; END IF;
-  result:=search_products(g,opts||'{"kind":"promos","sort":"price_asc"}'::jsonb);
-  IF result->'total'<>sample->'promos' THEN RAISE EXCEPTION 'source promo parity mismatch'; END IF;
-  result:=search_products(g,opts||'{"kind":"discounts","sort":"discount_desc"}'::jsonb);
-  IF result->'total'<>sample->'deals' THEN RAISE EXCEPTION 'source deal parity mismatch'; END IF;
-  result:=search_products(g,opts||'{"kind":"newProducts","sort":"new_desc"}'::jsonb);
-  IF result->'total'<>sample->'newProducts' THEN RAISE EXCEPTION 'source new-product parity mismatch'; END IF;
- END LOOP;
+  IF check_kind='global' THEN
+   SELECT coalesce(jsonb_agg(jsonb_build_array(v->0,v->1) ORDER BY ord),'[]'::jsonb) INTO actual_ids FROM jsonb_array_elements(result->'selected') WITH ORDINALITY q(v,ord);
+   SELECT coalesce(jsonb_agg(jsonb_build_array(v->0,v->1) ORDER BY ord),'[]'::jsonb) INTO expected_ids FROM jsonb_array_elements(sample->'priceTop') WITH ORDINALITY q(v,ord);
+   IF result->'total'<>sample->'products' OR actual_ids<>expected_ids THEN RAISE EXCEPTION 'source price-sort parity mismatch'; END IF;
+  ELSIF result->'total' IS DISTINCT FROM sample->(CASE WHEN check_kind='discounts' THEN 'deals' ELSE check_kind END) THEN RAISE EXCEPTION 'source % parity mismatch',check_kind;
+  END IF;
+ END IF;
+ INSERT INTO "FRT_validation" VALUES(g,validation_key) ON CONFLICT DO NOTHING;
+ RETURN jsonb_build_object('status','validated','check',validation_key);
+ END IF;
+ IF op<>'finish' THEN RAISE EXCEPTION 'unsupported publication operation'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM "FRT_validation" v WHERE v.generation=g AND v.check_key='inventory') OR EXISTS(
+ SELECT 1 FROM generate_series(0,jsonb_array_length(stage.manifest->'cases')-1) i CROSS JOIN unnest(ARRAY['geo','global','promos','discounts','newProducts']) k
+ WHERE NOT EXISTS(SELECT 1 FROM "FRT_validation" v WHERE v.generation=g AND v.check_key=i::text||':'||k)
+ ) THEN RAISE EXCEPTION 'validation receipts incomplete'; END IF;
+ cnt:=(stage.manifest->>'products')::bigint;
  IF pg_database_size(current_database())>450000000 THEN RAISE EXCEPTION 'FRT serving capacity guard'; END IF;
  UPDATE "FRT_generation" SET status='retired' WHERE generation=activegen;
  UPDATE "FRT_generation" SET status='active' WHERE generation=g;
