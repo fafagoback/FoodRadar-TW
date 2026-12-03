@@ -15,26 +15,40 @@ def filehash(path):
 def jsonlines(path):
     with path.open(encoding='utf-8') as f:
         for line in f:yield json.loads(line)
+SOURCE_COLUMNS={
+ 'relational_meta':['key','value'],
+ 'relational_stores':['id','uuid','name','city','locality','lat','lon','rating','review_count','active'],
+ 'relational_prices':['id','original_cents','effective_cents','quantity','promotion'],
+ 'dictionary':['key','payload'],'relational_frontend_index':['key','payload'],
+ 'uuid_chunks':['id','payload'],'shop_chunks':['id','payload'],'history_chunks':['id','payload']}
+def native_identity(src):
+    m=json.loads((src/'manifest.json').read_text())
+    if m['format']!='frt-native-rows-v1' or set(m['tables'])!=set(SOURCE_COLUMNS):raise ValueError('Native manifest inventory')
+    h=hashlib.sha256()
+    for t,v in sorted(m['tables'].items()):
+        p=src/(t+'.jsonl');actual=filehash(p)
+        if actual!=v['sha256']:raise ValueError('Native source hash mismatch '+t)
+        h.update(t.encode()+b'\0'+bytes.fromhex(actual))
+    if h.hexdigest()!=m['sha256']:raise ValueError('Native source identity mismatch')
+    return m
 def rows_for(src,out):
-    db=sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True)
-    db.row_factory=sqlite3.Row
+    direct=src.is_dir()
+    db=None if direct else sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True)
     try:
-        assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'
+        if direct:native_identity(src)
+        else:
+            db.row_factory=sqlite3.Row
+            assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'
+            inventory={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if inventory!=set(SOURCE_COLUMNS):raise ValueError(f'Unexpected source inventory {inventory}')
         master={r['id']:r for r in jsonlines(out/'store-search.jsonl')}
-        allowed={
-            'relational_meta': ['key','value'],
-            'relational_stores':['id','uuid','name','city','locality','lat','lon','rating','review_count','active'],
-            'relational_prices':['id','original_cents','effective_cents','quantity','promotion'],
-            'dictionary':['key','payload'],
-            'relational_frontend_index':['key','payload'],
-            'uuid_chunks':['id','payload'],'shop_chunks':['id','payload'],'history_chunks':['id','payload']}
-        inventory={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if inventory!=set(allowed):raise ValueError(f'Unexpected source inventory {inventory}')
-        for t,cols in allowed.items():
-            if [r[1] for r in db.execute(f'PRAGMA table_info({t})')]!=cols:
+        for t,cols in SOURCE_COLUMNS.items():
+            if db is not None and [r[1] for r in db.execute(f'PRAGMA table_info({t})')]!=cols:
                 raise ValueError('Source schema changed: '+t)
             def source(t=t,cols=cols):
-                for row in db.execute(f"SELECT * FROM {t} ORDER BY {cols[0]}"):
+                rows=jsonlines(src/(t+'.jsonl')) if direct else db.execute(f"SELECT * FROM {t} ORDER BY {cols[0]}")
+                for row in rows:
+                    if set(row.keys())!=set(cols):raise ValueError('Native columns changed '+t)
                     d={k:hexbyte(row[k]) if isinstance(row[k],bytes) else row[k] for k in cols}
                     if t=='relational_stores':
                         s=master[d['id']];d.update(name_rank=s['name_rank'],search_norm=s['search_norm'])
@@ -51,16 +65,22 @@ def rows_for(src,out):
         yield 'FRT_search_store',(dict(zip(cols,r)) for r in jsonlines(out/'search.jsonl'))
         yield 'FRT_search_text',jsonlines(out/'search-text.jsonl')
         yield 'FRT_search_time',({'id':i,'epoch_ms':v} for i,v in enumerate(json.loads((out/'timestamps.json').read_text())))
-    finally:db.close()
+    finally:
+        if db is not None:db.close()
 
 def prepare(src,out,spool):
-    with sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True) as db:
-        meta={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM relational_meta')}
+    if src.is_dir():
+        identity=native_identity(src)
+        meta={r['key']:json.loads(r['value']) for r in jsonlines(src/'relational_meta.jsonl')}
+    else:
+        with sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True) as db:
+            meta={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM relational_meta')}
+        identity={'sha256':filehash(src),'source_bytes':src.stat().st_size}
     expected=json.loads((out/'expected.json').read_text())
-    batch=meta['batch'];sha=filehash(src);gen=batch+'_'+sha[:16]
+    batch=meta['batch'];sha=identity['sha256'];gen=batch+'_'+sha[:16]
     assert meta['format']=='foodradar-relational-overlay-v10' and re.fullmatch(r'\d{14}',batch)
     assert expected['stores']==meta['counts']['stores'] and expected['products']==meta['counts']['searchable_links']
-    manifest=dict(batch=batch,sha256=sha,source_bytes=src.stat().st_size,
+    manifest=dict(batch=batch,sha256=sha,source_bytes=identity['source_bytes'],
                   stores=expected['stores'],products=expected['products'],cases=expected['cases'],tables={})
     for table,rows in rows_for(src,out):
         folder=spool/table;folder.mkdir()

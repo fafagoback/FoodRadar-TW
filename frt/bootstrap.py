@@ -213,6 +213,8 @@ def main():
         frconfig = json.loads((old / "config.json").read_text(encoding="utf-8"))
         frconfig.update(
             project=settings["project"],
+            fr_reader_sha=settings.get("fr_reader_sha",sha),
+            sql_serving=settings.get("sql_serving",{}),
             serving_format=settings.get("serving_format","v9"),
             v10_reader=settings.get("v10_reader",False),
             catalog_grouping=settings.get("catalog_grouping",False),

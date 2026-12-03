@@ -10,7 +10,7 @@ def main():
     if s.get('enabled') is not True:
         print('FRT SQL serving disabled until the hosted cutover gate passes',flush=True);return
     src=Path(sys.argv[1]).resolve()
-    if not src.is_file():raise FileNotFoundError(src)
+    if not src.is_dir():raise ValueError('Production SQL publisher requires native rows, not SQLite')
     sha=config['fr_reader_sha']
     if not re.fullmatch(r'[a-f0-9]{40}',sha):raise ValueError('Unpinned FR reader')
     with tempfile.TemporaryDirectory(prefix='frt-sql-build-') as temp:

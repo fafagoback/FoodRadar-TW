@@ -5,11 +5,17 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
 const [src,core,out]=process.argv.slice(2);
-const sql=new DatabaseSync(src,{readOnly:true});
-const meta=Object.fromEntries(sql.prepare('SELECT key,value FROM relational_meta').all().map(x=>[x.key,JSON.parse(x.value)]));
+// SQLite is supported only as a historical benchmark fixture. Production
+// receives direct native table rows from the DB16 encoder.
+const direct=fs.statSync(src).isDirectory();
+const sql=direct?null:new DatabaseSync(src,{readOnly:true});
+const lines=table=>fs.readFileSync(path.join(src,table+'.jsonl'),'utf8').split('\n').filter(Boolean).map(JSON.parse);
+const table=direct?Object.fromEntries(['relational_meta','relational_prices','relational_stores','dictionary','relational_frontend_index'].map(t=>[t,lines(t)])):null;
+const indexed=direct?Object.fromEntries(['dictionary','relational_frontend_index'].map(t=>[t,new Map(table[t].map(r=>[r.key,Buffer.from(r.payload.slice(2),'hex')]))])):null;
+const meta=Object.fromEntries((direct?table.relational_meta:sql.prepare('SELECT key,value FROM relational_meta').all()).map(x=>[x.key,JSON.parse(x.value)]));
 const {v10Primitives:P}=await import(pathToFileURL(path.join(core,'web','sqlite-catalog.js')));
 const {decodeV10Block,resolveScope}=await import(pathToFileURL(path.join(core,'web','catalog-v10-engine.js')));
-const payload=(table,key)=>{const row=sql.prepare('SELECT payload FROM '+table+' WHERE key=?').get(key);if(!row)throw Error('Missing '+key);return P.unpack(row.payload);};
+const payload=(table,key)=>{const row=direct?{payload:indexed[table].get(key)}:sql.prepare('SELECT payload FROM '+table+' WHERE key=?').get(key);if(!row?.payload)throw Error('Missing '+key);return P.unpack(row.payload);};
 const idx=k=>payload('relational_frontend_index',k);
 const geo=idx('geo_stores'),manifest=idx('geo_manifest'),delivery=idx('delivery_points');
 const geos=new Map(geo.map(g=>[g[0],g]));
@@ -29,7 +35,7 @@ const cases=samples.map(([latitude,longitude,radiusKm])=>{
   return {latitude,longitude,radiusKm,nearby:[...scope.nearby].sort((a,b)=>a-b),observed:[...scope.observed].sort((a,b)=>a-b),ids:scope.ids,products:0,promos:0,deals:0,newProducts:0,priceTop:[]};
 });
 fs.writeFileSync(path.join(out,'geo.json'),JSON.stringify({geo:geo.map(g=>g.slice(0,13)),points:delivery.points.map(([id,lat,lon])=>[id,lat,lon,memberships.get(id)]),routes,source:delivery.source}));
-const prices=new Map(sql.prepare('SELECT id,effective_cents FROM relational_prices').all().map(p=>[Number(p.id),Number(p.effective_cents)]));
+const prices=new Map((direct?table.relational_prices:sql.prepare('SELECT id,effective_cents FROM relational_prices').all()).map(p=>[Number(p.id),Number(p.effective_cents)]));
 const cjk=payload('dictionary','__cjk');
 const tokens=payload('dictionary','__tokens');
 const collator=new Intl.Collator("zh-TW-u-co-stroke",{numeric:true,sensitivity:"base"});
@@ -41,7 +47,7 @@ function ranks(values){
   return map;
 }
 const segments=[];
-for(const {key,payload:bytes} of sql.prepare("SELECT key,payload FROM dictionary WHERE key LIKE 'product_name:%' OR key LIKE 'category:%' ORDER BY key").iterate()){
+for(const {key,payload:bytes} of (direct?table.dictionary.filter(r=>/^(product_name|category):/.test(r.key)).map(r=>({...r,payload:indexed.dictionary.get(r.key)})):sql.prepare("SELECT key,payload FROM dictionary WHERE key LIKE 'product_name:%' OR key LIKE 'category:%' ORDER BY key").iterate())){
   const [kind,seg]=key.split(':');const vals=P.unpackStringDict(P.unpack(bytes),cjk).map(v=>String(v??""));
   segments.push([kind==="product_name"?0:1,Number(seg),vals]);
 }
@@ -53,7 +59,7 @@ for(const [kind,seg,values] of segments){
   fs.writeSync(df,JSON.stringify(row)+'\n');
 }
 fs.closeSync(df);
-const master=sql.prepare('SELECT id,name,locality FROM relational_stores ORDER BY id').all();
+const master=direct?table.relational_stores:sql.prepare('SELECT id,name,locality FROM relational_stores ORDER BY id').all();
 const masterById=new Map(master.map(s=>[s.id,s]));
 const storeRanks=ranks(master.map(s=>s.name));
 const sf=fs.openSync(path.join(out,'store-search.jsonl'),'w');
