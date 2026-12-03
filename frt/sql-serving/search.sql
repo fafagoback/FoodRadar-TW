@@ -1,7 +1,7 @@
 -- Static, parameterized SQL. Exact V10 flag, price, date and sorting semantics.
 CREATE OR REPLACE FUNCTION frt_catalog.search_products(g text,o jsonb)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,frt_catalog SET jit=off AS $frt_search$
-WITH opt AS (
+WITH opt AS NOT MATERIALIZED (
  SELECT o->>'kind' kind,o->>'sort' sort,o->>'promoType' promo,
  coalesce(o->>'city','') city,coalesce(o->>'category','') category,
  coalesce(o->'words','[]'::jsonb) words,
@@ -20,16 +20,19 @@ WITH opt AS (
  FROM frt_catalog."FRT_search_text" t CROSS JOIN opt x
  CROSS JOIN LATERAL unnest(t.vals,t.norms,t.ranks) WITH ORDINALITY v(val,norm,rank,ord)
  WHERE t.generation=g AND ((t.kind=0 AND x.need_names) OR (t.kind=1 AND x.need_categories))
-), expanded AS MATERIALIZED (
- SELECT s.store_id,sc.outside_radius,st.city,st.search_norm,st.rating,st.name_rank,u.*
+), scoped_stores AS MATERIALIZED (
+ SELECT s.*,sc.outside_radius,st.city,st.search_norm,st.rating,st.name_rank
  FROM scoped sc
  JOIN frt_catalog."FRT_search_store" s ON s.generation=g AND s.store_id=sc.store_id
  JOIN frt_catalog."FRT_relational_stores" st ON st.generation=g AND st.id=sc.store_id
  CROSS JOIN opt x
+ WHERE x.city IN('','全部') OR strpos(coalesce(st.city,''),x.city)>0
+), expanded AS MATERIALIZED (
+ SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,u.*
+ FROM scoped_stores s
  CROSS JOIN LATERAL unnest(s.name_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
  WITH ORDINALITY u(name_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)
-
- WHERE (u.flags&1)<>0 AND (x.city IN('','全部') OR strpos(coalesce(st.city,''),x.city)>0)
+ WHERE (u.flags&1)<>0
 ), names AS MATERIALIZED (SELECT id,norm,rank FROM texts WHERE kind=0),
  categories AS MATERIALIZED (SELECT id,val,norm FROM texts WHERE kind=1),
  candidates AS MATERIALIZED (
