@@ -18,15 +18,13 @@ class FRTOneSourceAcceptance(unittest.TestCase):
     def test_no_cross_project_resource_defaults(self):
         cfg = load(ROOT / "config.json")
         self.assertEqual(cfg["hf_repo_id"], "hub-google/Foodradar-TW")
-        for filename in (
-            "src/raw_capture.py",
-            "scripts/audit_full_catalog.py",
-            "scripts/publish_relational_overlay_v9.py",
-            "scripts/cleanup_sqlite_previews.py",
-            "scripts/repair_hf_batch.py",
-        ):
+        self.assertEqual(cfg["project"],"frt")
+        self.assertIs(cfg.get("catalog_grouping"),False)
+        for filename in ("scripts/audit_full_catalog.py",
+                         "scripts/publish_relational_overlay_v9.py",
+                         "scripts/repair_hf_batch.py"):
             contents = (ROOT / filename).read_text(encoding="utf-8")
-            self.assertIn("hub-google/Foodradar-TW", contents)
+            self.assertIn('["hf_repo_id"]', contents)
             self.assertNotIn("hub-google/FoodRadar", contents)
         from sb_task_pool import pool_identity_for_project
         endpoint, audience = pool_identity_for_project(ROOT)

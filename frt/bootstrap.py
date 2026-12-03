@@ -115,15 +115,7 @@ def main():
             else:
                 shutil.copy2(source, destination)
         shutil.copy2(ROOT / "frt/national_discovery.py", ROOT / "src/national_discovery.py")
-        # Point FR's HF dataset references to the isolated FRT dataset.
-        for path in (
-            "src/raw_capture.py",
-            "scripts/audit_full_catalog.py",
-            "scripts/publish_relational_overlay_v9.py",
-            "scripts/cleanup_sqlite_previews.py",
-            "scripts/repair_hf_batch.py",
-        ):
-            replace_file(path, [("hub-google/FoodRadar", settings["hf_repo_id"])])
+        # The shared crawler and HF utilities now read the project config.
 
         # Register the reviewed FRT compact-contract successor so FRT's
         # existing 60-day State/current checkpoint on HF remains directly reusable.
@@ -163,13 +155,6 @@ def main():
         ])
         replace_file("scripts/build_sqlite_site_version.py", [
             ("fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json"),
-        ])
-        replace_file("scripts/action_summary.py", [
-            ("https://fafagoback.github.io/FoodRadar/", "https://fafagoback.github.io/FoodRadar-TW/"),
-            ("[開啟 FoodRadar]", "[開啟 FoodRadar-TW]"),
-            ("fafagoback/FoodRadar", "fafagoback/FoodRadar-TW"),
-            ("01｜資料爬取與更新", "01｜全台資料爬取與更新"),
-            ('"## FoodRadar "', '"## FRT "'),
         ])
         replace_file("scripts/cleanup_artifacts.py", [
             ("## FoodRadar 03｜儲存空間清理", "## FRT 03｜儲存空間清理"),
@@ -228,6 +213,7 @@ def main():
         frconfig = json.loads((old / "config.json").read_text(encoding="utf-8"))
         frconfig.update(
             project=settings["project"],
+            catalog_grouping=settings.get("catalog_grouping",False),
             hf_repo_id=settings["hf_repo_id"],
             hf_folder=settings["hf_folder"],
             discovery_scope="custom",
