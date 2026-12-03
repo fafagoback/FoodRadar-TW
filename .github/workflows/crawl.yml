@@ -1060,24 +1060,27 @@ jobs:
           echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQL 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
 
 
-  adopt_verified_sql_once:
-    name: 本次同批資料正式切換（不重爬）
-    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'FRT adopt exact live batch verified in SB and run actual site acceptance 20261204' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
+  verify_private_blob_storage_once:
+    name: 本次 SB 私有明細區塊無損測試
+    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'FRT keep SQL searchable indexes within free capacity using private compressed block storage 20261204' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
-      actions: write
-    env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      GH_TOKEN: ${{ github.token }}
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install 'huggingface_hub>=0.30,<2'
-      - name: 核對同批 HF 與 SB 並移轉 State 指標
-        run: python frt/sql-serving/adopt_verified.py
-      - name: 啟動既有 02 網站部署和瀏覽器驗收
-        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+      - run: python -m pip install requests==2.32.5
+      - name: 驗證 SB 私有物件寫入、還原、雜湊及移除
+        run: |
+          PYTHONPATH=frt/sql-serving python - <<'PY'
+          import json
+          from publish import RemoteTransport
+          endpoint=json.load(open("config.json"))["sql_serving"]["publish_endpoint"]
+          result=RemoteTransport(endpoint).call("storage_probe","20990101000000_0000000000000000",{})
+          assert result["status"]=="verified" and result["bytes"]==16384
+          print("FRT_PRIVATE_STORAGE_PROBE="+json.dumps(result))
+          PY

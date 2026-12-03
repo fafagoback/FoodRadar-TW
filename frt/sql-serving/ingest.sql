@@ -45,8 +45,10 @@ BEGIN
    DELETE FROM "FRT_generation" WHERE generation=oldgen;
   END LOOP;
   dbsize:=pg_database_size(current_database());
-  newbytes:=greatest(200000000,(p->>'source_bytes')::bigint*3);
-  IF dbsize+newbytes>450000000 THEN RAISE EXCEPTION 'insufficient safe staging capacity: current=% estimate=%',dbsize,newbytes; END IF;
+  -- The packed binary payloads now live in private Supabase Storage. Native
+  -- source bytes include them, so the previous 3x estimate rejects valid runs.
+  -- Keep the actual 450MB hard guard after every chunk and before activation.
+  IF dbsize>=450000000 THEN RAISE EXCEPTION 'insufficient actual staging capacity: current=%',dbsize; END IF;
   INSERT INTO "FRT_generation"(generation,batch,sha256,run_id,run_attempt,status,manifest)
    VALUES(g,batchid,h,runid,attempt,'staging',p);
   FOREACH t IN ARRAY tables LOOP

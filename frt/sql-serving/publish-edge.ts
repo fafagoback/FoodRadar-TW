@@ -1,10 +1,10 @@
+import {ensureBucket,externalizeRows,deleteBlobs,verifyStorage} from "./blob-storage.ts";
 import postgres from "npm:postgres@3.4.7";
 import {createRemoteJWKSet,jwtVerify} from "npm:jose@5.10.0";
 const issuer="https://token.actions.githubusercontent.com";
 const keys=createRemoteJWKSet(new URL(issuer+"/.well-known/jwks"));
 const allowed=new Set([
- "fafagoback/FoodRadar-TW/.github/workflows/crawl.yml@refs/heads/main",
- "fafagoback/FoodRadar-TW/.github/workflows/frt-sql-validation.yml@refs/heads/feature/frt-sql-serving"
+ "fafagoback/FoodRadar-TW/.github/workflows/crawl.yml@refs/heads/main"
 ]);
 const db=postgres(Deno.env.get("SUPABASE_DB_URL")!,{prepare:false,max:1,idle_timeout:5,connect_timeout:10});
 const response=(x:unknown,status=200)=>new Response(JSON.stringify(x),{status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
@@ -24,18 +24,35 @@ Deno.serve(async(req)=>{
   if(Number(req.headers.get("content-length")||0)>6_000_000)return response({error:"request_too_large"},413);
   const text=await req.text();if(text.length>6_000_000)return response({error:"request_too_large"},413);
   const {op,generation,payload}=JSON.parse(text);
-  if(!["begin","status","chunk","validate","finish"].includes(op)||!/^\d{14}_[a-f0-9]{16}$/.test(generation)||!payload||typeof payload!=="object")return response({error:"invalid_request"},400);
+  if(!["begin","status","chunk","validate","finish","storage_probe"].includes(op)||!/^\d{14}_[a-f0-9]{16}$/.test(generation)||!payload||typeof payload!=="object")return response({error:"invalid_request"},400);
+  if(op==="storage_probe"){
+   if(generation!=="20990101000000_0000000000000000"||Object.keys(payload).length)return response({error:"invalid_probe"},400);
+   return response(await verifyStorage());
+  }
   if(op==="chunk"){
    if(typeof payload.rows_json!=="string"||payload.rows_json.length>4_000_000||!/^[0-9a-f]{64}$/.test(payload.sha256))return response({error:"invalid_chunk"},400);
    const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload.rows_json))),v=>v.toString(16).padStart(2,"0")).join("");
    if(hash!==payload.sha256)return response({error:"chunk_sha_mismatch"},400);
    payload.rows=JSON.parse(payload.rows_json);delete payload.rows_json;
+   if(!Array.isArray(payload.rows)||payload.rows.length<1||payload.rows.length>2000)return response({error:"invalid_chunk"},400);
+   // Check the signed manifest and current owner before any Storage side effect.
+   const approved=await db`SELECT 1 FROM frt_catalog."FRT_generation" WHERE generation=${generation} AND status='staging' AND run_id=${String(claims.run_id)} AND run_attempt=${Number(claims.run_attempt)} AND manifest->'tables'->${String(payload.table)}->'sha256'->>${Number(payload.chunk)}=${hash}`;
+   if(!approved.length)return response({error:"invalid_chunk_owner_or_hash"},409);
+   await externalizeRows(generation,payload,async(path,n)=>{
+    const usage=(await db`SELECT coalesce(sum((metadata->>'size')::bigint),0)::bigint AS bytes,coalesce(sum((metadata->>'size')::bigint) FILTER(WHERE bucket_id='frt-catalog-blobs' AND name=${path}),0)::bigint AS prior FROM storage.objects`)[0];
+    if(Number(usage.bytes)-Number(usage.prior)+n>900000000)throw Error("FRT private storage capacity guard");
+   });
   }
   const result=await db.begin(async tx=>{
    await tx.unsafe("SET LOCAL statement_timeout='35s'; SET LOCAL lock_timeout='15s'");
    const rows=await tx`SELECT frt_catalog.ingest(${op},${generation},${String(claims.run_id)},${Number(claims.run_attempt)},${tx.json(payload)}::jsonb) AS result`;
    return rows[0].result;
   });
+  if(op==="begin"&&result.status==="staging"){
+   await ensureBucket();
+   const unused=await db`SELECT name FROM storage.objects WHERE bucket_id='frt-catalog-blobs' AND split_part(name,'/',1) NOT IN(SELECT generation FROM frt_catalog."FRT_generation") ORDER BY name LIMIT 500`;
+   await deleteBlobs(unused.map((r:any)=>r.name));
+  }
   return response(result);
  }catch(e){
   const err=e as {code?:string,message?:string};

@@ -1,3 +1,4 @@
+import {restorePayload} from "./blob-storage.ts";
 import postgres from "npm:postgres@3.4.7";
 import {createV10Catalog} from "./catalog-v10-engine.js";
 import {v10Primitives as P} from "./sqlite-catalog.js";
@@ -32,7 +33,7 @@ const normOpts=(v:any,kindOverride?:string)=>{
    words:keyword.trim().split(/\s+/).filter(Boolean).map(P.norm),priceLo,priceHi};
  return {opts,sqlOpts};
 };
-function internalQuery(tx:any,g:string,q:string){
+function internalQuery(tx:any,g:string,q:string,cache:Map<string,Promise<Uint8Array>>){
  // Only SQL built internally by the pinned V10 reader; never any caller SQL.
  if(q.length>50000||!/^SELECT /.test(q)||/[;\x00]/.test(q))throw Error("reader_sql_rejected");
  let changed=false;
@@ -42,15 +43,16 @@ function internalQuery(tx:any,g:string,q:string){
   return 'FROM (SELECT * FROM frt_catalog."FRT_'+t+'" WHERE generation=$1) AS '+t;
  }).replace(/X'([a-f0-9]{32})'/gi,"decode('$1','hex')");
  if(!changed)throw Error("reader_query_rejected");
- return tx.unsafe(query,[g]).then((rows:any[])=>rows.map(row=>{
+ return tx.unsafe(query,[g]).then((rows:any[])=>Promise.all(rows.map(async row=>{
   if(typeof row.payload==="string"){const bin=atob(row.payload);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);row.payload=bytes;}
+  if(row.payload instanceof Uint8Array)row.payload=await restorePayload(row.payload,g,cache);
   for(const key of ["original_cents","effective_cents"])if(typeof row[key]==="string")row[key]=Number(row[key]);
   return row;
- }));
+ })));
 }
-async function loadOverview(tx:any,g:string,meta:any,location:any){
+async function loadOverview(tx:any,g:string,meta:any,location:any,cache:Map<string,Promise<Uint8Array>>){
  const rows=await tx.unsafe("SELECT count(*)::integer stores,coalesce(sum(s.products),0)::integer products,coalesce(sum(s.current_count),0)::integer current,coalesce(sum(s.ref_count),0)::integer ref,coalesce(sum(s.promos),0)::integer promos,coalesce(sum(s.new_stores),0)::integer new_stores,coalesce(sum(s.new_products),0)::integer new_products,coalesce(sum(s.deals),0)::integer deals,coalesce(max(s.max_savings),0) max_savings,count(*) FILTER(WHERE sc.outside_radius)::integer remote FROM frt_catalog.search_scope($1,$2,$3,$4) sc JOIN frt_catalog.\"FRT_geo_scope\" s ON s.generation=$1 AND s.id=sc.store_id",[g,location.latitude,location.longitude,location.radiusKm]);
- const d=Object.fromEntries((await tx.unsafe("SELECT key,payload FROM frt_catalog.\"FRT_dictionary\" WHERE generation=$1 AND key IN ('__metadata','__crawl_batches')",[g])).map((r:any)=>[r.key,P.unpack(r.payload)]));
+ const d=Object.fromEntries(await Promise.all((await tx.unsafe("SELECT key,payload FROM frt_catalog.\"FRT_dictionary\" WHERE generation=$1 AND key IN ('__metadata','__crawl_batches')",[g])).map(async(r:any)=>[r.key,P.unpack(await restorePayload(r.payload,g,cache))])));
  const times=d.__crawl_batches.map((r:any)=>String(r[1]||"")).filter(Boolean);
  if(!times.length)throw Error("missing_batch_times");
  const latest=times.reduce((a:string,b:string)=>a>b?a:b),baseline=times.reduce((a:string,b:string)=>a<b?a:b);
@@ -70,17 +72,17 @@ Deno.serve(async req=>{
    await tx.unsafe("SET LOCAL ROLE frt_catalog_reader; SET LOCAL statement_timeout='25s'; SET LOCAL extra_float_digits=3");
    const pointer=(await tx.unsafe('SELECT generation,batch,sha256 FROM frt_catalog."FRT_release" WHERE singleton'))[0];
    if(!pointer?.generation)return {unavailable:true};
-   const g=pointer.generation;
+   const g=pointer.generation,blobCache=new Map<string,Promise<Uint8Array>>();
    if(body.generation&&body.generation!==g)return {stale:true,generation:g,batch:pointer.batch};
    if(method==="version")return {data:pointer,generation:g,batch:pointer.batch};
    const metaRows=await tx.unsafe('SELECT key,value FROM frt_catalog."FRT_relational_meta" WHERE generation=$1',[g]);
    const meta=Object.fromEntries(metaRows.map((r:any)=>[r.key,JSON.parse(r.value)]));
    if(meta.batch!==pointer.batch||meta.format!=="foodradar-relational-overlay-v10")throw Error("source_batch_mismatch");
    if(["overview","metadata","fastSummary"].includes(method)){
-    const loc=safeLocation(args[0]),data=await loadOverview(tx,g,meta,loc);
+    const loc=safeLocation(args[0]),data=await loadOverview(tx,g,meta,loc,blobCache);
     return {generation:g,batch:pointer.batch,data:method==="metadata"?data.meta:method==="fastSummary"?data.summary:data};
    }
-   const catalog=createV10Catalog({meta,sparse:method!=="searchStoresPage",projectedPairs:async(ids:number[])=>ids.length?await tx.unsafe('SELECT store_id,name_ids,category_ids,price_ids,flags,discount_pct,savings,verified_pct,seen_ids,first_ids FROM frt_catalog."FRT_search_store" WHERE generation=$1 AND store_id=ANY($2::integer[])',[g,ids]):[],query:(q:string)=>internalQuery(tx,g,q),scope:async(loc:any)=>{
+   const catalog=createV10Catalog({meta,sparse:method!=="searchStoresPage",projectedPairs:async(ids:number[])=>ids.length?await tx.unsafe('SELECT store_id,name_ids,category_ids,price_ids,flags,discount_pct,savings,verified_pct,seen_ids,first_ids FROM frt_catalog."FRT_search_store" WHERE generation=$1 AND store_id=ANY($2::integer[])',[g,ids]):[],query:(q:string)=>internalQuery(tx,g,q,blobCache),scope:async(loc:any)=>{
     const rows=await tx.unsafe("SELECT store_id,outside_radius FROM frt_catalog.search_scope($1,$2,$3,$4) ORDER BY store_id",[g,loc.latitude,loc.longitude,loc.radiusKm]);
     return {nearby:rows.filter((r:any)=>!r.outside_radius).map((r:any)=>r.store_id),observed:rows.filter((r:any)=>r.outside_radius).map((r:any)=>r.store_id)};
    }});
