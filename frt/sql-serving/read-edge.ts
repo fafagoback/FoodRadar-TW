@@ -65,7 +65,7 @@ Deno.serve(async req=>{
  try{
   const raw=await req.text();if(raw.length>10000)return reply({error:"request_too_large"},413);
   const body=JSON.parse(raw);const method=String(body.method),args=body.args;
-  if(!Array.isArray(args)||args.length>2||!["version","overview","metadata","fastSummary","searchProductsPage","searchStoresPage","discountCount","packedCurrentProduct","packedHistory"].includes(method))return reply({error:"invalid_method"},400);
+  if(!Array.isArray(args)||args.length>2||!["version","overview","metadata","fastSummary","selectProductsPage","hydrateProductRows","searchProductsPage","searchStoresPage","discountCount","packedCurrentProduct","packedHistory"].includes(method))return reply({error:"invalid_method"},400);
   const result=await db.begin("isolation level repeatable read read only",async tx=>{
    await tx.unsafe("SET LOCAL ROLE frt_catalog_reader; SET LOCAL statement_timeout='25s'");
    const pointer=(await tx.unsafe('SELECT generation,batch,sha256 FROM frt_catalog."FRT_release" WHERE singleton'))[0];
@@ -85,10 +85,19 @@ Deno.serve(async req=>{
     return {nearby:rows.filter((r:any)=>!r.outside_radius).map((r:any)=>r.store_id),observed:rows.filter((r:any)=>r.outside_radius).map((r:any)=>r.store_id)};
    }});
    let data;
-   if(method==="searchProductsPage"||method==="discountCount"){
+   if(method==="hydrateProductRows"){
+    const {opts}=normOpts(args[0]);
+    const entries=args[1];
+    if(!Array.isArray(entries)||entries.length<1||entries.length>8||entries.some(v=>!Array.isArray(v)||v.length!==3||!Number.isSafeInteger(v[0])||v[0]<1||!Number.isSafeInteger(v[1])||v[1]<0||typeof v[2]!=="boolean"))throw Error("invalid_selection");
+    const scopeRows=await tx.unsafe("SELECT store_id,outside_radius FROM frt_catalog.search_scope($1,$2,$3,$4) WHERE store_id=ANY($5::integer[])",[g,opts.location.latitude,opts.location.longitude,opts.location.radiusKm,[...new Set(entries.map(v=>v[0]))]]);
+    const allowed=new Map(scopeRows.map((v:any)=>[v.store_id,v.outside_radius]));
+    if(entries.some(v=>!allowed.has(v[0])||allowed.get(v[0])!==v[2]))throw Error("invalid_selection_scope");
+    const selected=await catalog.hydrateSelected(opts,{total:entries.length,selected:entries});
+    data=selected.rows;
+   }else if(method==="selectProductsPage"||method==="searchProductsPage"||method==="discountCount"){
     const {opts,sqlOpts}=normOpts(args[0],method==="discountCount"?"discounts":undefined);
     const sel=(await tx`SELECT frt_catalog.search_products(${g},${tx.json(sqlOpts)}::jsonb) result`)[0].result;
-    data=method==="discountCount"?sel.total:await catalog.hydrateSelected(opts,sel);
+    data=method==="discountCount"?sel.total:method==="selectProductsPage"?sel:await catalog.hydrateSelected(opts,sel);
    }else if(method==="searchStoresPage"){
     const v=args[0]??{},location=safeLocation(v.location),page=Number(v.page??1),pageSize=Number(v.pageSize??50),keyword=String(v.keyword??""),city=String(v.city??""),sort=String(v.sort??"rating_desc");
     if(!Number.isSafeInteger(page)||page<1||page>120000||!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>50||keyword.length>150||city.length>80||!sorts.has(sort))throw Error("invalid_filter");

@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
+import {loadSQLProductPage} from './catalog-client.js';
 const [source,core,endpoint,out]=process.argv.slice(2);
 const sqlite=new DatabaseSync(source,{readOnly:true});
 const meta=Object.fromEntries(sqlite.prepare('SELECT key,value FROM relational_meta').all().map(r=>[r.key,JSON.parse(r.value)]));
@@ -15,7 +16,7 @@ async function api(method,args,generation=null){
  const start=performance.now();
  const res=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,args,generation}),signal:AbortSignal.timeout(60000)});
  const raw=await res.text();
- if(!res.ok)throw Error('HTTP '+res.status+' '+raw.slice(0,200));
+ if(!res.ok){const e=Error('HTTP '+res.status+' '+raw.slice(0,200));e.status=res.status;throw e;}
  const j=JSON.parse(raw);
  return {...j,ms:Math.round(performance.now()-start),bytes:Buffer.byteLength(raw)};
 }
@@ -57,7 +58,12 @@ for(const [method,args] of tests){
  const label=JSON.stringify({method,args});
  try{
    const start=performance.now(),expected=await makeCatalog()[method](...args),source_ms=Math.round(performance.now()-start);
-   const r=await api(method,args,generation),actual=r.data;
+   const apiStart=performance.now();let r;
+   if(method==='searchProductsPage'){
+     let bytes=0,calls=0;const data=await loadSQLProductPage(async(m,...a)=>{const x=await api(m,a,generation);bytes+=x.bytes;calls++;return x.data;},args[0]);
+     r={data,ms:Math.round(performance.now()-apiStart),bytes,calls};
+   }else r=await api(method,args,generation);
+   const actual=r.data;
    const equal=hash(expected)===hash(actual);
    const result={method,args,passed:equal,source_ms,api_ms:r.ms,response_bytes:r.bytes,expected_total:expected?.total,actual_total:actual?.total,expected_hash:hash(expected),actual_hash:hash(actual)};
    if(!equal){result.expected_ids=expected?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);result.actual_ids=actual?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);}

@@ -10,7 +10,7 @@ const request=async(endpoint,method,args,generation=null)=>{
  if(res.status===409&&value.error==="catalog_version_changed"){
    throw Error("資料版本已更新，請重新整理網站");
  }
- if(!res.ok||!value||!("data" in value))throw Error("SQL 資料讀取失敗："+String(value?.error||res.status));
+ if(!res.ok||!value||!("data" in value)){const error=Error("SQL 資料讀取失敗："+String(value?.error||res.status));error.status=res.status;throw error;}
  return value;
 };
 async function get(){
@@ -36,6 +36,34 @@ async function get(){
  return selected;
 }
 const call=async(method,...args)=>(await get()).call(method,...args);
+// Shared by the production browser and the acceptance tests. SQL selects the
+// complete ordered page once; small detail groups avoid Edge CPU/RAM limits.
+// Failed groups split only on transient resource errors. Never render partial pages.
+export async function loadSQLProductPage(invoke,opts={}){
+ const selection=await invoke("selectProductsPage",opts);
+ const rows=selection.selected,total=selection.total;
+ const size=Math.min(50,Math.max(1,Math.floor(Number(opts.pageSize)||50)));
+ const page=Math.max(1,Math.floor(Number(opts.page)||1));
+ if(!Array.isArray(rows)||!Number.isSafeInteger(total)||total<0||rows.length!==Math.min(size,Math.max(0,total-(page-1)*size)))throw Error("SQL page selection mismatch");
+ const groups=[];for(let i=0;i<rows.length;i+=8)groups.push(rows.slice(i,i+8));
+ async function hydrate(group){
+  try{
+   const result=await invoke("hydrateProductRows",opts,group);
+   if(!Array.isArray(result)||result.length!==group.length)throw Error("SQL detail count mismatch");
+   return result;
+  }catch(e){
+   if(group.length===1||![408,429,502,503,504,546].includes(e.status))throw e;
+   const mid=Math.ceil(group.length/2);
+   const left=await hydrate(group.slice(0,mid)),right=await hydrate(group.slice(mid));
+   return left.concat(right);
+  }
+ }
+ const output=new Array(groups.length);
+ let cursor=0;
+ // Cap concurrent requests to avoid saturating shared free-tier database.
+ await Promise.all(Array.from({length:Math.min(3,groups.length)},async()=>{for(;;){const i=cursor++;if(i>=groups.length)return;output[i]=await hydrate(groups[i]);}}));
+ return {rows:output.flat(),total,hasNext:page*size<total};
+}
 export const scopedOverview=location=>call("overview",location);
 export const frScopedOverview=scopedOverview;
 export const metadata=location=>call("metadata",location);
@@ -46,7 +74,7 @@ export const packedCurrentProduct=(a,b)=>call("packedCurrentProduct",a,b);
 export const packedHistory=(a,b)=>call("packedHistory",a,b);
 export async function searchProductsPage(opts={}){
  const {onCount,shouldCount,...safe}=opts;
- const value=await call("searchProductsPage",safe);
+ const value=await loadSQLProductPage(call,safe);
  if(typeof onCount==="function"&&(!shouldCount||shouldCount()))onCount(value.total);
  return value;
 }
