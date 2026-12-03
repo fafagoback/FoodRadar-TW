@@ -66,7 +66,7 @@ for(const [method,args] of tests){
    const actual=r.data;
    const equal=hash(expected)===hash(actual);
    const result={method,args,passed:equal,source_ms,api_ms:r.ms,response_bytes:r.bytes,expected_total:expected?.total,actual_total:actual?.total,expected_hash:hash(expected),actual_hash:hash(actual)};
-   if(!equal){result.expected_ids=expected?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);result.actual_ids=actual?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);}
+   if(!equal){const diffs=[];for(let i=0;i<Math.min(expected?.rows?.length||0,actual?.rows?.length||0)&&diffs.length<8;i++){const a=expected.rows[i],b=actual.rows[i];for(const k of new Set([...Object.keys(a),...Object.keys(b)])){if(hash(a[k]??null)!==hash(b[k]??null)){diffs.push({row:i,field:k,expected:a[k],actual:b[k]});if(diffs.length>=8)break;}}}result.differences=diffs;result.expected_ids=expected?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);result.actual_ids=actual?.rows?.slice(0,3).map(x=>[x.store_uuid,x.product_uuid]);}
    results.push(result);console.log("FRT_SQL_PARITY="+JSON.stringify(result));
  }catch(e){results.push({method,args,passed:false,error:String(e.message||e)});console.log("FRT_SQL_PARITY_ERROR",label,String(e.message||e));}
  fs.writeFileSync(path.join(out,"sql-api-parity.json"),JSON.stringify({batch:v.batch,generation,results},null,2));
