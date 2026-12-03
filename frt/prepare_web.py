@@ -34,7 +34,7 @@ def main():
         shutil.copy2(checkout/"tests"/"web_session_restore.cjs", ROOT/"tests"/"web_session_restore.cjs")
         (ROOT/"scripts").mkdir(exist_ok=True)
         shutil.copy2(checkout/"scripts"/"configure_sqlite_site.py", ROOT/"scripts"/"configure_sqlite_site.py")
-        version_core="69e57fbb7a50930259d6b197e3cf8554c689bfbf"
+        version_core="8ff6a469a6843b8b883cd03daa4cfc529dbb5f85"
         subprocess.run(["git","-C",str(checkout),"fetch","-q","--depth=1","https://github.com/fafagoback/FoodRadar.git",version_core],check=True)
         (ROOT/"scripts"/"build_sqlite_site_version.py").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",version_core+":scripts/build_sqlite_site_version.py"]))
         # Publication receipt helper follows the pinned pipeline core, not the web layout revision.
