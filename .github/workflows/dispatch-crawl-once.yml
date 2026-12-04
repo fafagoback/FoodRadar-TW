@@ -1,0 +1,24 @@
+name: FRT｜單次發送正式爬蟲
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/dispatch-crawl-once.yml']
+permissions:
+  contents: read
+  actions: write
+jobs:
+  dispatch:
+    if: ${{ contains(github.event.head_commit.message, '[frt-dispatch-20261204]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 發送正式 01，不重複啟動
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          active=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/crawl.yml/runs?branch=main&per_page=100" --jq '[.workflow_runs[]|select(.status != "completed")] | length')
+          if [[ "$active" != 0 ]]; then
+            echo "Existing active 01 run; no duplicate dispatch."
+            exit 1
+          fi
+          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl -f db_mode=auto
