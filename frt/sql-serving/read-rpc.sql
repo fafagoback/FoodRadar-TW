@@ -13,9 +13,12 @@ BEGIN
  SELECT coalesce(jsonb_object_agg(x->>0,x->1),'{}'::jsonb) INTO m FROM jsonb_array_elements(frt_native_codec.j(frt_catalog.native_dict(g,'__metadata'))) x;
  times:=frt_native_codec.j(frt_catalog.native_dict(g,'__crawl_batches'));
  SELECT max((x->>1) COLLATE "C"),min((x->>1) COLLATE "C") INTO latest,baseline FROM jsonb_array_elements(times) x WHERE coalesce(x->>1,'')<>'';
- SELECT coalesce(jsonb_agg(d0 ORDER BY d0),'[]'::jsonb) INTO days FROM (SELECT DISTINCT left(x->>1,10) AS d0 FROM jsonb_array_elements(times) x WHERE coalesce(x->>1,'')<>'') q;
  IF latest IS NULL THEN RAISE EXCEPTION 'missing_batch_times';END IF;
- RETURN jsonb_build_object('meta',m||jsonb_build_object('application','FoodRadar','latest_batch',batch0,'latest_processed_at',latest,'baseline_processed_at',baseline,'seven_day_verified_dates',days,'seven_day_history_incomplete',false,
+ SELECT coalesce(jsonb_agg(d0 ORDER BY d0),'[]'::jsonb) INTO days FROM (
+  SELECT DISTINCT left(x->>1,10) AS d0 FROM jsonb_array_elements(times) x
+  WHERE coalesce(x->>1,'')<>'' AND left(x->>1,10)::date BETWEEN left(latest,10)::date-6 AND left(latest,10)::date
+ ) q;
+ RETURN jsonb_build_object('meta',m||jsonb_build_object('application','FoodRadar','latest_batch',batch0,'latest_processed_at',latest,'baseline_processed_at',baseline,'seven_day_verified_dates',days,'seven_day_history_incomplete',jsonb_array_length(days)<7,
  'source_counts',jsonb_build_object('stores',c.stores,'products',c.products),'published_searchable_products',c.products,'published_searchable_stores',c.stores,'active_products',c.products,'current_verified_products',c.current_count,'active_comparable_products',c.ref_count,'seven_day_reference_products',c.ref_count,'active_platform_promotions',c.promos,'remote_observed_stores',c.remote,'delivery_observation_batch',batch0),
  'summary',jsonb_build_object('stores',c.new_stores,'newProducts',c.new_products,'promotions',c.promos,'maxSavings',c.max_savings,'deals',c.deals));
 END $fn$;
@@ -25,7 +28,7 @@ DECLARE result jsonb;tokens bytea:=frt_catalog.native_dict(g,'__tokens');p int:=
 BEGIN
  WITH chosen AS MATERIALIZED (
  SELECT s.id,s.name_rank,coalesce(s.rating,0) rating,coalesce(s.review_count,0) reviews,sc.outside_radius,
- frt_catalog.native_store(g,s.id,tokens) card
+ CASE WHEN sort0 IN ('new_asc','new_desc','items_asc','items_desc') THEN frt_catalog.native_header(g,s.id) END header
  FROM frt_catalog.search_scope(g,(o->>'a')::float8,(o->>'b')::float8,(o->>'r')::float8) sc
  JOIN frt_catalog."FRT_geo_scope" gs ON gs.generation=g AND gs.id=sc.store_id
  JOIN frt_catalog."FRT_relational_stores" s ON s.generation=g AND s.id=sc.store_id
@@ -36,17 +39,17 @@ BEGIN
  SELECT *,row_number() OVER(ORDER BY
  CASE WHEN sort0 IN ('name_asc','store_name_asc') THEN name_rank END ASC,
  CASE WHEN sort0='store_name_desc' THEN name_rank END DESC,
- CASE WHEN sort0='new_asc' THEN card->>'first_seen' END ASC NULLS LAST,
- CASE WHEN sort0='new_desc' THEN card->>'first_seen' END DESC NULLS LAST,
- CASE WHEN sort0='items_asc' THEN (card->>'total_menu_items')::int END ASC,
- CASE WHEN sort0='items_desc' THEN (card->>'total_menu_items')::int END DESC,
+ CASE WHEN sort0='new_asc' THEN frt_catalog.native_token(tokens,'ts',(header->>1)::int) END ASC NULLS LAST,
+ CASE WHEN sort0='new_desc' THEN frt_catalog.native_token(tokens,'ts',(header->>1)::int) END DESC NULLS LAST,
+ CASE WHEN sort0='items_asc' THEN (header->>3)::int END ASC,
+ CASE WHEN sort0='items_desc' THEN (header->>3)::int END DESC,
  CASE WHEN sort0='reviews_asc' THEN reviews END ASC,
  CASE WHEN sort0='reviews_desc' THEN reviews END DESC,
  CASE WHEN sort0='rating_asc' THEN rating END ASC,
  CASE WHEN sort0='rating_desc' THEN rating END DESC,
  CASE WHEN sort0 IN ('rating_asc','rating_desc') THEN reviews END DESC,id) rn FROM chosen
  )
- SELECT jsonb_build_object('total',(SELECT count(*) FROM chosen),'rows',coalesce(jsonb_agg(frt_catalog.native_evidence(card,o,outside_radius,batch0) ORDER BY rn),'[]'::jsonb),'hasNext',p::bigint*n<(SELECT count(*) FROM chosen))
+ SELECT jsonb_build_object('total',(SELECT count(*) FROM chosen),'rows',coalesce(jsonb_agg(frt_catalog.native_evidence(frt_catalog.native_store(g,id,tokens),o,outside_radius,batch0) ORDER BY rn),'[]'::jsonb),'hasNext',p::bigint*n<(SELECT count(*) FROM chosen))
  INTO result FROM numbered WHERE rn>(p-1)::bigint*n AND rn<=p::bigint*n;
  RETURN result;
 END $fn$;
@@ -79,10 +82,10 @@ BEGIN
   OR sort0 NOT IN ('price_asc','price_desc','discount_asc','discount_desc','savings_asc','savings_desc','rating_asc','rating_desc','new_asc','new_desc','promo_first','promo_only','name_asc','store_name_asc','store_name_desc','product_name_asc','product_name_desc','items_asc','items_desc','reviews_asc','reviews_desc') THEN RAISE EXCEPTION 'invalid_filter';END IF;
   IF kind0 IN ('global','newProducts') AND pr IN ('0-100','100-200','200-500','500-') THEN lo:=split_part(pr,'-',1)::bigint*100;hi:=nullif(split_part(pr,'-',2),'')::bigint*100;END IF;
   o:=jsonb_build_object('a',a,'b',b,'r',r,'kind',kind0,'sort',sort0,'page',p,'pageSize',n,'city',coalesce(v->>'city',''),'category',coalesce(v->>'category',''),'promoType',coalesce(v->>'promoType',''),'minDiscount',coalesce(nullif((v->>'minDiscount')::float8,0),30),'minSavings',coalesce((v->>'minSavings')::float8,0),'priceLo',lo,'priceHi',hi,'newOnly',coalesce((v->>'newOnly')::boolean,true),
-  'words',to_jsonb(regexp_split_to_array(lower(normalize(trim(kw),NFKC)),'\s+')));
+  'words',CASE WHEN trim(kw)='' THEN '[]'::jsonb ELSE to_jsonb(regexp_split_to_array(lower(normalize(trim(kw),NFKC)),'\s+')) END);
   IF (o->>'minDiscount')::float8 NOT BETWEEN 0 AND 100 OR (o->>'minSavings')::float8 NOT BETWEEN 0 AND 100000000 THEN RAISE EXCEPTION 'invalid_discount';END IF;
   IF method IN ('overview','metadata','fastSummary') THEN data:=frt_catalog.native_overview(g,o,ptr.batch);IF method='metadata' THEN data:=data->'meta';ELSIF method='fastSummary' THEN data:=data->'summary';END IF;
-  ELSIF method='discountCount' THEN data:=frt_catalog.search_products(g,o)->'total';
+  ELSIF method='discountCount' THEN data:=frt_catalog.search_products(g,o||'{"countOnly":true,"sort":"count_only"}'::jsonb)->'total';
   ELSIF method='searchStoresPage' THEN data:=frt_catalog.native_stores_page(g,o,ptr.batch);
   ELSE data:=frt_catalog.native_products(g,o);END IF;
  END IF;

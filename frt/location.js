@@ -118,29 +118,16 @@ function initFRTLocation(){
     if(header)header.textContent=message;
   }
   let changing=false;
-  function apply(next){
+  async function apply(next){
     if(changing||frtLoading||!next.enabled||!valid(next.latitude,next.longitude,next.radiusKm))return;
-    // A deliberate search always starts a new document/SQLite worker and
-    // fetches the latest HF pointer, even for the exact same coordinates.
     changing=true;
     feedback('');
     APP_STATE.locationFilter=next;
     saveLocation(next);
     sync();
-    try{
-      const stored=JSON.parse(sessionStorage.getItem(tabKey)||'null');
-      if(!stored||stored.latitude!==next.latitude||stored.longitude!==next.longitude||stored.radiusKm!==next.radiusKm)
-        throw Error('Location session unavailable');
-    }catch(error){
-      changing=false;
-      feedback('瀏覽器無法儲存本次搜尋位置，請允許網站儲存後再試。');
-      const visible=document.getElementById('frt-load-status');
-      if(visible)visible.textContent='無法開始搜尋：請允許瀏覽器網站儲存。';
-      return;
-    }
-    markDashboardLoading();
-    frtBeginLoading();
-    window.location.reload();
+    try{await frtRefreshDashboardScope();}
+    catch(error){showDatabaseUnavailable(error);}
+    finally{changing=false;}
   }
   form.addEventListener('submit',e=>{
     e.preventDefault();

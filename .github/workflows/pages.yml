@@ -3,6 +3,10 @@ run-name: 'FRT 02｜網站部署｜#${{ github.run_number }}'
 on:
   workflow_dispatch:
     inputs:
+      promote_release:
+        description: '明確要求才更新 release 與驗收正式站'
+        type: boolean
+        default: false
       source_run_id:
         description: '01 正式爬蟲與 DB Run ID（留空只部署網站）'
         type: string
@@ -130,7 +134,7 @@ jobs:
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
           BASE_URL=https://fafagoback.github.io/FoodRadar-TW/ SCREENSHOT_DIR=screenshots/test node frt/tests/pages_live_smoke.cjs
       - name: 將已部署的 main 網站發布 release
-        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        if: ${{ steps.sql_ready.outputs.ready == 'true' && inputs.promote_release == true }}
         run: |
           set -euo pipefail
           git fetch origin release
@@ -144,7 +148,7 @@ jobs:
           git push origin "$new:refs/heads/release"
           echo "FRT_RELEASE_PROMOTED=$new"
       - name: 驗收正式網站確實向 SB 查詢商品與走勢
-        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        if: ${{ steps.sql_ready.outputs.ready == 'true' && inputs.promote_release == true }}
         run: |
           export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
@@ -157,7 +161,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-      - name: 記錄兩個正式網站實際使用的新版資料庫
+      - name: 記錄已驗證網站使用的新版資料庫
         id: verified_release
         if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         run: |

@@ -258,6 +258,46 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     if sql_serving.get("enabled") is True:
         shutil.copy2(ROOT/"frt/sql-serving/catalog-client.js",web/"frt-sql-client.js")
         edit(web/"app.js","'./catalog-v10-client.js'","'./frt-sql-client.js'")
+        with (web/"app.js").open("a",encoding="utf-8") as app:
+            app.write(r'''
+let frtScopeRefresh=null;
+let frtPendingGeneration=null;
+let frtRetriedGeneration=null;
+async function frtRefreshDashboardScope(){
+  if(frtScopeRefresh)return frtScopeRefresh;
+  frtScopeRefresh=(async()=>{
+    ++storeSearchSequence;++discountsSearchSequence;++newProductsSearchSequence;
+    ++promotionsRequestSequence;++globalSearchSequence;
+    if(typeof hidePriceHistoryModal==='function')hidePriceHistoryModal();
+    for(const field of ['discountsPage','storesPage','productsPage','promosPage','globalPage'])APP_STATE[field]=1;
+    for(const field of ['discounts','filteredStores','filteredProducts','filteredPromotions','globalProducts'])APP_STATE[field]=[];
+    APP_STATE.loadedTabs.clear();
+    markDashboardLoading();
+    const client=await getCatalogClient();
+    client.resetGeneration();
+    const active=APP_STATE.currentTab;
+    const ok=await startDashboard();
+    if(ok!==true)return false;
+    frtShowDataNotice(null);
+    const loaders={'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts};
+    if(loaders[active] && await loaders[active](1)===true)APP_STATE.loadedTabs.add(active);
+    return true;
+  })().finally(()=>{frtScopeRefresh=null;});
+  return frtScopeRefresh;
+}
+window.addEventListener('frt-catalog-generation-changed',event=>{
+  const generation=event.detail;
+  if(!generation||generation===frtRetriedGeneration||generation===frtPendingGeneration)return;
+  frtPendingGeneration=generation;
+  const refresh=()=>{
+    if(frtLoading||frtScopeRefresh){setTimeout(refresh,100);return;}
+    frtPendingGeneration=null;
+    frtRetriedGeneration=generation;
+    frtRefreshDashboardScope().catch(error=>showDatabaseUnavailable(error));
+  };
+  setTimeout(refresh,0);
+});
+''')
         with (web/"config.js").open("a",encoding="utf-8") as cfg_file:
             cfg_file.write("\nObject.assign(window.UBER_RADAR_CONFIG,"+json.dumps({"FRT_SQL_ENABLED":True,"FRT_SQL_ENDPOINT":sql_serving["endpoint"]})+");\n")
     print("FRT shared FR web revision:",SHA)

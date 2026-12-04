@@ -2,6 +2,8 @@
  * No HF reads; a document is pinned to the selected SQL generation.
  */
 let selected;
+let epoch=0;
+export function resetGeneration(){epoch++;selected=null;}
 const cfg=()=>window.UBER_RADAR_CONFIG||{};
 const request=async(endpoint,method,args,generation=null)=>{
  const url=new URL(endpoint);
@@ -9,13 +11,14 @@ const request=async(endpoint,method,args,generation=null)=>{
    body:JSON.stringify({method,args,generation}),cache:"no-store",signal:AbortSignal.timeout(method==="version"?7000:45000)});
  const value=await res.json();
  if(value.error==="catalog_version_changed"){
-   throw Error("資料版本已更新，請重新整理網站");
+   const error=Error("資料版本已更新，正在重新取得資料");
+   error.generation=value.generation;throw error;
  }
  if(!res.ok||!value||!("data" in value)){const error=Error("SQL 資料讀取失敗："+String(value?.error||res.status));error.status=res.status;throw error;}
  return value;
 };
 async function get(){
- if(!selected)selected=(async()=>{
+ if(!selected){const current=epoch;selected=(async()=>{
    const endpoint=cfg().FRT_SQL_ENDPOINT;
    if(cfg().FRT_SQL_ENABLED===true&&/^https:\/\/[a-z0-9]+\.supabase\.co\/rest\/v1\/rpc\/frt_catalog_read_rpc$/.test(endpoint||"")){
      try{
@@ -23,18 +26,24 @@ async function get(){
        const generation=version.generation;
        if(!/^\d{14}_[a-f0-9]{16}$/.test(generation||""))throw Error("SQL generation unavailable");
        if(version.data.reader_format!=="native-indexed-v2")throw Error("Unexpected SQL reader format");
+       if(current!==epoch)throw Error("Obsolete SQL request");
        window.__FRT_SQL_RELEASE__={generation,batch:version.batch,sha256:version.data.sha256,reader_format:version.data.reader_format};
        window.__FR_SQLITE_RELEASE__={batch:version.batch};
        window.__FR_SQLITE_POINTER_META__={batch:version.batch,sha256:version.data.sha256,generation,backend:"supabase"};
        return {kind:"sql",call:async(method,...args)=>{
-         const value=await request(endpoint,method,args,generation);
-         if(value.generation!==generation)throw Error("SQL version mismatch");
-         return value.data;
+         try{
+           const value=await request(endpoint,method,args,generation);
+           if(current!==epoch||value.generation!==generation)throw Error("Obsolete SQL request");
+           return value.data;
+         }catch(error){
+           if(current===epoch&&error.generation)window.dispatchEvent(new CustomEvent('frt-catalog-generation-changed',{detail:error.generation}));
+           throw error;
+         }
        }};
      }catch(error){throw error;}
    }
    throw Error("FRT SQL endpoint is not configured");
- })().catch(e=>{selected=null;throw e;});
+ })().catch(e=>{if(current===epoch)selected=null;throw e;});}
  return selected;
 }
 const call=async(method,...args)=>(await get()).call(method,...args);
