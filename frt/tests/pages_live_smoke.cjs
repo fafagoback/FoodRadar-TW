@@ -9,7 +9,7 @@ async function waitForVersion(){
  for(let i=0;i<90;i++){
   try{
    const r=await fetch(BASE+'version.json?live='+Date.now(),{headers:{'Cache-Control':'no-cache'},signal:AbortSignal.timeout(15000)});
-   if(r.ok){const v=await r.json();if(v.storage==='supabase-sql'&&v.data_revision==='supabase-sql-v1'&&v.batch<=EXPECTED)return v;
+   if(r.ok){const v=await r.json();if(v.storage==='supabase-sql'&&v.data_revision==='supabase-sql-v2'&&v.generation===GENERATION)return v;
     console.log('FRT_SITE_WAIT',BASE,v.storage,v.batch,EXPECTED);}
   }catch(e){console.log('FRT_SITE_WAIT',BASE,String(e).slice(0,150));}
   await pause(5000);
@@ -23,11 +23,12 @@ async function main(){
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
  const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1,locale:'zh-TW'});
  page.setDefaultTimeout(120000);
- const errors=[],hf=[],observed=[];
+ const errors=[],hf=[],observed=[],edge=[];
+ page.on('request',r=>{if(r.url().includes('/functions/v1/'))edge.push(r.url());});
  page.on('pageerror',e=>errors.push(String(e.message).slice(0,300)));
  page.on('request',req=>{if(/huggingface\.co\/.*\/DB\/|hf\.co\/.*\/DB\//.test(req.url()))hf.push(req.url());});
  page.on('response',async r=>{
-  if(!r.url().includes('/functions/v1/frt-catalog')||r.request().method()!=='POST')return;
+  if(!r.url().includes('/rest/v1/rpc/frt_catalog_read_rpc')||r.request().method()!=='POST')return;
   try{const req=r.request().postDataJSON(),j=await r.json();observed.push({method:req.method,ok:r.ok(),generation:j.generation,total:j.data?.total,rows:Array.isArray(j.data)?j.data.length:undefined});}catch(e){}
  });
  try{
@@ -53,10 +54,10 @@ async function main(){
   await page.waitForFunction(()=>{const modal=document.getElementById('price-history-modal'),body=document.getElementById('modal-history-tbody');return modal&&!modal.classList.contains('hidden')&&body&&body.textContent.trim()&&!/載入|讀取|計算中/.test(body.textContent);},null,{timeout:180000});
   await page.screenshot({path:DIR+'/history.png',fullPage:true});
   await pause(600);
-  for(const method of ['version','overview','selectProductsPage','hydrateProductRows','packedCurrentProduct','packedHistory']){
+  for(const method of ['version','overview','searchProductsPage','packedCurrentProduct','packedHistory']){
    if(!observed.some(r=>r.method===method&&r.ok&&r.generation===GENERATION))throw Error('Missing successful browser SQL method '+method);
   }
-  if(hf.length)throw Error('Browser unexpectedly read HF website DB');
+  if(hf.length||edge.length)throw Error('Browser unexpectedly read HF or Edge Function');
   if(!products)throw Error('No visible real products');
   const report={status:'PASS',url:BASE,batch:EXPECTED,generation:GENERATION,version,visible_products:products,observed,hf,errors};
   await fs.writeFile(DIR+'/report.json',JSON.stringify(report,null,2));

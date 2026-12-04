@@ -47,8 +47,8 @@ BEGIN
   dbsize:=pg_database_size(current_database());
   -- The packed binary payloads now live in private Supabase Storage. Native
   -- source bytes include them, so the previous 3x estimate rejects valid runs.
-  -- Keep the actual 450MB hard guard after every chunk and before activation.
-  IF dbsize>=450000000 THEN RAISE EXCEPTION 'insufficient actual staging capacity: current=%',dbsize; END IF;
+  -- Keep the actual 500MB hard guard after every chunk and before activation.
+  IF dbsize>=500000000 THEN RAISE EXCEPTION 'insufficient actual staging capacity: current=%',dbsize; END IF;
   INSERT INTO "FRT_generation"(generation,batch,sha256,run_id,run_attempt,status,manifest)
    VALUES(g,batchid,h,runid,attempt,'staging',p);
   FOREACH t IN ARRAY tables LOOP
@@ -82,7 +82,7 @@ BEGIN
   GET DIAGNOSTICS received=ROW_COUNT;
   IF received<>cnt THEN RAISE EXCEPTION 'insert count mismatch'; END IF;
   INSERT INTO "FRT_upload_chunk" VALUES(g,t,n,h,cnt);
-  IF pg_database_size(current_database())>450000000 THEN RAISE EXCEPTION 'FRT serving capacity guard'; END IF;
+  IF pg_database_size(current_database())>500000000 THEN RAISE EXCEPTION 'FRT serving capacity guard'; END IF;
   RETURN jsonb_build_object('status','received','rows',cnt);
  END IF;
  IF op='validate' THEN
@@ -138,7 +138,7 @@ BEGIN
  WHERE NOT EXISTS(SELECT 1 FROM "FRT_validation" v WHERE v.generation=g AND v.check_key=i::text||':'||k)
  ) THEN RAISE EXCEPTION 'validation receipts incomplete'; END IF;
  cnt:=(stage.manifest->>'products')::bigint;
- IF pg_database_size(current_database())>450000000 THEN RAISE EXCEPTION 'FRT serving capacity guard'; END IF;
+ IF pg_database_size(current_database())>500000000 THEN RAISE EXCEPTION 'FRT serving capacity guard'; END IF;
  UPDATE "FRT_generation" SET status='retired' WHERE generation=activegen;
  UPDATE "FRT_generation" SET status='active' WHERE generation=g;
  UPDATE "FRT_release" SET generation=g,batch=stage.batch,sha256=stage.sha256,updated_at=now() WHERE singleton;

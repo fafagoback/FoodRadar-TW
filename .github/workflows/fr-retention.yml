@@ -9,6 +9,10 @@ on:
         description: '02 網站部署 Run ID（留空為獨立清理）'
         type: string
         required: false
+      db_only:
+        description: '只刪除已退役的 HF DB/ 網站資料，不動 Raw、State 或 Artifact'
+        type: boolean
+        default: false
       dry_run:
         description: '只盤點，不刪除'
         type: boolean
@@ -30,10 +34,16 @@ jobs:
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: 使用釘選 FR 共同核心
         run: python3 frt/bootstrap.py
       - name: 清理前統一安全檢查
@@ -41,6 +51,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FRT_DRY_RUN: ${{ inputs.dry_run || false }}
+          FRT_DB_ONLY: ${{ inputs.db_only || false }}
           REQUIRED_CLEANUP: ${{ inputs.source_run_id != '' }}
         run: |
           python3 - <<'PY'
@@ -49,7 +60,8 @@ jobs:
           sys.path.insert(0,"scripts")
           from cleanup_artifacts import active_crawl,active_deploy,api,jobs_for
           dry=os.environ["FRT_DRY_RUN"]=="true"
-          busy=not dry and (active_crawl() or active_deploy())
+          db_only=os.environ['FRT_DB_ONLY']=='true'
+          busy=not dry and (active_deploy() or (not db_only and active_crawl()))
           recent=False
           if not dry and not busy and os.environ["GITHUB_EVENT_NAME"]=="schedule":
               cutoff=datetime.now(timezone.utc)-timedelta(hours=12)
@@ -65,19 +77,19 @@ jobs:
           allowed=not busy and not recent
           with open(os.environ["GITHUB_OUTPUT"],"a") as f:
               f.write("allowed="+str(allowed).lower()+"\n")
-          if busy and os.environ["REQUIRED_CLEANUP"]=="true":
+          if busy and (db_only or os.environ["REQUIRED_CLEANUP"]=="true"):
               raise RuntimeError("Active 01/02; required cleanup cannot proceed")
           PY
       - name: 安裝 HF 清理所需套件
         if: ${{ steps.safety.outputs.allowed == 'true' }}
         run: python3 -m pip install -r requirements-retention.txt
       - name: 刪除已廢止 build-db 和臨時 Workflow 的舊執行紀錄
-        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true && inputs.db_only != true }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/prune_legacy_fr_workflows.py
       - name: 清理歷史 Artifact 並產生中文報告
-        if: ${{ steps.safety.outputs.allowed == 'true' }}
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.db_only != true }}
         env:
           GH_TOKEN: ${{ github.token }}
           FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
@@ -89,12 +101,12 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           FRT_ALLOW_HISTORY_SQUASH: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_history_squash == true }}
           FRT_DRY_RUN: ${{ inputs.dry_run || false }}
+          FRT_DB_ONLY: ${{ inputs.db_only || false }}
         run: |
-          if [[ "$FRT_DRY_RUN" == true ]]; then
-            python frt/sql-serving/cleanup.py
-          else
-            python frt/sql-serving/cleanup.py --apply
-          fi
+          args=()
+          [[ "$FRT_DRY_RUN" == true ]] || args+=(--apply)
+          [[ "$FRT_DB_ONLY" != true ]] || args+=(--db-only)
+          python frt/sql-serving/cleanup.py "${args[@]}"
       - name: 確認本次清理確實完成
         if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
         run: echo '03 完成受保護的清理，保留 SB 正式資料、State 和 60 天 Raw。' >> "$GITHUB_STEP_SUMMARY"

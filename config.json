@@ -13,7 +13,7 @@
   "sql_serving": {
     "enabled": true,
     "project_ref": "fanffwnhkxpfhttylntw",
-    "endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog",
-    "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/functions/v1/frt-catalog-publish"
+    "endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_read_rpc",
+    "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc"
   }
 }

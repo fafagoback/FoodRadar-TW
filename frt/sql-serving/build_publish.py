@@ -24,7 +24,9 @@ def main():
         (core/'web/vendor').mkdir(exist_ok=True)
         (core/'web/vendor/catalog-codecs.mjs').write_text('export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n')
         run('node','--max-old-space-size=4096',str(ROOT/'frt/sql-serving/project.mjs'),str(src),str(core),str(out))
-        run(sys.executable,str(ROOT/'frt/sql-serving/publish.py'),str(src),str(out),'--endpoint',s['publish_endpoint'])
+        converted=Path(temp)/'native-sql'
+        run(sys.executable,str(ROOT/'frt/sql-serving/sql_native_layout.py'),str(src),str(converted))
+        run(sys.executable,str(ROOT/'frt/sql-serving/publish.py'),str(converted),str(out))
         report=ROOT/'data/frt-release/sql-publish-report.json';report.parent.mkdir(parents=True,exist_ok=True)
         report.write_bytes((out/'sql-publish-report.json').read_bytes())
 if __name__=='__main__':main()

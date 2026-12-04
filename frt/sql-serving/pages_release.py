@@ -7,8 +7,9 @@ def main():
     p=argparse.ArgumentParser();p.add_argument("--source-report",type=Path,required=True);p.add_argument("--check-state",action="store_true");a=p.parse_args()
     settings=json.loads((ROOT/"config.json").read_text());cfg=settings["sql_serving"]
     if cfg.get("enabled") is not True:raise ValueError("SQL cutover has not been enabled")
-    req=Request(cfg["endpoint"],data=b'{"method":"version","args":[]}',headers={"Content-Type":"application/json","Cache-Control":"no-store"})
+    req=Request(cfg["endpoint"],data=b'{"method":"version","args":[]}',headers={"Content-Type":"application/json","Cache-Control":"no-store","apikey":"sb_publishable_fsrieSLUXlq-_WDpPY9K_w_eO-dN_jT"})
     with urlopen(req,timeout=30) as r:meta=json.load(r)["data"]
+    if meta.get("reader_format")!="native-indexed-v2":raise ValueError("Native SQL reader not active")
     batch,sha,gen=meta["batch"],meta["sha256"],meta["generation"]
     if not re.fullmatch(r"\d{14}",batch) or not re.fullmatch(r"[a-f0-9]{64}",sha) or gen!=batch+"_"+sha[:16]:raise ValueError("Invalid active SQL release")
     if a.check_state:
@@ -32,8 +33,8 @@ def main():
     html.write_text(s.replace("__FOODRADAR_RELEASE__",version))
     tag=version_assets(web)
     (web/"version.json").write_text(json.dumps({"asset_hash":tag,"version":version,"batch":batch,
-        "commit":commit,"db_sha256":sha,"generation":gen,"data_revision":"supabase-sql-v1",
-        "storage":"supabase-sql","reader_formats":["foodradar-supabase-sql-v1"]},ensure_ascii=False))
+        "commit":commit,"db_sha256":sha,"generation":gen,"data_revision":"supabase-sql-v2",
+        "storage":"supabase-sql","reader_formats":["foodradar-supabase-sql-v2"]},ensure_ascii=False))
     if a.check_state:
         with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("ready=true\n")
 if __name__=="__main__":main()

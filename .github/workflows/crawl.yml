@@ -1,19 +1,10 @@
-# 與 FR 相同：01 爬蟲 + DB；02 網站；03 清理。push 僅離線驗證、不呼叫 UE。
+# 01 爬蟲＋DB；02 網站；03 清理。僅手動或既有正式排程。
 name: FRT 01｜資料爬取與更新
-run-name: 'FRT 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
+run-name: 'FRT 01｜${{ inputs.mode || ''crawl'' }}｜#${{ github.run_number }}'
 on:
   push:
-    paths:
-      - 'config.json'
-      - 'frt/bootstrap.py'
-      - 'frt/national_discovery.py'
-      - 'frt/tests/**'
-      - '.github/workflows/crawl.yml'
-      - '.github/workflows/fr-retention.yml'
-      - '.github/workflows/pages.yml'
-      - 'frt/test_workflow_parity.py'
-      - 'frt/hf_inventory.py'
-      - 'frt/tests/pages_live_smoke.cjs'
+    branches: [main]
+    paths: ['frt/sql-serving/native_cutover_once.py']
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -48,16 +39,41 @@ permissions:
   actions: write
   id-token: write
 concurrency:
-  group: ${{ github.event_name == 'push' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  group: ${{ inputs.mode == 'verify' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
+  cancel-in-progress: ${{ inputs.mode == 'verify' }}
 env:
   FR_DISCOVERY_SCOPE: custom
   FR_QUEUE_BACKEND: sb
   FR_POOL_RESUME_RUN: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
 jobs:
+  native_cutover_once:
+    name: FRT 新資料庫一次性正式切換（不重新爬取）
+    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[frt-native-cutover]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: foodradar-database-publisher
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install 'huggingface_hub>=0.30,<2' requests zstandard msgpack
+      - name: 將已實測的完整資料直接發布 SB 並更新 State 憑證
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python -u frt/sql-serving/native_cutover_once.py
+      - name: 部署正式網站（沿用 02）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
   offline_verify:
     name: 離線驗證｜15＋1 工作機、單一 SQL 資料源、三階段接線（不爬取）
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,31 +83,10 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt PyYAML==6.0.2
-      - name: 驗收 403 身分重試與 01 號爬蟲續跑（不呼叫 UE）
-        if: ${{ github.event_name == 'push' }}
-        run: |
-          python -m py_compile src/oidc_rpc.py src/batch_crawl.py tests/test_sb_task_pool_transport.py tests/test_batch_crawl.py
-          python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
-          python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
-          python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
-          python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
-          python -m unittest discover -s tests -p 'test_live_artifact_workers.py' -v
-          python -m unittest discover -s tests -p 'test_distributed_crawl.py' -v
-          python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
-          python -m unittest discover -s tests -p 'test_release_policy.py' -v
-          python -m unittest discover -s tests -p 'test_partial_raw_replay.py' -v
-          python -m unittest discover -s tests -p 'test_resume_pool_identity.py' -v
-          python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
-          python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
-          python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
-          python -m unittest discover -s frt/tests -v
-          python -m unittest discover -s src/fr_db/tests -v
-          python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
-          python -m unittest discover -s frt -p 'test_workflow_parity.py' -v
-          python -m unittest discover -s frt -p 'test_adapter.py' -v
-          node --check frt/tests/pages_live_smoke.cjs
+      - name: 工作池 SQL RPC 正式身分驗證（唯讀，不爬取）
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: python3 frt/tests/pool_rpc_live_smoke.py
       - name: 全量離線驗收
-        if: ${{ github.event_name != 'push' }}
         run: |
           python -m unittest discover -s frt/tests -v
           python -m unittest discover -s src/fr_db/tests -v
@@ -127,11 +122,6 @@ jobs:
           node --check frt/location.js
           node tests/web_interactions.cjs
           node tests/web_contract.cjs
-      - name: 盤點 HF 正式 Raw、SQLite 與版本指標（唯讀）
-        if: ${{ github.event_name == 'push' }}
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python frt/hf_inventory.py --report data/hf-inventory.json
 
   discovery_plan:
     name: 全台掃描點位分工
@@ -907,7 +897,7 @@ jobs:
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -984,11 +974,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: DB16 直接編碼並發布 SB（不建立網站 SQLite、不上傳 HF DB）
+      - name: 安裝本機 PostgreSQL 容量實測驅動
+        run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: DB16 全量本機容量實測後發布 SB（不建立網站 SQLite、不上傳 HF DB）
         run: |
           set -euo pipefail
           python frt/sql-serving/release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
           cp data/db16/report.json data/frt-release/db16-report.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: frt-sql-capacity-report
+          path: data/frt-release/sql-capacity-report.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: 保存正式批次供 02 網站部署
         run: python -c 'import json; print(json.load(open("data/frt-release/state/receipt.json"))["batch_id"])' > data/fr-published-batch.txt
       - uses: actions/upload-artifact@v4
@@ -1060,27 +1059,3 @@ jobs:
           echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQL 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
 
 
-  verify_private_blob_storage_once:
-    name: 本次 SB 私有明細區塊無損測試
-    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'FRT keep SQL searchable indexes within free capacity using private compressed block storage 20261204' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: python -m pip install requests==2.32.5
-      - name: 驗證 SB 私有物件寫入、還原、雜湊及移除
-        run: |
-          PYTHONPATH=frt/sql-serving python - <<'PY'
-          import json
-          from publish import RemoteTransport
-          endpoint=json.load(open("config.json"))["sql_serving"]["publish_endpoint"]
-          result=RemoteTransport(endpoint).call("storage_probe","20990101000000_0000000000000000",{})
-          assert result["status"]=="verified" and result["bytes"]==16384
-          print("FRT_PRIVATE_STORAGE_PROBE="+json.dumps(result))
-          PY

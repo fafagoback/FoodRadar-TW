@@ -57,4 +57,4 @@ fs.writeFileSync(path.join(target,'sqlite-catalog.js'),p);
 fs.writeFileSync(path.join(target,'sqlite-storage.js'),'export async function sqlite(){throw Error("Legacy SQLite not permitted in SQL Edge reader");}\n');
 fs.writeFileSync(path.join(target,'vendor/catalog-codecs.mjs'),'export {decompress} from "npm:fzstd@0.1.1"; export {decode} from "npm:@msgpack/msgpack@3.1.3";\n');
 
-fs.copyFileSync(path.join(path.dirname(new URL(import.meta.url).pathname),"blob-storage.ts"),path.join(target,"blob-storage.ts"));
+for(const file of ["blob-storage.ts","blob-layout.mjs"])fs.copyFileSync(path.join(path.dirname(new URL(import.meta.url).pathname),file),path.join(target,file));

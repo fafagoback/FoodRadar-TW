@@ -118,13 +118,17 @@ class LocalTransport:
         return self.pg.execute('SELECT frt_catalog.ingest(%s,%s,%s,%s,%s)',
              (op,gen,self.runid,self.attempt,Jsonb(payload))).fetchone()[0]
 
+# Publishable key grants no catalog access without a valid GitHub OIDC token.
+PUBLISH_RPC_ENDPOINT="https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc"
+PUBLISHABLE_KEY="sb_publishable_fsrieSLUXlq-_WDpPY9K_w_eO-dN_jT"
+
 class RemoteTransport:
     def __init__(self,endpoint):
         # Existing FRT GitHub OIDC transport; no service-role secret in GitHub.
         import requests
         from urllib.parse import urlencode
         self.endpoint=endpoint.rstrip('/')
-        if not re.fullmatch(r'https://[a-z0-9]+\.supabase\.co/functions/v1/frt-catalog-publish',self.endpoint):
+        if self.endpoint!=PUBLISH_RPC_ENDPOINT:
             raise ValueError('Unexpected FRT publish endpoint')
         self.session=requests.Session()
         self.token=None;self.expires=0
@@ -141,7 +145,7 @@ class RemoteTransport:
         body=dump({'op':op,'generation':gen,'payload':payload}).encode('utf-8')
         for attempt in range(5):
             try:
-                r=self.session.post(self.endpoint,params={"forceFunctionRegion":"ap-southeast-2"},data=body,headers={'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token()},timeout=145)
+                r=self.session.post(self.endpoint,data=body,headers={'apikey':PUBLISHABLE_KEY,'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token(),**({'X-FRT-Capacity-Measured':'v1'} if getattr(self,'capacity_measured',False) else {})},timeout=145)
                 if r.ok:return r.json()
                 if r.status_code in (401,403):
                     self.token=None
@@ -185,7 +189,9 @@ def publish(transport,gen,manifest,spool):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('source',type=Path);p.add_argument('projection',type=Path)
-    p.add_argument('--local',action='store_true');p.add_argument('--endpoint')
+    p.add_argument('--local',action='store_true');p.add_argument('--endpoint',default=PUBLISH_RPC_ENDPOINT)
+    p.add_argument('--measure-only',action='store_true')
+    p.add_argument('--capacity-report',type=Path,default=Path('data/frt-release/sql-capacity-report.json'))
     p.add_argument('--run-id',default=os.environ.get('GITHUB_RUN_ID','1'))
     p.add_argument('--attempt',type=int,default=int(os.environ.get('GITHUB_RUN_ATTEMPT','1')))
     a=p.parse_args()
@@ -193,10 +199,32 @@ def main():
     with tempfile.TemporaryDirectory(prefix='frt-sql-') as tmp:
         spool=Path(tmp);gen,manifest=prepare(a.source,a.projection,spool)
         transport=LocalTransport(a.run_id,a.attempt) if a.local else RemoteTransport(a.endpoint)
+        capacity=None
+        if not a.local:
+            from measure_capacity import measure,budget
+            live=transport.call('capacity',gen,{})
+            capacity=measure(gen,manifest,spool,live,publish,inline=True)
+            latest=transport.call('capacity',gen,{})
+            if any(live[k]!=latest[k] for k in ('version_num','block_size','toast','encoding','locale','provider')):
+                raise ValueError('Hosted PostgreSQL environment changed during measurement')
+            capacity['budget']=budget(capacity,latest)
+            a.capacity_report.parent.mkdir(parents=True,exist_ok=True)
+            a.capacity_report.write_text(json.dumps(capacity,ensure_ascii=False,indent=2),encoding='utf-8')
+            print('FRT_SQL_CAPACITY='+dump(capacity),flush=True)
+            if a.measure_only:return
+            if not capacity['budget']['within_budget']:
+                raise ValueError('Measured release exceeds safe capacity; no SB data uploaded')
+            transport.capacity_measured=True
+        elif a.measure_only:p.error('--measure-only requires the hosted endpoint for settings')
         result=publish(transport,gen,manifest,spool)
+        if capacity is not None and result.get('db_bytes') is not None:
+            capacity['actual_project_database_after_bytes']=int(result['db_bytes'])
+            capacity['actual_minus_measured_peak_bytes']=int(result['db_bytes'])-capacity['budget']['project_database_peak_bytes']
+            a.capacity_report.write_text(json.dumps(capacity,ensure_ascii=False,indent=2),encoding='utf-8')
+            print('FRT_SQL_CAPACITY_ACTUAL='+dump(capacity),flush=True)
         report={'generation':gen,'batch':manifest['batch'],'sha256':manifest['sha256'],
                 'source_bytes':manifest['source_bytes'],'stores':manifest['stores'],
-                'products':manifest['products'],'tables':manifest['tables'],'result':result}
+                'products':manifest['products'],'tables':manifest['tables'],'result':result,'capacity':capacity}
         (a.projection/'sql-publish-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         print('FRT_SQL_PUBLISH='+dump(report),flush=True)
 if __name__=='__main__':main()

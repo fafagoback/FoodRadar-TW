@@ -26,9 +26,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[frt-native-cutover]') }}
     name: 網站編譯與正式部署
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      generation: ${{ steps.verified_release.outputs.generation }}
+      sha256: ${{ steps.verified_release.outputs.sha256 }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -125,21 +129,18 @@ jobs:
           export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
           BASE_URL=https://fafagoback.github.io/FoodRadar-TW/ SCREENSHOT_DIR=screenshots/test node frt/tests/pages_live_smoke.cjs
-      - name: 僅首次切換將已驗證 main 版本發布 release
+      - name: 將已部署的 main 網站發布 release
         if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         run: |
           set -euo pipefail
-          if curl -fsS --max-time 30 "https://discount.monsterport.com/version.json?verify=$GITHUB_RUN_ID" | jq -e '.storage == "supabase-sql"'; then
-            echo "Cloudflare production already uses SB"; exit 0
-          fi
           git fetch origin release
           old=$(git rev-parse origin/release)
-          if [[ "$old" != 6d6d58f4d97a11391d91917c5c9cb5ab8fe40747 ]]; then
-            echo "::error::release has changed; refuse to overwrite an unverified deployment"; exit 1
+          if [[ "$(git rev-parse "$old^{tree}")" == "$(git rev-parse "$GITHUB_SHA^{tree}")" ]]; then
+            echo "release already matches verified main"; exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          new=$(git commit-tree "$(git rev-parse "$GITHUB_SHA^{tree}")" -p "$old" -p "$GITHUB_SHA" -m "Deploy tested FRT SB SQL reader to release")
+          new=$(git commit-tree "$(git rev-parse "$GITHUB_SHA^{tree}")" -p "$old" -p "$GITHUB_SHA" -m "Deploy FRT native SQL RPC reader to release")
           git push origin "$new:refs/heads/release"
           echo "FRT_RELEASE_PROMOTED=$new"
       - name: 驗收正式網站確實向 SB 查詢商品與走勢
@@ -156,8 +157,36 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: 記錄兩個正式網站實際使用的新版資料庫
+        id: verified_release
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        run: |
+          python - <<'PY'
+          import json,os
+          v=json.load(open('web/version.json'))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('generation='+v['generation']+'\nsha256='+v['db_sha256']+'\n')
+          PY
+
       - name: 啟動 03 儲存空間清理
         if: ${{ steps.sql_ready.outputs.ready == 'true' && inputs.source_run_id != '' && github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f dry_run=false
+
+  retire_old_catalog:
+    name: 新版網站確認後立即清除舊資料庫
+    needs: release
+    if: ${{ needs.release.result == 'success' && needs.release.outputs.generation != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 刪除已退役的 FRT 商品分區
+        env:
+          EXPECTED_GENERATION: ${{ needs.release.outputs.generation }}
+          EXPECTED_SHA256: ${{ needs.release.outputs.sha256 }}
+        run: python3 frt/sql-serving/retire_live.py
