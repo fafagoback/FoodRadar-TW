@@ -45,8 +45,8 @@ ALTER TABLE public."FRT_task_pool" ADD CONSTRAINT "fr_task_pool_run_id_check" CH
 ALTER TABLE public."FRT_task_pool" ADD CONSTRAINT "fr_task_pool_status_check" CHECK ((status = ANY (ARRAY['pending'::text, 'running'::text, 'split'::text, 'retry'::text, 'local_done'::text, 'completed'::text, 'failed'::text])));
 ALTER TABLE public."FRT_task_pool" ADD CONSTRAINT "fr_task_pool_task_type_check" CHECK ((task_type = ANY (ARRAY['store'::text, 'section'::text, 'subsection'::text, 'promo_recheck'::text])));
 ALTER TABLE public."FRT_task_pool" ADD CONSTRAINT "fr_task_pool_worker_id_check" CHECK (((worker_id >= 1) AND (worker_id <= 15)));
-ALTER TABLE public."FRT_task_pool" ADD CONSTRAINT "frt_task_pool_parent_id_fkey" FOREIGN KEY (parent_id) REFERENCES "FRT_task_pool"(id) ON DELETE CASCADE;
 ALTER TABLE public."FRT_task_pool" ADD CONSTRAINT "frt_task_pool_pkey" PRIMARY KEY (id);
+ALTER TABLE public."FRT_task_pool" ADD CONSTRAINT "frt_task_pool_parent_id_fkey" FOREIGN KEY (parent_id) REFERENCES "FRT_task_pool"(id) ON DELETE CASCADE;
 ALTER TABLE public."FRT_task_pool" ADD CONSTRAINT "frt_task_pool_run_id_run_attempt_task_key_key" UNIQUE (run_id, run_attempt, task_key);
 ALTER TABLE public."FRT_task_pool" ADD CONSTRAINT "frt_task_pool_store_only" CHECK (((task_type = 'store'::text) AND (parent_id IS NULL)));
 CREATE INDEX frt_task_pool_run_id_run_attempt_priority_id_idx ON public."FRT_task_pool" USING btree (run_id, run_attempt, priority DESC, id) WHERE (status = ANY (ARRAY['pending'::text, 'retry'::text]));

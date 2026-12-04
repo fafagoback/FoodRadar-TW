@@ -35,3 +35,5 @@ jobs:
       - run: psql -h 127.0.0.1 -U postgres -d frt_fixture -v ON_ERROR_STOP=1 -f frt/tests/pool_fixture.sql
       - run: psql -h 127.0.0.1 -U postgres -d frt_fixture -v ON_ERROR_STOP=1 -f frt/pool_direct.sql
       - run: python3 frt/tests/pool_fixture_live.py
+
+# Create referenced primary keys before foreign keys in the local fixture.
