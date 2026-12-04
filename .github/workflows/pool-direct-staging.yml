@@ -1,0 +1,20 @@
+name: FRT PostgreSQL pool staging verification (no secrets, no crawl)
+on:
+  push:
+    branches: [frt-pool-postgres]
+    paths:
+      - .github/workflows/pool-direct-staging.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'psycopg[binary]==3.2.9'
+      - run: python -m py_compile frt/pool_direct.py frt/pool_clear.py frt/bootstrap.py frt/tests/test_pool_direct.py
+      - run: python -m unittest discover -s frt/tests -p test_pool_direct.py -v
