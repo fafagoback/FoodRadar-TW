@@ -1,9 +1,6 @@
 name: FRT 03｜儲存空間清理
-run-name: '${{ github.event_name == ''push'' && ''FRT｜手動發送早上爬蟲'' || ''FRT 03｜儲存空間清理'' }}｜#${{ github.run_number }}'
+run-name: 'FRT 03｜儲存空間清理｜#${{ github.run_number }}'
 on:
-  push:
-    branches: [main]
-    paths: ['frt/dispatch-morning-once.trigger']
   schedule:
     - cron: '0 19 * * *'
   workflow_dispatch:
@@ -28,12 +25,12 @@ permissions:
   contents: read
   actions: write
 concurrency:
-  group: ${{ github.event_name == 'push' && 'frt-one-shot-dispatch' || 'foodradar-pages-deployment' }}
+  group: foodradar-pages-deployment
   cancel-in-progress: false
 jobs:
   cleanup:
     name: 03｜清理已退役 HF 網站 DB、過期 Raw 及舊 State
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'push' }}
+    if: ${{ github.ref == 'refs/heads/main' }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -113,19 +110,3 @@ jobs:
       - name: 確認本次清理確實完成
         if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
         run: echo '03 完成受保護的清理，保留 SB 正式資料、State 和 60 天 Raw。' >> "$GITHUB_STEP_SUMMARY"
-  dispatch_morning_once:
-    name: 依使用者指示發送一次全新 01 爬蟲
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'FRT dispatch requested December 4 morning crawl once' && github.run_attempt == 1 }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - name: 發送正式 crawl 模式，不中斷其他正在執行的 Run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
-          echo 'FRT_MORNING_CRAWL_DISPATCHED'
