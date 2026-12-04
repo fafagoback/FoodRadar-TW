@@ -30,6 +30,9 @@ jobs:
     name: 網站編譯與正式部署
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      generation: ${{ steps.verified_release.outputs.generation }}
+      sha256: ${{ steps.verified_release.outputs.sha256 }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -154,8 +157,36 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: 記錄兩個正式網站實際使用的新版資料庫
+        id: verified_release
+        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        run: |
+          python - <<'PY'
+          import json,os
+          v=json.load(open('web/version.json'))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('generation='+v['generation']+'\nsha256='+v['db_sha256']+'\n')
+          PY
+
       - name: 啟動 03 儲存空間清理
         if: ${{ steps.sql_ready.outputs.ready == 'true' && inputs.source_run_id != '' && github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f dry_run=false
+
+  retire_old_catalog:
+    name: 新版網站確認後立即清除舊資料庫
+    needs: release
+    if: ${{ needs.release.result == 'success' && needs.release.outputs.generation != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 刪除已退役的 FRT 商品分區
+        env:
+          EXPECTED_GENERATION: ${{ needs.release.outputs.generation }}
+          EXPECTED_SHA256: ${{ needs.release.outputs.sha256 }}
+        run: python3 frt/sql-serving/retire_live.py
