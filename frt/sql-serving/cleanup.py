@@ -32,30 +32,40 @@ def selection(paths,state,now=None):
         if m and m[1]<=batch:targets.add(p)
     if targets & (protected|{STATE}):raise ValueError("Protected data selected")
     return sorted(targets)
-def cleanup(apply=False):
+def cleanup(apply=False,db_only=False):
     api=HfApi(token=os.environ["HF_TOKEN"])
     def read(rev):
         return json.loads(Path(hf_hub_download(REPO,STATE,repo_type="dataset",revision=rev,token=api.token)).read_text())
     rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
     state=read(rev);paths=set(api.list_repo_files(REPO,repo_type="dataset",revision=rev))
-    if state.get("db",{}).get("backend")!="supabase" or state["db"].get("legacy_source_sha256"):
-        print("FRT_SQL_CLEANUP_DEFERRED: keep HF serving files until a fresh native SB batch is live",flush=True)
-        return
-    targets=selection(paths,state);require_reader(state["db"])
+    if state.get("db",{}).get("backend")!="supabase":
+        raise ValueError("SQL State not ready; do not delete the HF serving DB")
+    # The exact legacy V10 source was already verified against SB and deployed.
+    # The user authorizes deleting only the obsolete website DB. State and Raw
+    # are independent of DB/ once the receipt points to Supabase.
+    db_only=db_only or bool(state["db"].get("legacy_source_sha256"))
+    targets=selection(paths,state)
+    if db_only:targets=[p for p in targets if p.startswith("DB/")]
+    require_reader(state["db"])
+    retired_bytes=sum(int(getattr(x,"size",0) or 0) for x in api.list_repo_tree(REPO,repo_type="dataset",revision=rev,recursive=True) if getattr(x,"path","") in targets)
+    print("FRT_HF_RETIRED_BYTES",retired_bytes,flush=True)
     print("FRT_SQL_HF_CLEANUP",json.dumps({"apply":apply,"targets":len(targets),"obsolete_hf_db_files":sum(p.startswith("DB/") for p in targets)}),flush=True)
     if not apply:return
     sys.path.insert(0,str(ROOT/"scripts"))
     from cleanup_artifacts import active_crawl,active_deploy
     for offset in range(0,len(targets),100):
         rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
-        if read(rev)!=state or active_crawl() or active_deploy():raise ValueError("Concurrent release; retain files")
+        if read(rev)!=state or active_deploy() or (not db_only and active_crawl()):raise ValueError("Concurrent release; retain files")
         require_reader(state["db"])
         api.create_commit(REPO,repo_type="dataset",revision="main",parent_commit=rev,
             operations=[CommitOperationDelete(path_in_repo=p) for p in targets[offset:offset+100]],
             commit_message="FRT verified SQL cutover: retire old HF website DB and expired data")
     rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
     remaining=set(api.list_repo_files(REPO,repo_type="dataset",revision=rev))
-    if read(rev)!=state or remaining!=paths-set(targets):raise ValueError("Cleanup inventory mismatch")
+    if read(rev)!=state or any(p in remaining for p in targets) or not {v["path"] for v in state["state"].values()}.issubset(remaining):raise ValueError("Cleanup inventory mismatch")
+    if not db_only and remaining!=paths-set(targets):raise ValueError("Concurrent inventory change")
+    if db_only and any(not p.startswith("DB/") for p in targets):raise ValueError("Unexpected deletion target")
+    require_reader(state["db"])
     print("FRT_SQL_HF_DB_REMOVED",not any(p.startswith("DB/") for p in remaining),flush=True)
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--apply",action="store_true");a=p.parse_args();cleanup(a.apply)
+    p=argparse.ArgumentParser();p.add_argument("--apply",action="store_true");p.add_argument("--db-only",action="store_true");a=p.parse_args();cleanup(a.apply,a.db_only)

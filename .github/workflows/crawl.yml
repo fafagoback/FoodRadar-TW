@@ -1,20 +1,12 @@
 # 與 FR 相同：01 爬蟲 + DB；02 網站；03 清理。push 僅離線驗證、不呼叫 UE。
 name: FRT 01｜資料爬取與更新
-run-name: 'FRT 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
+run-name: '${{ github.event_name == ''push'' && ''FRT 01｜容量實測（不爬取）'' || ''FRT 01｜資料爬取與更新'' }}｜#${{ github.run_number }}'
 on:
+  # Only an explicit one-shot marker can trigger the maintenance verification.
+  # Ordinary source commits must not create another 01 data-update run.
   push:
-    paths:
-      - 'config.json'
-      - 'frt/bootstrap.py'
-      - 'frt/national_discovery.py'
-      - 'frt/tests/**'
-      - '.github/workflows/crawl.yml'
-      - '.github/workflows/fr-retention.yml'
-      - '.github/workflows/pages.yml'
-      - 'frt/test_workflow_parity.py'
-      - 'frt/hf_inventory.py'
-      - 'frt/sql-serving/**'
-      - 'frt/tests/pages_live_smoke.cjs'
+    branches: [main]
+    paths: ['frt/sql-serving/measure-once.trigger']
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -58,7 +50,7 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15＋1 工作機、單一 SQL 資料源、三階段接線（不爬取）
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -1071,13 +1063,13 @@ jobs:
 
 
   measure_sql_capacity_once:
-    name: 本次全量資料發布前容量實測（只讀 SB）
-    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'FRT measure exact local PostgreSQL and Storage sizes before every SQL publication' }}
+    name: 本次全量容量實測（只讀 SB），完成後交接 03
+    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'FRT verify capacity using existing verified HF source then retire website DB' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     permissions:
       contents: read
-      actions: read
+      actions: write
       id-token: write
     steps:
       - uses: actions/checkout@v4
@@ -1088,13 +1080,32 @@ jobs:
         with:
           node-version: '22'
       - run: python -m pip install 'psycopg[binary]==3.2.9' requests==2.32.5
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: '47055099368'
-          github-token: ${{ github.token }}
-          name: frt-v10-candidate
-          path: sizing-input
-      - name: 核對 GitHub 歷史全量驗收資料及固定讀取器
+      - name: 讀取即將退役且已驗證的 HF 網站 DB（不再依賴舊 Action Artifact）
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python -m pip install 'huggingface_hub>=0.30,<2'
+          python - <<'PY'
+          import hashlib,json,os,shutil
+          from pathlib import Path
+          from huggingface_hub import HfApi,hf_hub_download
+          cfg=json.load(open('config.json'))
+          repo=cfg['hf_repo_id'];token=os.environ['HF_TOKEN'];api=HfApi(token=token)
+          rev=api.repo_info(repo,repo_type='dataset',revision='main').sha
+          def download(path):return Path(hf_hub_download(repo,path,repo_type='dataset',revision=rev,token=token))
+          pointer=json.loads(download('DB/current.json').read_text())
+          state=json.loads(download('State/current/receipt.json').read_text())
+          expected='67f25093647b90614df53e7bb3d14db1f0ba23c09ad7c8b6cf83e78bdfc66817'
+          assert pointer['format']=='foodradar-relational-overlay-v10' and pointer['batch']=='20261203013838' and pointer['sha256']==expected
+          assert state['db']['backend']=='supabase'
+          source=download(pointer['path'])
+          with source.open('rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==expected
+          assert source.stat().st_size==pointer['size']
+          Path('sizing-input').mkdir(exist_ok=True)
+          shutil.copyfile(source,'sizing-input/catalog.db')
+          print('FRT_MEASUREMENT_SOURCE='+json.dumps({'batch':pointer['batch'],'sha256':expected,'bytes':pointer['size']}),flush=True)
+          PY
+      - name: 核對已驗證全量資料及固定讀取器
         run: |
           set -euo pipefail
           echo '67f25093647b90614df53e7bb3d14db1f0ba23c09ad7c8b6cf83e78bdfc66817  sizing-input/catalog.db' | sha256sum -c -
@@ -1139,3 +1150,16 @@ jobs:
           path: sizing-output/sql-capacity-report.json
           retention-days: 14
           if-no-files-found: warn
+      - name: 實測通過後交由 03 僅清理 HF 網站 DB
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json
+          d=json.load(open('sizing-output/sql-capacity-report.json'))
+          assert d['validated'] and d['products']==5089452 and d['stores']==77144
+          print('FRT_MEASURED_DATABASE_BYTES='+str(d['database_bytes']))
+          print('FRT_MEASURED_STORAGE_BYTES='+str(d['storage_bytes']))
+          print('FRT_MEASURED_COMBINED_BYTES='+str(d['combined_bytes']))
+          PY
+          gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f db_only=true -f dry_run=false
