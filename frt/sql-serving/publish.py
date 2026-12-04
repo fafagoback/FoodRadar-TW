@@ -186,6 +186,8 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('source',type=Path);p.add_argument('projection',type=Path)
     p.add_argument('--local',action='store_true');p.add_argument('--endpoint')
+    p.add_argument('--measure-only',action='store_true')
+    p.add_argument('--capacity-report',type=Path,default=Path('data/frt-release/sql-capacity-report.json'))
     p.add_argument('--run-id',default=os.environ.get('GITHUB_RUN_ID','1'))
     p.add_argument('--attempt',type=int,default=int(os.environ.get('GITHUB_RUN_ATTEMPT','1')))
     a=p.parse_args()
@@ -193,10 +195,26 @@ def main():
     with tempfile.TemporaryDirectory(prefix='frt-sql-') as tmp:
         spool=Path(tmp);gen,manifest=prepare(a.source,a.projection,spool)
         transport=LocalTransport(a.run_id,a.attempt) if a.local else RemoteTransport(a.endpoint)
+        capacity=None
+        if not a.local:
+            from measure_capacity import measure,budget
+            live=transport.call('capacity',gen,{})
+            capacity=measure(gen,manifest,spool,live,publish)
+            latest=transport.call('capacity',gen,{})
+            if any(live[k]!=latest[k] for k in ('version_num','block_size','toast','encoding','locale','provider')):
+                raise ValueError('Hosted PostgreSQL environment changed during measurement')
+            capacity['budget']=budget(capacity,latest)
+            a.capacity_report.parent.mkdir(parents=True,exist_ok=True)
+            a.capacity_report.write_text(json.dumps(capacity,ensure_ascii=False,indent=2),encoding='utf-8')
+            print('FRT_SQL_CAPACITY='+dump(capacity),flush=True)
+            if a.measure_only:return
+            if not capacity['budget']['within_budget']:
+                raise ValueError('Measured release exceeds safe capacity; no SB data uploaded')
+        elif a.measure_only:p.error('--measure-only requires the hosted endpoint for settings')
         result=publish(transport,gen,manifest,spool)
         report={'generation':gen,'batch':manifest['batch'],'sha256':manifest['sha256'],
                 'source_bytes':manifest['source_bytes'],'stores':manifest['stores'],
-                'products':manifest['products'],'tables':manifest['tables'],'result':result}
+                'products':manifest['products'],'tables':manifest['tables'],'result':result,'capacity':capacity}
         (a.projection/'sql-publish-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         print('FRT_SQL_PUBLISH='+dump(report),flush=True)
 if __name__=='__main__':main()

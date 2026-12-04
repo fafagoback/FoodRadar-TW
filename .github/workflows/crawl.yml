@@ -13,6 +13,7 @@ on:
       - '.github/workflows/pages.yml'
       - 'frt/test_workflow_parity.py'
       - 'frt/hf_inventory.py'
+      - 'frt/sql-serving/**'
       - 'frt/tests/pages_live_smoke.cjs'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
@@ -907,7 +908,7 @@ jobs:
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -984,11 +985,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: DB16 直接編碼並發布 SB（不建立網站 SQLite、不上傳 HF DB）
+      - name: 安裝本機 PostgreSQL 容量實測驅動
+        run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: DB16 全量本機容量實測後發布 SB（不建立網站 SQLite、不上傳 HF DB）
         run: |
           set -euo pipefail
           python frt/sql-serving/release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
           cp data/db16/report.json data/frt-release/db16-report.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: frt-sql-capacity-report
+          path: data/frt-release/sql-capacity-report.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: 保存正式批次供 02 網站部署
         run: python -c 'import json; print(json.load(open("data/frt-release/state/receipt.json"))["batch_id"])' > data/fr-published-batch.txt
       - uses: actions/upload-artifact@v4
@@ -1060,27 +1070,72 @@ jobs:
           echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQL 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
 
 
-  verify_private_blob_storage_once:
-    name: 本次 SB 私有明細區塊無損測試
-    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'FRT keep SQL searchable indexes within free capacity using private compressed block storage 20261204' }}
+  measure_sql_capacity_once:
+    name: 本次全量資料發布前容量實測（只讀 SB）
+    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'FRT measure exact local PostgreSQL and Storage sizes before every SQL publication' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 40
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install requests==2.32.5
-      - name: 驗證 SB 私有物件寫入、還原、雜湊及移除
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install 'psycopg[binary]==3.2.9' requests==2.32.5
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: '47055099368'
+          github-token: ${{ github.token }}
+          name: frt-v10-candidate
+          path: sizing-input
+      - name: 核對 GitHub 歷史全量驗收資料及固定讀取器
         run: |
+          set -euo pipefail
+          echo '67f25093647b90614df53e7bb3d14db1f0ba23c09ad7c8b6cf83e78bdfc66817  sizing-input/catalog.db' | sha256sum -c -
+          git init -q sizing-core
+          git -C sizing-core fetch -q --depth=1 https://github.com/fafagoback/FoodRadar.git 8a6c432c852d6a8496dec57d5813e321b8eb915d
+          git -C sizing-core checkout -q --detach FETCH_HEAD
+          cd sizing-core
+          printf '{"type":"module","private":true}\n' > package.json
+          npm install --no-save --ignore-scripts fzstd@0.1.1 @msgpack/msgpack@3.1.3
+          mkdir -p web/vendor
+          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/vendor/catalog-codecs.mjs
+      - name: 同版原始資料全量本機匯入實測（不寫正式 SB）
+        run: |
+          mkdir -p sizing-output sizing-native
           PYTHONPATH=frt/sql-serving python - <<'PY'
-          import json
-          from publish import RemoteTransport
-          endpoint=json.load(open("config.json"))["sql_serving"]["publish_endpoint"]
-          result=RemoteTransport(endpoint).call("storage_probe","20990101000000_0000000000000000",{})
-          assert result["status"]=="verified" and result["bytes"]==16384
-          print("FRT_PRIVATE_STORAGE_PROBE="+json.dumps(result))
+          import hashlib,json,sqlite3
+          from pathlib import Path
+          from publish import SOURCE_COLUMNS,dump,hexbyte
+          root=Path('sizing-native');tables={};identity=hashlib.sha256();logical=0
+          with sqlite3.connect('sizing-input/catalog.db') as db:
+              for name,cols in sorted(SOURCE_COLUMNS.items()):
+                  count=0;h=hashlib.sha256()
+                  with (root/(name+'.jsonl')).open('wb') as f:
+                      for row in db.execute('SELECT '+','.join(cols)+' FROM '+name+' ORDER BY '+cols[0]):
+                          d={}
+                          for k,v in zip(cols,row):
+                              if isinstance(v,bytes):logical+=len(v);d[k]=hexbyte(v)
+                              else:logical+=len(json.dumps(v,ensure_ascii=False).encode());d[k]=v
+                          line=(json.dumps(d,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
+                          f.write(line);h.update(line);count+=1
+                  tables[name]={'rows':count,'sha256':h.hexdigest()}
+                  identity.update(name.encode()+b'\0'+h.digest())
+          (root/'manifest.json').write_text(json.dumps({'format':'frt-native-rows-v1','tables':tables,'sha256':identity.hexdigest(),'source_bytes':logical}))
           PY
+          node --max-old-space-size=4096 frt/sql-serving/project.mjs sizing-native "$(pwd)/sizing-core" sizing-output
+          endpoint=$(python -c 'import json;print(json.load(open("config.json"))["sql_serving"]["publish_endpoint"])')
+          python -u frt/sql-serving/publish.py sizing-native sizing-output --endpoint "$endpoint" --measure-only --capacity-report sizing-output/sql-capacity-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frt-sql-capacity-measurement
+          path: sizing-output/sql-capacity-report.json
+          retention-days: 14
+          if-no-files-found: warn

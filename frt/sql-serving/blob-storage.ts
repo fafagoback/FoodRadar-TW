@@ -1,3 +1,4 @@
+import {planBlobRows} from "./blob-layout.mjs";
 // Private SB object storage for immutable compressed serving blocks.
 // SQL retains the typed searchable arrays, indexes, and exact block references.
 // No browser credentials/URLs and no external storage provider.
@@ -40,27 +41,13 @@ function bytesFromHex(s:string){
  return b;
 }
 export async function externalizeRows(g:string,p:any,budget:(path:string,n:number)=>Promise<void>){
- if(!validTable.test(p.table))return;
- const items:{row:any,bytes:Uint8Array,offset:number}[]=[];
- let total=0;
- for(const row of p.rows){
-  if(typeof row.payload!=="string"||row.payload.length<16386)continue;
-  const bytes=bytesFromHex(row.payload);items.push({row,bytes,offset:total});total+=bytes.length;
- }
- if(!items.length)return;
- if(total>2500000)throw Error("Packed object exceeds bounded chunk size");
- const data=new Uint8Array(total);
- for(const x of items)data.set(x.bytes,x.offset);
- const hash=await sha(data),path=objectPath(g,p.table,hash);
+ const plan=await planBlobRows(g,p.table,p.rows);
+ if(!plan)return;
+ const {path,data,hash}=plan,total=data.length;
  await budget(path,total);
  await check(await storage("/object/"+bucket+"/"+path,"POST",data,"application/octet-stream"),"upload");
- // A chunk is acknowledged only when the actual object can be read back and hashed.
  const received=new Uint8Array(await (await check(await storage("/object/authenticated/"+bucket+"/"+path),"verify upload")).arrayBuffer());
  if(received.length!==total||await sha(received)!==hash)throw Error("FRT blob write verification mismatch");
- for(const x of items){
-  const marker=magic+path+"|"+x.offset+"|"+x.bytes.length;
-  x.row.payload="\\x"+hex(new TextEncoder().encode(marker));
- }
 }
 export async function restorePayload(bytes:Uint8Array,g:string,cache:Map<string,Promise<Uint8Array>>){
  if(bytes.length<6||bytes[0]!==70||bytes[1]!==82||bytes[2]!==84||bytes[3]!==66||bytes[4]!==49||bytes[5]!==124)return bytes;

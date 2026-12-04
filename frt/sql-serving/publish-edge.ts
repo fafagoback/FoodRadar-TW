@@ -24,7 +24,12 @@ Deno.serve(async(req)=>{
   if(Number(req.headers.get("content-length")||0)>6_000_000)return response({error:"request_too_large"},413);
   const text=await req.text();if(text.length>6_000_000)return response({error:"request_too_large"},413);
   const {op,generation,payload}=JSON.parse(text);
-  if(!["begin","status","chunk","validate","finish","storage_probe"].includes(op)||!/^\d{14}_[a-f0-9]{16}$/.test(generation)||!payload||typeof payload!=="object")return response({error:"invalid_request"},400);
+  if(!["begin","status","chunk","validate","finish","storage_probe","capacity"].includes(op)||!/^\d{14}_[a-f0-9]{16}$/.test(generation)||!payload||typeof payload!=="object")return response({error:"invalid_request"},400);
+  if(op==="capacity"){
+   if(Object.keys(payload).length)return response({error:"invalid_capacity"},400);
+   const rows=await db.unsafe("SELECT\n current_setting('server_version_num') AS version_num,\n current_setting('block_size') AS block_size,\n current_setting('default_toast_compression') AS toast,\n current_setting('server_encoding') AS encoding,\n datlocale AS locale,datlocprovider AS provider,\n pg_database_size(current_database())::text AS project_database_bytes,\n (SELECT generation FROM frt_catalog.\"FRT_release\" WHERE singleton) AS active_generation,\n (SELECT coalesce(sum(pg_total_relation_size(c.oid)),0)::text\n  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace\n  JOIN pg_inherits i ON i.inhrelid=c.oid\n  JOIN frt_catalog.\"FRT_generation\" g ON right(c.relname,32)='_'||g.generation\n  WHERE n.nspname='frt_catalog' AND c.relkind='r' AND g.status<>'active') AS replaceable_partition_bytes,\n (SELECT coalesce(sum((metadata->>'size')::bigint),0)::text FROM storage.objects) AS project_storage_bytes\n FROM pg_database WHERE datname=current_database()");
+   return response(rows[0]);
+  }
   if(op==="storage_probe"){
    if(generation!=="20990101000000_0000000000000000"||Object.keys(payload).length)return response({error:"invalid_probe"},400);
    return response(await verifyStorage());
