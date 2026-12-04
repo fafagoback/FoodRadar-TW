@@ -31,6 +31,10 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install 'psycopg[binary]==3.2.9'
+      - run: python3 frt/bootstrap.py
+      - run: python3 -m pip install requests
+      - run: python3 -m unittest discover -s tests -p test_sb_task_pool_transport.py -v
+      - run: python3 -m unittest discover -s tests -p test_db_task_pool.py -v
       - run: python3 -m py_compile frt/bootstrap.py frt/pool_rpc.py frt/tests/pool_rpc_live_smoke.py frt/tests/pool_fixture_live.py
       - run: psql -h 127.0.0.1 -U postgres -d frt_fixture -v ON_ERROR_STOP=1 -f frt/tests/pool_fixture.sql
       - run: psql -h 127.0.0.1 -U postgres -d frt_fixture -v ON_ERROR_STOP=1 -f frt/pool_direct.sql

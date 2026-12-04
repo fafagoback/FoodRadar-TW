@@ -609,3 +609,8 @@ end; $function$
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
 ALTER TABLE public."FRT_task_pool" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."FRT_db_task_pool" ENABLE ROW LEVEL SECURITY;
+
+-- Empty FR decoys verify the FRT dispatcher cannot access the other project.
+CREATE TABLE public."FR_task_pool" (LIKE public."FRT_task_pool" INCLUDING ALL);
+CREATE TABLE public."FR_db_task_pool" (LIKE public."FRT_db_task_pool" INCLUDING ALL);
+REVOKE ALL ON public."FR_task_pool",public."FR_db_task_pool" FROM PUBLIC,anon,authenticated,service_role;
