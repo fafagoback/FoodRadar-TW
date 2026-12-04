@@ -216,7 +216,7 @@ BEGIN
   'original_price',CASE WHEN drop0 THEN refprice ELSE effective END,
   'reference_price',CASE WHEN coalesce(ref0,0)>0 THEN ref0 END,'seven_day_reference_price',CASE WHEN refprice>0 THEN refprice END,
   'is_new_price_drop',(present AND ((bf>>3)&1)=1)::int,'is_verified_delivery_deal',drop0 AND present,
-  'archive_reference_price',CASE WHEN present THEN coalesce(frt_native_codec.decompact_float(c[28]),0) ELSE 0 END,
+  'archive_reference_price',CASE WHEN present THEN coalesce(frt_native_codec.num_dec(c[28]),0) ELSE 0 END,
   'archive_discount_pct',CASE WHEN present THEN coalesce(frt_native_codec.num_dec(c[29]),0) ELSE 0 END,
   'archive_savings_amount',CASE WHEN present THEN coalesce(frt_native_codec.num_dec(c[30]),0) ELSE 0 END,
   'archive_evidence_count',CASE WHEN present THEN coalesce((c[31]#>>'{}')::int,0) ELSE 0 END,
@@ -281,4 +281,79 @@ BEGIN
  RETURN jsonb_build_object('rows',rows,'total',selection->'total','hasNext',(o->>'page')::bigint*(o->>'pageSize')::bigint<(selection->>'total')::bigint);
 END $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA frt_native_codec FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA frt_catalog FROM PUBLIC,anon,authenticated;
+
+CREATE FUNCTION frt_catalog.native_store(g text,id0 int,tokens bytea) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path=pg_catalog,frt_catalog AS $$
+ SELECT jsonb_build_object('store_id',s.id,'store_uuid',(encode(s.uuid,'hex')::uuid)::text,
+ 'store_name',s.name,'name',s.name,'city',s.city,'locality',s.locality,'rating_value',s.rating,'rating',s.rating,
+ 'review_count',coalesce(s.review_count,0),'total_menu_items',(h->>3)::int,'latitude',s.lat,'longitude',s.lon,
+ 'street_address',h->>4,'address',h->>4,'order_action_url',h->>5,
+ 'first_seen',frt_catalog.native_token(tokens,'ts',(h->>1)::int),
+ 'last_seen',frt_catalog.native_token(tokens,'ts',(h->>2)::int),'distance_km',NULL)
+ FROM frt_catalog."FRT_relational_stores" s CROSS JOIN LATERAL frt_catalog.native_header(g,s.id) h
+ WHERE s.generation=g AND s.id=id0
+$$;
+CREATE FUNCTION frt_catalog.native_history(g text,id0 int,ord0 int,cur_price bigint) RETURNS jsonb
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,frt_catalog AS $fn$
+DECLARE h jsonb:=frt_catalog.native_header(g,id0);rec bytea;ix int;v int;start0 int;stop0 int;variants bytea;masks bytea;observations bytea;raw bytea;f jsonb;mask bytea;
+ mid int;kind0 int;menu bigint;buy0 bigint;free0 bigint;received bigint;payable bigint;i int;pos int;events jsonb:='[]'::jsonb;state0 jsonb;at0 text;
+BEGIN
+ IF coalesce((h->>8)::int,0)<=0 THEN RETURN events;END IF;
+ rec:=frt_native_codec.at(frt_catalog.native_hist_chunk(g,(h->>8)::int),(h->>9)::int);
+ IF rec IS NULL OR frt_native_codec.n(rec)=0 THEN RETURN events;END IF;
+ ix:=frt_native_codec.find_int(frt_native_codec.at(rec,0),ord0);
+ IF ix<0 THEN RETURN events;END IF;
+ start0:=frt_native_codec.i(frt_native_codec.at(rec,1),ix);
+ stop0:=frt_native_codec.i(frt_native_codec.at(rec,1),ix+1);
+ variants:=frt_native_codec.at(rec,2);masks:=frt_native_codec.at(rec,3);
+ observations:=frt_catalog.native_dict(g,'__batch_keys');
+ FOR v IN start0..stop0-1 LOOP
+  raw:=frt_native_codec.at(variants,v);f:=frt_native_codec.j(raw);
+  mid:=(f->>0)::int;kind0:=(f->>1)::int;
+  mask:=frt_native_codec.b(frt_native_codec.at(masks,mid));
+  menu:=coalesce(frt_native_codec.decompact_cents(f->2),cur_price);
+  IF kind0=0 THEN received:=1;payable:=menu;buy0:=1;free0:=0;
+  ELSIF kind0=1 THEN buy0:=(f->>3)::bigint;free0:=(f->>4)::bigint;received:=buy0+free0;payable:=menu*buy0;
+  ELSIF kind0=2 THEN received:=1;buy0:=1;free0:=0;payable:=frt_native_codec.decompact_cents(f->3);
+  ELSIF kind0=3 THEN
+    menu:=(f->2->>0)::bigint;kind0:=(f->2->>1)::int;buy0:=(f->2->>2)::bigint;free0:=(f->2->>3)::bigint;
+    received:=(f->2->>4)::bigint;payable:=(f->2->>6)::bigint;
+  ELSE RAISE EXCEPTION 'invalid history kind';END IF;
+  IF NOT(menu>0 AND received>0 AND payable>0) THEN CONTINUE;END IF;
+  state0:=jsonb_build_object('price',menu::float8/100,'quantity',received,
+    'promo_type',CASE kind0 WHEN 0 THEN '無' WHEN 1 THEN '買'||buy0||'送'||free0 ELSE '直接折價' END,
+    'effective_price',payable::float8/(100*received),'price_evidence_status','VERIFIED_MENU',
+    'menu_quote_valid',true,'price_valid',false,'delivery_available',false);
+  FOR i IN 0..length(mask)*8-1 LOOP
+    IF (get_byte(mask,i/8)&(1<<(i%8)))=0 THEN CONTINUE;END IF;
+    at0:=frt_native_codec.t(frt_native_codec.path(observations,ARRAY[i,1]));
+    IF at0 IS NULL THEN RAISE EXCEPTION 'unknown observation';END IF;
+    events:=events||jsonb_build_array(jsonb_build_object('event_time',at0,'event_type','MENU_QUOTE','new_state',state0::text));
+  END LOOP;
+ END LOOP;
+ RETURN (SELECT coalesce(jsonb_agg(e ORDER BY e->>'event_time' COLLATE "C",ord),'[]'::jsonb) FROM jsonb_array_elements(events) WITH ORDINALITY q(e,ord));
+END $fn$;
+CREATE FUNCTION frt_catalog.native_find(g text,store_uuid text,product_uuid text) RETURNS integer[]
+LANGUAGE plpgsql STABLE STRICT SET search_path=pg_catalog,frt_catalog AS $fn$
+DECLARE id0 int;h jsonb;chunk bytea;rec bytea;ord0 int;n int;
+BEGIN
+ SELECT id INTO id0 FROM frt_catalog."FRT_relational_stores" x WHERE x.generation=g AND x.uuid=decode(replace(store_uuid,'-',''),'hex');
+ IF id0 IS NULL THEN RETURN NULL;END IF;
+ h:=frt_catalog.native_header(g,id0);n:=coalesce((h->>10)::int,0);
+ IF n=0 THEN RETURN NULL;END IF;
+ chunk:=frt_catalog.native_shop(g,(h->>6)::int);rec:=frt_native_codec.path(chunk,ARRAY[3,(h->>7)::int]);
+ FOR ord0 IN 0..n-1 LOOP
+  IF frt_catalog.native_product_uuid(g,chunk,rec,ord0)=product_uuid THEN RETURN ARRAY[id0,ord0];END IF;
+ END LOOP;RETURN NULL;
+END $fn$;
+CREATE FUNCTION frt_catalog.native_current_or_history(g text,sid text,pid text,hist boolean) RETURNS jsonb
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,frt_catalog AS $fn$
+DECLARE key0 int[]:=frt_catalog.native_find(g,sid,pid);item jsonb;
+BEGIN
+ IF key0 IS NULL THEN RETURN CASE WHEN hist THEN '[]'::jsonb ELSE 'null'::jsonb END;END IF;
+ item:=frt_catalog.native_item(g,key0[1],key0[2],frt_catalog.native_dict(g,'__tokens'),frt_catalog.native_latest(g));
+ IF NOT hist THEN RETURN item->'card';END IF;
+ RETURN frt_catalog.native_history(g,key0[1],key0[2],(item->>'price_cents')::bigint);
+END $fn$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA frt_catalog FROM PUBLIC,anon,authenticated;

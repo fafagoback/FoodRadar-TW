@@ -21,7 +21,7 @@ engine=engine.replace(anchor,`  async function exportShops(wanted){
     const output=[];
     for(const id of wanted){
       const s=stores.get(id),shop=await d.cache.get(id);
-      const cards=[],discounts=[],history=[];
+      const cards=[],discounts=[],history=[],events=[];
       for(let ord=0;ord<shop.products.length;ord++){
         const item=shop.products[ord],card=P.productCard(s,s[11][ord],item,shop.store,d,null);
         cards.push(card);
@@ -29,8 +29,9 @@ engine=engine.replace(anchor,`  async function exportShops(wanted){
         discounts.push(p?dealCard(p,null,null):null);
         const variants=P.historyVariants(d,hist.get(id)||[],ord,Math.round(Number(item.price||0)*100));
         history.push(variants.map(([f,m])=>[f,Buffer.from(m).toString("hex")]));
+        events.push(P.historyEvents(d,variants));
       }
-      output.push({id,store:P.storeView(d,s,null),cards,discounts,history});
+      output.push({id,store:P.storeView(d,s,null),cards,discounts,history,events});
     }
     return output;
   }
@@ -57,3 +58,16 @@ for(let i=0;i<selected.length;i+=8){
 }
 fs.closeSync(out);
 console.log('FRT_EXACT_CARD_SAMPLE='+JSON.stringify({stores:selected.length,products:n,history_variants:hist,discount_cards:deals}));
+
+const cases=[];
+const locs=[[25.033,121.5654,5],[24.1477,120.6736,5],[23.991,121.611,5]].map(([latitude,longitude,radiusKm])=>({enabled:true,latitude,longitude,radiusKm}));
+for(const loc of locs){
+ for(const [kind,sort,extra] of [['global','price_asc',{}],['discounts','discount_desc',{}],['global','price_desc',{keyword:'咖啡'}]]){
+   const opts={kind,sort,location:loc,page:1,pageSize:50,...extra};
+   const fresh=createV10Catalog({meta,query:async q=>db.prepare(q).all()});
+   const expected=await fresh.searchProductsPage(opts);
+   cases.push({opts,expected});
+ }
+}
+fs.writeFileSync('sizing-output/expected-native-pages.json',JSON.stringify(cases));
+console.log('FRT_PAGE_BASELINE_CASES='+cases.length);

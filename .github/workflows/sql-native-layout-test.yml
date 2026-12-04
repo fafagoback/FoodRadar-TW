@@ -36,6 +36,7 @@ jobs:
           cd ..
           mkdir -p sizing-output
           node --max-old-space-size=4096 frt/sql-serving/project.mjs sizing-input/catalog.db "$(pwd)/sizing-core" sizing-output
+      - run: node --max-old-space-size=4096 frt/tests/sql_readable_card_sample.mjs
       - run: python -u frt/tests/sql_native_layout_bench.py
 
 # Bound oversized dictionary and chunk rows without dropping any data.
