@@ -142,10 +142,17 @@ def main():
             ),
         ])
 
-        replace_file("scripts/fr_clear_task_pool.py", [
-            ("/functions/v1/fr-task-pool-clear", "/functions/v1/frt-task-pool-clear"),
-            ("foodradar:task-pool-clear", "foodradar-tw:task-pool-clear"),
-        ])
+        # FRT-only PostgreSQL transport; leave the pinned FR implementation intact.
+        shutil.copy2(ROOT / "frt/pool_direct.py", ROOT / "src/frt_pool_direct.py")
+        shutil.copy2(ROOT / "frt/pool_clear.py", ROOT / "scripts/fr_clear_task_pool.py")
+        for filename in ("src/sb_task_pool.py", "src/db_task_pool.py"):
+            replace_file(filename, [
+                ("from oidc_rpc import OIDCRpcClient",
+                 "from frt_pool_direct import DirectPoolClient as OIDCRpcClient"),
+            ])
+        for filename in ("requirements.txt", "requirements-crawl.txt"):
+            with (ROOT / filename).open("a", encoding="utf-8") as out:
+                out.write("\npsycopg[binary]==3.2.9\n")
         replace_file("src/export_static_snapshots.py", [
             ("hub-google/UberEat", settings["hf_repo_id"]),
         ])

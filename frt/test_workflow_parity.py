@@ -38,8 +38,9 @@ class WorkflowParity(unittest.TestCase):
         steps=crawl["jobs"]["discovery_plan"]["steps"]
         self.assertEqual(steps[0]["uses"],"actions/checkout@v4")
         self.assertEqual(steps[1]["run"],"python3 frt/bootstrap.py")
-        self.assertEqual(steps[2]["run"],"python3 scripts/fr_clear_task_pool.py")
-        self.assertEqual(steps[2]["if"],"${{ github.run_attempt == 1 }}")
+        reset=next(s for s in steps if s.get("run")=="python3 scripts/fr_clear_task_pool.py")
+        self.assertEqual(reset["if"],"${{ github.run_attempt == 1 }}")
+        self.assertLess(next(i for i,s in enumerate(steps) if s.get("run")=="pip install -r requirements.txt"),steps.index(reset))
         self.assertNotIn("per_page=100",str(steps))
         self.assertNotIn("force-cancel",str(steps))
         self.assertEqual(crawl["concurrency"]["group"],"${{ inputs.mode == 'verify' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}")
