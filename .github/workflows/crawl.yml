@@ -41,7 +41,6 @@ concurrency:
 env:
   FR_DISCOVERY_SCOPE: custom
   FR_QUEUE_BACKEND: sb
-  FRT_POOL_DATABASE_URL: ${{ secrets.FRT_POOL_DATABASE_URL }}
   FR_POOL_RESUME_RUN: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
 jobs:
   offline_verify:
@@ -56,6 +55,9 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt PyYAML==6.0.2
+      - name: 工作池 SQL RPC 正式身分驗證（唯讀，不爬取）
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: python3 frt/tests/pool_rpc_live_smoke.py
       - name: 全量離線驗收
         run: |
           python -m unittest discover -s frt/tests -v
@@ -80,7 +82,8 @@ jobs:
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
           python -m unittest discover -s tests -p 'test_stream_raw_io.py' -v
           python -m unittest discover -s tests -p 'test_sb_thread_contract.py' -v
-          python -m unittest discover -s frt/tests -p 'test_pool_direct.py' -v
+          python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
+          python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
           node --check web/config.js
           node --check web/data-contract.js
@@ -105,15 +108,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: 使用唯一 FR 核心程式
         run: python3 frt/bootstrap.py
+      - name: 爬取前清空 SB 共用任務池（保留表結構）
+        if: ${{ github.run_attempt == 1 }}
+        run: python3 scripts/fr_clear_task_pool.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
           cache-dependency-path: requirements.txt
       - run: pip install -r requirements.txt
-      - name: 爬取前清空 SB 共用任務池（保留表結構）
-        if: ${{ github.run_attempt == 1 }}
-        run: python3 scripts/fr_clear_task_pool.py
       - name: 確認新 HF Dataset 有效且可由本次 Token 存取
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

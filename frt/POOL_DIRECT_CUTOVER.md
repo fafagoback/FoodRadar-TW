@@ -1,10 +1,13 @@
-# FRT pool direct PostgreSQL cutover — staging only
+# FRT task pool without Edge Functions
 
-No website or serving DB change. No scheduled workflow is added by this patch.
+The original direct-login design was not activated: the runner role has NOLOGIN and no password. This version uses the existing GitHub OIDC token and Supabase's Data API `/rest/v1/rpc/frt_pool_rpc`, with the public publishable API key. No new GitHub Secret or paid service is required.
 
-1. The private dispatcher migration `frt_direct_pool_inactive_private_role` has been applied to pool project `unapiwajmgqqtdkixaab`. The runner role is NOLOGIN until credentials are provisioned; no task rows were changed. The owner role has only FRT pool grants and RLS policies. Do not apply the migration a second time.
-2. Set a generated password for `frt_pool_runner` with psql's `\\password frt_pool_runner` (do not log it). Add the dedicated Supavisor transaction pooler DSN as GitHub Actions repository Secret `FRT_POOL_DATABASE_URL`. Use the dashboard Connect host, username `frt_pool_runner.unapiwajmgqqtdkixaab`, database postgres, port 6543; SSL verify-full. Never use postgres/service_role credentials. Restrict the secret to trusted workflows; the static credential replaces the previous cryptographic GitHub OIDC identity guarantee.
-3. Run existing crawl.yml verify mode, which does not crawl or clear pools. Run a read-only SQL role/connection status check and compare both pools' status, then test full seed/claim/retry/finalize/reset semantics on a disposable DB before switching main.
-4. Merge only after credentials and end-to-end verification. Old Edge functions remain deployed for rollback/FR, but FRT production code must never fall back to them.
+- `pool_direct.sql`: the already deployed least-privilege dispatcher and role migration.
+- `pool_oidc.sql`: the verified JWT authentication and RPC migration. Fetch GitHub JWKS only from its fixed HTTPS endpoint; cache with bounded refresh and expiry. Strict RS256, audience, immutable repository subject, workflow, branch, run and expiry validation. Anonymous requests cannot access the raw dispatcher, tables or signing-key cache.
+- `bootstrap.py`: FRT-only transport overrides. Original FR source and retry/lease algorithms stay unchanged. No Edge fallback.
+- `tests/pool_fixture_live.py`: isolated 15-worker lifecycle regression.
+- `tests/pool_rpc_live_smoke.py`: read-only real main workflow smoke. Run the existing crawl workflow in verify mode, never crawl for this test.
 
-Verified with SET LOCAL ROLE frt_pool_runner: crawl status returned pending=4278, running=258, completed=45541; DB status empty; anon/authenticated cannot execute; runner cannot SELECT FR or FRT pool tables; owner cannot SELECT FR. Open checks: GitHub Secret provisioning, real Supavisor login, disposable concurrent dispatch, and end-to-end Actions smoke test. The website and publisher still use Edge Functions (separate work).
+The first authentication test correctly denied unsigned requests but rejected the real token because GitHub uses immutable numeric-ID subject format. The corrected read-only test run 47254026241 passed real signed token, missing/malformed token, altered signature, altered claims, wrong audience and repeated calls. Five repeat calls median 611.4 ms; this is authentication-only HTTP latency, not a complete crawl throughput benchmark.
+
+Do not reuse the old password-based staged adapter. Do not run the SQL migration twice. Serving database and website/publish Edge Functions are intentionally outside this pool cutover.

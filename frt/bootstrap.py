@@ -142,17 +142,37 @@ def main():
             ),
         ])
 
-        # FRT-only PostgreSQL transport; leave the pinned FR implementation intact.
-        shutil.copy2(ROOT / "frt/pool_direct.py", ROOT / "src/frt_pool_direct.py")
-        shutil.copy2(ROOT / "frt/pool_clear.py", ROOT / "scripts/fr_clear_task_pool.py")
-        for filename in ("src/sb_task_pool.py", "src/db_task_pool.py"):
-            replace_file(filename, [
-                ("from oidc_rpc import OIDCRpcClient",
-                 "from frt_pool_direct import DirectPoolClient as OIDCRpcClient"),
-            ])
-        for filename in ("requirements.txt", "requirements-crawl.txt"):
-            with (ROOT / filename).open("a", encoding="utf-8") as out:
-                out.write("\npsycopg[binary]==3.2.9\n")
+        # FRT pool traffic uses Data API SQL RPC, never Edge Functions.
+        shutil.copy2(ROOT / "frt/pool_rpc.py", ROOT / "src/frt_pool_rpc.py")
+        replace_file("src/sb_task_pool.py", [
+            ('from oidc_rpc import OIDCRpcClient', 'from oidc_rpc import OIDCRpcClient\nfrom frt_pool_rpc import ENDPOINT as FRT_POOL_RPC_ENDPOINT'),
+            ('return "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/" + endpoint, audience',
+             'return FRT_POOL_RPC_ENDPOINT, audience'),
+        ])
+        replace_file("src/db_task_pool.py", [
+            ('ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/foodradar-db-pool"',
+             'from frt_pool_rpc import ENDPOINT'),
+        ])
+        replace_file("src/oidc_rpc.py", [
+            ('payload = {"op": op, "args": args}',
+             'from frt_pool_rpc import ENDPOINT, PHASE, PUBLISHABLE_KEY\n'
+             '        payload = {"op": op, "args": args}\n'
+             '        if self.endpoint == ENDPOINT:\n'
+             '            payload["phase"] = PHASE[self.audience]'),
+            ('                    try:\n                        if self.send_json:',
+             '                    if self.endpoint == ENDPOINT:\n'
+             '                        headers["apikey"] = PUBLISHABLE_KEY\n'
+             '                    try:\n                        if self.send_json:'),
+        ])
+        replace_file("scripts/fr_clear_task_pool.py", [
+            ('ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/fr-task-pool-clear"',
+             'from frt_pool_rpc import ENDPOINT, PUBLISHABLE_KEY'),
+            ('foodradar:task-pool-clear', 'foodradar-tw:task-pool-clear'),
+            ('"Content-Type": "application/json",\n    }, b"{}")',
+             '"Content-Type": "application/json",\n'
+             '        "apikey": PUBLISHABLE_KEY,\n'
+             '    }, b\'{"phase":"clear","op":"clear","args":{}}\')'),
+        ])
         replace_file("src/export_static_snapshots.py", [
             ("hub-google/UberEat", settings["hf_repo_id"]),
         ])
