@@ -11,3 +11,8 @@ The original direct-login design was not activated: the runner role has NOLOGIN 
 The first authentication test correctly denied unsigned requests but rejected the real token because GitHub uses immutable numeric-ID subject format. The corrected read-only test run 47254026241 passed real signed token, missing/malformed token, altered signature, altered claims, wrong audience and repeated calls. Five repeat calls median 611.4 ms; this is authentication-only HTTP latency, not a complete crawl throughput benchmark.
 
 Do not reuse the old password-based staged adapter. Do not run the SQL migration twice. Serving database and website/publish Edge Functions are intentionally outside this pool cutover.
+
+## Cutover verification, 2026-12-04
+- Isolated PostgreSQL lifecycle run 47262174080 passed: 15 crawler workers and 15 DB workers, 120 unique stores in each stage, retry/idempotency/finalization/resume/reset/access tests; 11 shared transport unit tests passed.
+- Main workflow run 47262410204 passed: actual bootstrapped crawler and DB clients used the new RPC; all production crawl, publish and deployment jobs skipped. Removed one-time push trigger afterward. Existing scheduled configuration was not changed.
+- No full production crawl or production clear operation was executed. Serving DB/publisher and website remain separate work.
