@@ -118,13 +118,17 @@ class LocalTransport:
         return self.pg.execute('SELECT frt_catalog.ingest(%s,%s,%s,%s,%s)',
              (op,gen,self.runid,self.attempt,Jsonb(payload))).fetchone()[0]
 
+# Publishable key grants no catalog access without a valid GitHub OIDC token.
+PUBLISH_RPC_ENDPOINT="https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc"
+PUBLISHABLE_KEY="sb_publishable_fsrieSLUXlq-_WDpPY9K_w_eO-dN_jT"
+
 class RemoteTransport:
     def __init__(self,endpoint):
         # Existing FRT GitHub OIDC transport; no service-role secret in GitHub.
         import requests
         from urllib.parse import urlencode
         self.endpoint=endpoint.rstrip('/')
-        if not re.fullmatch(r'https://[a-z0-9]+\.supabase\.co/functions/v1/frt-catalog-publish',self.endpoint):
+        if self.endpoint!=PUBLISH_RPC_ENDPOINT:
             raise ValueError('Unexpected FRT publish endpoint')
         self.session=requests.Session()
         self.token=None;self.expires=0
@@ -141,7 +145,7 @@ class RemoteTransport:
         body=dump({'op':op,'generation':gen,'payload':payload}).encode('utf-8')
         for attempt in range(5):
             try:
-                r=self.session.post(self.endpoint,params={"forceFunctionRegion":"ap-southeast-2"},data=body,headers={'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token(),**({'X-FRT-Capacity-Measured':'v1'} if getattr(self,'capacity_measured',False) else {})},timeout=145)
+                r=self.session.post(self.endpoint,data=body,headers={'apikey':PUBLISHABLE_KEY,'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token(),**({'X-FRT-Capacity-Measured':'v1'} if getattr(self,'capacity_measured',False) else {})},timeout=145)
                 if r.ok:return r.json()
                 if r.status_code in (401,403):
                     self.token=None
@@ -185,7 +189,7 @@ def publish(transport,gen,manifest,spool):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('source',type=Path);p.add_argument('projection',type=Path)
-    p.add_argument('--local',action='store_true');p.add_argument('--endpoint')
+    p.add_argument('--local',action='store_true');p.add_argument('--endpoint',default=PUBLISH_RPC_ENDPOINT)
     p.add_argument('--measure-only',action='store_true')
     p.add_argument('--capacity-report',type=Path,default=Path('data/frt-release/sql-capacity-report.json'))
     p.add_argument('--run-id',default=os.environ.get('GITHUB_RUN_ID','1'))
@@ -199,7 +203,7 @@ def main():
         if not a.local:
             from measure_capacity import measure,budget
             live=transport.call('capacity',gen,{})
-            capacity=measure(gen,manifest,spool,live,publish)
+            capacity=measure(gen,manifest,spool,live,publish,inline=True)
             latest=transport.call('capacity',gen,{})
             if any(live[k]!=latest[k] for k in ('version_num','block_size','toast','encoding','locale','provider')):
                 raise ValueError('Hosted PostgreSQL environment changed during measurement')
