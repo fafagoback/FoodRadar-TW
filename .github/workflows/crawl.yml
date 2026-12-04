@@ -897,7 +897,7 @@ jobs:
   db_merge:
     name: DB 16｜驗收、合併、直接發布 SB
     needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success'))) }}
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -936,20 +936,33 @@ jobs:
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
           path: data
-      - name: 只接續模式核對完整且持久化的店家登記
-        if: ${{ inputs.mode == 'resume_db16' }}
+      - name: 核對完整且持久化的店家登記（接續或有工作機失敗）
+        if: ${{ inputs.mode == 'resume_db16' || needs.db_recovery_workers.result == 'failure' }}
         timeout-minutes: 5
         run: |
           PYTHONPATH=src python - <<'PY'
           import json
+          import os
           from db_task_pool import DBTaskPool
+          from pool_identity import identity
+
           with open("data/frt-db-plan.json") as f:
               plan=json.load(f)
+          run, _ = identity(plan)
+          source=os.environ.get("FR_POOL_RESUME_RUN") or os.environ["GITHUB_RUN_ID"]
+          expected=plan.get("stores")
+          weights=plan.get("weights")
+          if (run!=source or plan.get("source_run_id")!=run or plan.get("pool_run_id")!=run
+                  or type(plan.get("pool_attempt")) is not int or plan["pool_attempt"]<1
+                  or type(expected) is not int or expected<1 or not isinstance(weights,dict)
+                  or len(weights)!=expected):
+              raise SystemExit("Invalid seeded pool identity or roster; refusing publication")
+
           status=DBTaskPool(plan=plan).status()
-          expected=int(plan["stores"])
-          keys=("pending","retry","running","local_done","completed","failed")
           print("DB16_RESUME_POOL_STATUS="+json.dumps(status),flush=True)
-          if int(status.get("completed",0))!=expected or sum(int(status.get(k,0)) for k in keys)!=expected:
+          if (not isinstance(status,dict) or status.get("completed")!=expected
+                  or any(type(n) is not int or n<0 for n in status.values())
+                  or sum(status.values())!=expected):
               raise SystemExit("Pool is not fully committed; refusing partial publication")
           PY
       - name: 限流下載本 Run DB 成果（4 並行）
