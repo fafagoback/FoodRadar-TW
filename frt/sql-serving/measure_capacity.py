@@ -51,13 +51,16 @@ def disposable_postgres(settings):
             yield pg,actual
     finally:
         subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
-def measure(gen,manifest,spool,settings,publish):
+def measure(gen,manifest,spool,settings,publish,*,inline=False):
     from psycopg.types.json import Jsonb
     import hashlib,tempfile
     with tempfile.TemporaryDirectory(prefix='frt-measured-') as tmp:
         out=Path(tmp)
-        subprocess.run(['node',str(ROOT/'measure-layout.mjs'),str(spool),str(out),gen],check=True)
-        storage=json.loads((out/'storage.json').read_text())
+        if inline:
+            storage={'bytes':0,'objects':0,'per_table':{}}
+        else:
+            subprocess.run(['node',str(ROOT/'measure-layout.mjs'),str(spool),str(out),gen],check=True)
+            storage=json.loads((out/'storage.json').read_text())
         with disposable_postgres(settings) as (pg,actual):
             def size():return pg.execute('SELECT pg_database_size(current_database()) bytes').fetchone()['bytes']
             baseline=size();before={r['relname']:r['bytes'] for r in pg.execute(RELATIONS_SQL)}
@@ -70,7 +73,7 @@ def measure(gen,manifest,spool,settings,publish):
                         raw=payload.pop('rows_json')
                         if hashlib.sha256(raw.encode()).hexdigest()!=payload['sha256']:raise ValueError('Measurement chunk hash mismatch')
                         p=out/'rows'/payload['table']/f"{payload['chunk']:05}.json"
-                        payload['rows']=json.loads(p.read_text())
+                        payload['rows']=json.loads(raw if inline else p.read_text())
                         if len(payload['rows'])!=len(json.loads(raw)):raise ValueError('Measurement row count mismatch')
                     result=pg.execute('SELECT frt_catalog.ingest(%s,%s,%s,%s,%s) AS result',
                                       (op,g,'1',1,Jsonb(payload))).fetchone()['result']
