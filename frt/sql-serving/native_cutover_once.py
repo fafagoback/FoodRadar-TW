@@ -47,7 +47,8 @@ if ptr["generation"]==OLD:
         print("FRT_NATIVE_CUTOVER_PUBLISHED="+json.dumps(result),flush=True)
     ptr=t.call("version",NEW,{})
 else:
-    size=state["db"].get("size",218603520)
+    size=218603520
+    print("FRT_NATIVE_ALREADY_ACTIVE: skip all upload and conversion",flush=True)
 if ptr["generation"]!=NEW or ptr["batch"]!=BATCH:raise ValueError("Native release not active")
 current_rev=api.repo_info(repo_id=repo,repo_type="dataset",revision="main").sha
 current=read_state(current_rev)

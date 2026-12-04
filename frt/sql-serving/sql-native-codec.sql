@@ -17,7 +17,7 @@ BEGIN
   IF n<>1<<(t-163) THEN RAISE EXCEPTION 'invalid signed integer';END IF;
   FOR i IN 1..n LOOP v:=v*256+get_byte(b,i);END LOOP;
   IF get_byte(b,1)>=128 THEN v:=v-power(256::numeric,n);END IF;
-  RETURN v;
+  RETURN trim_scale(v);
  ELSIF t=167 THEN
   IF n<>8 THEN RAISE EXCEPTION 'invalid float';END IF;
   s:=CASE WHEN get_byte(b,1)>=128 THEN -1 ELSE 1 END;
