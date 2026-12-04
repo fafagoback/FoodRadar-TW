@@ -12,7 +12,7 @@ def get(url,data=None):
     # Always verify response status and body; no bypass of the version gate.
     js="""const [url,body]=process.argv.slice(1);
     (async()=>{const r=await fetch(url,{method:body?'POST':'GET',body:body||undefined,
-      headers:{'Cache-Control':'no-cache',...(body?{'Content-Type':'application/json'}:{})},
+      headers:{'Cache-Control':'no-cache',...(body?{'Content-Type':'application/json','apikey':'sb_publishable_fsrieSLUXlq-_WDpPY9K_w_eO-dN_jT'}:{})},
       signal:AbortSignal.timeout(30000)});
       if(!r.ok)throw Error(url+' HTTP '+r.status);
       console.log(JSON.stringify(await r.json()));
@@ -27,11 +27,11 @@ def get(url,data=None):
         if attempt<2:time.sleep(2)
     raise RuntimeError("Cannot verify live reader: "+url.split("?")[0])
 def require_reader(meta):
-    version=get(CFG["sql_serving"]["endpoint"]+"?forceFunctionRegion=ap-southeast-2",b'{"method":"version","args":[]}')["data"]
+    version=get(CFG["sql_serving"]["endpoint"],b'{"method":"version","args":[]}')["data"]
     if any(version[k]!=meta[k] for k in ("generation","batch","sha256")):raise ValueError("Active SB and HF State differ")
     for base in ("https://fafagoback.github.io/FoodRadar-TW/","https://discount.monsterport.com/"):
         v=get(base+"version.json?cleanup="+str(time.time_ns()))
-        if v.get("storage")!="supabase-sql" or v.get("data_revision")!="supabase-sql-v1" or not v.get("batch") or v["batch"]>meta["batch"]:
+        if v.get("storage")!="supabase-sql" or v.get("data_revision")!="supabase-sql-v2" or not v.get("batch") or v["batch"]>meta["batch"]:
             raise ValueError("Website not yet switched to SQL: "+base)
 def selection(paths,state,now=None):
     if state.get("format")!="frt-incremental-state-v1" or state.get("retention_days")!=60 or state.get("db",{}).get("backend")!="supabase":raise ValueError("SQL State not ready")

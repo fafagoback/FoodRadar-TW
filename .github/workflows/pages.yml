@@ -26,6 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[frt-native-cutover]') }}
     name: 網站編譯與正式部署
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -125,21 +126,18 @@ jobs:
           export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
           BASE_URL=https://fafagoback.github.io/FoodRadar-TW/ SCREENSHOT_DIR=screenshots/test node frt/tests/pages_live_smoke.cjs
-      - name: 僅首次切換將已驗證 main 版本發布 release
+      - name: 將已部署的 main 網站發布 release
         if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         run: |
           set -euo pipefail
-          if curl -fsS --max-time 30 "https://discount.monsterport.com/version.json?verify=$GITHUB_RUN_ID" | jq -e '.storage == "supabase-sql"'; then
-            echo "Cloudflare production already uses SB"; exit 0
-          fi
           git fetch origin release
           old=$(git rev-parse origin/release)
-          if [[ "$old" != 6d6d58f4d97a11391d91917c5c9cb5ab8fe40747 ]]; then
-            echo "::error::release has changed; refuse to overwrite an unverified deployment"; exit 1
+          if [[ "$(git rev-parse "$old^{tree}")" == "$(git rev-parse "$GITHUB_SHA^{tree}")" ]]; then
+            echo "release already matches verified main"; exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          new=$(git commit-tree "$(git rev-parse "$GITHUB_SHA^{tree}")" -p "$old" -p "$GITHUB_SHA" -m "Deploy tested FRT SB SQL reader to release")
+          new=$(git commit-tree "$(git rev-parse "$GITHUB_SHA^{tree}")" -p "$old" -p "$GITHUB_SHA" -m "Deploy FRT native SQL RPC reader to release")
           git push origin "$new:refs/heads/release"
           echo "FRT_RELEASE_PROMOTED=$new"
       - name: 驗收正式網站確實向 SB 查詢商品與走勢

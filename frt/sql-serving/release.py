@@ -55,11 +55,13 @@ def release(working,plan,directory):
             # Upload and verify SB before activating the new State receipt.
             import subprocess
             subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/build_publish.py"),str(native)],check=True)
+            publication=json.loads((ROOT/"data/frt-release/sql-publish-report.json").read_text())
+            gen,sha=publication["generation"],publication["sha256"]
             actual=sb_version()
             if (actual["generation"],actual["batch"],actual["sha256"])!=(gen,batch,sha):
                 raise ValueError("SB active generation mismatch")
-            meta={"format":"foodradar-supabase-sql-v1","backend":"supabase","batch":batch,"sha256":sha,
-                  "generation":gen,"size":report["source_bytes"],"counts":report["counts"]}
+            meta={"format":"foodradar-supabase-sql-v2","backend":"supabase","batch":batch,"sha256":sha,
+                  "generation":gen,"size":publication["source_bytes"],"counts":report["counts"]}
             receipt={"format":"frt-incremental-state-v1","batch_id":batch,"source_run_id":plan["source_run_id"],
                      "metadata":packed["metadata"],"batches":packed["batches"],"state":entries,
                      "db":meta,"retention_days":60,"retired_price_observations":worker_report.get("retired_observations",0),

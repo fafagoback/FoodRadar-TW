@@ -63,6 +63,8 @@ def measure(gen,manifest,spool,settings,publish,*,inline=False):
             storage=json.loads((out/'storage.json').read_text())
         with disposable_postgres(settings) as (pg,actual):
             def size():return pg.execute('SELECT pg_database_size(current_database()) bytes').fetchone()['bytes']
+            for t in ('dictionary','relational_frontend_index','uuid_chunks','shop_chunks','history_chunks'):
+                pg.execute(f'ALTER TABLE frt_catalog."FRT_{t}" ALTER COLUMN payload SET COMPRESSION lz4')
             baseline=size();before={r['relname']:r['bytes'] for r in pg.execute(RELATIONS_SQL)}
             peak=baseline
             class MeasurementTransport:
