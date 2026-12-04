@@ -27,6 +27,9 @@ jobs:
       PGPASSWORD: fixture-only
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - run: python3 -m pip install 'psycopg[binary]==3.2.9'
       - run: python3 -m py_compile frt/bootstrap.py frt/pool_rpc.py frt/tests/pool_rpc_live_smoke.py frt/tests/pool_fixture_live.py
       - run: psql -h 127.0.0.1 -U postgres -d frt_fixture -v ON_ERROR_STOP=1 -f frt/tests/pool_fixture.sql
