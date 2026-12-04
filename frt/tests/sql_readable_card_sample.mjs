@@ -11,6 +11,8 @@ const anchor='  return {open,overview,metadata:';
 if(engine.split(anchor).length!==2)throw Error('Pinned reader contract changed');
 engine=engine.replace(anchor,`  async function exportShops(wanted){
     await open();
+    // Isolate each experimental batch from the pinned reader's bounded chunk cache.
+    d.chunkCache.clear();d.cache.clear();d.uuidChunkCache.clear();d.histChunkCache.clear();blockCache.clear();
     await fullShops(wanted);
     const hist=await P.pageHistoryGroups(d,wanted.map(id=>stores.get(id)));
     const pairs=await pairsFor(new Set(wanted),{kind:"discounts"});

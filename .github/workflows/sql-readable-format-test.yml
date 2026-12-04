@@ -37,3 +37,5 @@ jobs:
           mkdir -p sizing-output
       - run: node --max-old-space-size=4096 frt/tests/sql_readable_card_sample.mjs
       - run: python -u frt/tests/sql_readable_format_test.py
+
+# Isolate sample reader batch caches.
