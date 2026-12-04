@@ -1,6 +1,6 @@
 # 01 爬蟲＋DB；02 網站；03 清理。僅手動或既有正式排程。
 name: FRT 01｜資料爬取與更新
-run-name: 'FRT 01｜${{ inputs.mode || ''crawl'' }}｜#${{ github.run_number }}'
+run-name: "FRT 01｜${{ github.event_name == 'push' && '一次性資料庫切換' || inputs.mode == 'resume' && '接續爬取彙整' || inputs.mode == 'replay' && '歷史資料重算' || inputs.mode == 'rebuild_db' && '資料庫重建' || inputs.mode == 'resume_db16' && '接續資料庫發布' || inputs.mode == 'verify' && '離線驗證' || '資料爬取與更新' }}｜#${{ github.run_number }}"
 on:
   push:
     branches: [main]
