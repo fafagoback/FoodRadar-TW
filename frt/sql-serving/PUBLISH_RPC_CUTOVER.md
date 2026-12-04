@@ -7,3 +7,5 @@
 - Staging signed RPC read-only acceptance 47263669731 passed. No catalog release data modified during setup.
 - config.json's legacy publish_endpoint is no longer used by DB16; remove it alongside the website endpoint migration to avoid triggering a premature Pages deployment.
 - Website reader, Pages and retention dependencies are separate work.
+
+- Main real publisher read-only smoke run 47264009736 passed; actual RemoteTransport capacity/version, missing-capacity rejection and invalid chunk SHA rejection. No new generation created. Removed temporary push trigger.
