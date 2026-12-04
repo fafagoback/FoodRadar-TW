@@ -175,13 +175,31 @@ def transform(src,dst):
     newdict=[]
     for k,v in dictionary.items():
         if k=='__cjk':continue
-        if k=='shared_descs' or k.startswith(('product_name:','category:')):v=utf8_dict(v,cjk)
+        if k=='shared_descs':
+            vals=utf8_dict(v,cjk)
+            for seg in range(0,len(vals),2048):
+                newdict.append({'key':'shared_descs:'+str(seg//2048),'payload':encode(vals[seg:seg+2048])})
+            continue
+        if k.startswith(('product_name:','category:')):v=utf8_dict(v,cjk)
         newdict.append({'key':k,'payload':encode(v)})
     tables['dictionary']=newdict
     for r in tables['uuid_chunks']:r['payload']=uuid_bytes(unpack(r['payload']))
     for r in tables['shop_chunks']:r['payload']=encode(shop_chunk(unpack(r['payload']),cjk))
     for r in tables['history_chunks']:r['payload']=encode(history_chunk(unpack(r['payload'])))
     tables['relational_meta'].append({'key':'sql_reader_format','value':json.dumps('native-indexed-v1')})
+    # Bound each immutable upload row to 1.5 MB bytea (3 MB in hex transport).
+    # Split the few larger binary trees losslessly; retain deterministic part IDs.
+    for t in ('dictionary','relational_frontend_index','shop_chunks','history_chunks'):
+        rows=[]
+        for r in tables[t]:
+            payload=r['payload'];parts=[payload[i:i+1500000] for i in range(0,len(payload),1500000)] or [b'']
+            if len(parts)>1:print('FRT_NATIVE_SPLIT',t,len(payload),len(parts),flush=True)
+            if t in ('shop_chunks','history_chunks'):
+                assert len(parts)<1024
+                rows.extend({'id':r['id']*1024+i,'payload':p} for i,p in enumerate(parts))
+            else:
+                rows.extend({'key':r['key'] if i==0 else r['key']+':part:'+str(i).zfill(4),'payload':p} for i,p in enumerate(parts))
+        tables[t]=rows
     dst.mkdir(parents=True,exist_ok=False);identity=hashlib.sha256();spec={};logical=0
     for t,rows in sorted(tables.items()):
         rows.sort(key=lambda r:r[SOURCE_COLUMNS[t][0]])
