@@ -34,6 +34,8 @@ Deno.serve(async(req)=>{
    if(generation!=="20990101000000_0000000000000000"||Object.keys(payload).length)return response({error:"invalid_probe"},400);
    return response(await verifyStorage());
   }
+  if(["begin","chunk","validate","finish"].includes(op)&&req.headers.get("x-frt-capacity-measured")!=="v1")
+   return response({error:"capacity_measurement_required",detail:"Use current main 01 to resume; previous code cannot publish without local full PostgreSQL measurement"},409);
   if(op==="chunk"){
    if(typeof payload.rows_json!=="string"||payload.rows_json.length>4_000_000||!/^[0-9a-f]{64}$/.test(payload.sha256))return response({error:"invalid_chunk"},400);
    const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload.rows_json))),v=>v.toString(16).padStart(2,"0")).join("");

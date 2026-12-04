@@ -1,12 +1,7 @@
-# 與 FR 相同：01 爬蟲 + DB；02 網站；03 清理。push 僅離線驗證、不呼叫 UE。
+# 01 爬蟲＋DB；02 網站；03 清理。僅手動或既有正式排程。
 name: FRT 01｜資料爬取與更新
-run-name: '${{ github.event_name == ''push'' && ''FRT 01｜容量實測（不爬取）'' || ''FRT 01｜資料爬取與更新'' }}｜#${{ github.run_number }}'
+run-name: 'FRT 01｜${{ inputs.mode || ''crawl'' }}｜#${{ github.run_number }}'
 on:
-  # Only an explicit one-shot marker can trigger the maintenance verification.
-  # Ordinary source commits must not create another 01 data-update run.
-  push:
-    branches: [main]
-    paths: ['frt/sql-serving/measure-once.trigger']
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -41,8 +36,8 @@ permissions:
   actions: write
   id-token: write
 concurrency:
-  group: ${{ github.event_name == 'push' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  group: ${{ inputs.mode == 'verify' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
+  cancel-in-progress: ${{ inputs.mode == 'verify' }}
 env:
   FR_DISCOVERY_SCOPE: custom
   FR_QUEUE_BACKEND: sb
@@ -60,31 +55,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt PyYAML==6.0.2
-      - name: 驗收 403 身分重試與 01 號爬蟲續跑（不呼叫 UE）
-        if: ${{ github.event_name == 'push' }}
-        run: |
-          python -m py_compile src/oidc_rpc.py src/batch_crawl.py tests/test_sb_task_pool_transport.py tests/test_batch_crawl.py
-          python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
-          python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
-          python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
-          python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
-          python -m unittest discover -s tests -p 'test_live_artifact_workers.py' -v
-          python -m unittest discover -s tests -p 'test_distributed_crawl.py' -v
-          python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
-          python -m unittest discover -s tests -p 'test_release_policy.py' -v
-          python -m unittest discover -s tests -p 'test_partial_raw_replay.py' -v
-          python -m unittest discover -s tests -p 'test_resume_pool_identity.py' -v
-          python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
-          python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
-          python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
-          python -m unittest discover -s frt/tests -v
-          python -m unittest discover -s src/fr_db/tests -v
-          python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
-          python -m unittest discover -s frt -p 'test_workflow_parity.py' -v
-          python -m unittest discover -s frt -p 'test_adapter.py' -v
-          node --check frt/tests/pages_live_smoke.cjs
       - name: 全量離線驗收
-        if: ${{ github.event_name != 'push' }}
         run: |
           python -m unittest discover -s frt/tests -v
           python -m unittest discover -s src/fr_db/tests -v
@@ -120,11 +91,6 @@ jobs:
           node --check frt/location.js
           node tests/web_interactions.cjs
           node tests/web_contract.cjs
-      - name: 盤點 HF 正式 Raw、SQLite 與版本指標（唯讀）
-        if: ${{ github.event_name == 'push' }}
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python frt/hf_inventory.py --report data/hf-inventory.json
 
   discovery_plan:
     name: 全台掃描點位分工
@@ -1062,104 +1028,3 @@ jobs:
           echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQL 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
 
 
-  measure_sql_capacity_once:
-    name: 本次全量容量實測（只讀 SB），完成後交接 03
-    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'FRT verify capacity using existing verified HF source then retire website DB' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: write
-      id-token: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: python -m pip install 'psycopg[binary]==3.2.9' requests==2.32.5
-      - name: 讀取即將退役且已驗證的 HF 網站 DB（不再依賴舊 Action Artifact）
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          python -m pip install 'huggingface_hub>=0.30,<2'
-          python - <<'PY'
-          import hashlib,json,os,shutil
-          from pathlib import Path
-          from huggingface_hub import HfApi,hf_hub_download
-          cfg=json.load(open('config.json'))
-          repo=cfg['hf_repo_id'];token=os.environ['HF_TOKEN'];api=HfApi(token=token)
-          rev=api.repo_info(repo,repo_type='dataset',revision='main').sha
-          def download(path):return Path(hf_hub_download(repo,path,repo_type='dataset',revision=rev,token=token))
-          pointer=json.loads(download('DB/current.json').read_text())
-          state=json.loads(download('State/current/receipt.json').read_text())
-          expected='67f25093647b90614df53e7bb3d14db1f0ba23c09ad7c8b6cf83e78bdfc66817'
-          assert pointer['format']=='foodradar-relational-overlay-v10' and pointer['batch']=='20261203013838' and pointer['sha256']==expected
-          assert state['db']['backend']=='supabase'
-          source=download(pointer['path'])
-          with source.open('rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==expected
-          assert source.stat().st_size==pointer['size']
-          Path('sizing-input').mkdir(exist_ok=True)
-          shutil.copyfile(source,'sizing-input/catalog.db')
-          print('FRT_MEASUREMENT_SOURCE='+json.dumps({'batch':pointer['batch'],'sha256':expected,'bytes':pointer['size']}),flush=True)
-          PY
-      - name: 核對已驗證全量資料及固定讀取器
-        run: |
-          set -euo pipefail
-          echo '67f25093647b90614df53e7bb3d14db1f0ba23c09ad7c8b6cf83e78bdfc66817  sizing-input/catalog.db' | sha256sum -c -
-          git init -q sizing-core
-          git -C sizing-core fetch -q --depth=1 https://github.com/fafagoback/FoodRadar.git 8a6c432c852d6a8496dec57d5813e321b8eb915d
-          git -C sizing-core checkout -q --detach FETCH_HEAD
-          cd sizing-core
-          printf '{"type":"module","private":true}\n' > package.json
-          npm install --no-save --ignore-scripts fzstd@0.1.1 @msgpack/msgpack@3.1.3
-          mkdir -p web/vendor
-          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/vendor/catalog-codecs.mjs
-      - name: 同版原始資料全量本機匯入實測（不寫正式 SB）
-        run: |
-          mkdir -p sizing-output sizing-native
-          PYTHONPATH=frt/sql-serving python - <<'PY'
-          import hashlib,json,sqlite3
-          from pathlib import Path
-          from publish import SOURCE_COLUMNS,dump,hexbyte
-          root=Path('sizing-native');tables={};identity=hashlib.sha256();logical=0
-          with sqlite3.connect('sizing-input/catalog.db') as db:
-              for name,cols in sorted(SOURCE_COLUMNS.items()):
-                  count=0;h=hashlib.sha256()
-                  with (root/(name+'.jsonl')).open('wb') as f:
-                      for row in db.execute('SELECT '+','.join(cols)+' FROM '+name+' ORDER BY '+cols[0]):
-                          d={}
-                          for k,v in zip(cols,row):
-                              if isinstance(v,bytes):logical+=len(v);d[k]=hexbyte(v)
-                              else:logical+=len(json.dumps(v,ensure_ascii=False).encode());d[k]=v
-                          line=(json.dumps(d,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
-                          f.write(line);h.update(line);count+=1
-                  tables[name]={'rows':count,'sha256':h.hexdigest()}
-                  identity.update(name.encode()+b'\0'+h.digest())
-          (root/'manifest.json').write_text(json.dumps({'format':'frt-native-rows-v1','tables':tables,'sha256':identity.hexdigest(),'source_bytes':logical}))
-          PY
-          node --max-old-space-size=4096 frt/sql-serving/project.mjs sizing-native "$(pwd)/sizing-core" sizing-output
-          endpoint=$(python -c 'import json;print(json.load(open("config.json"))["sql_serving"]["publish_endpoint"])')
-          python -u frt/sql-serving/publish.py sizing-native sizing-output --endpoint "$endpoint" --measure-only --capacity-report sizing-output/sql-capacity-report.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: frt-sql-capacity-measurement
-          path: sizing-output/sql-capacity-report.json
-          retention-days: 14
-          if-no-files-found: warn
-      - name: 實測通過後交由 03 僅清理 HF 網站 DB
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python - <<'PY'
-          import json
-          d=json.load(open('sizing-output/sql-capacity-report.json'))
-          assert d['validated'] and d['products']==5089452 and d['stores']==77144
-          print('FRT_MEASURED_DATABASE_BYTES='+str(d['database_bytes']))
-          print('FRT_MEASURED_STORAGE_BYTES='+str(d['storage_bytes']))
-          print('FRT_MEASURED_COMBINED_BYTES='+str(d['combined_bytes']))
-          PY
-          gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f db_only=true -f dry_run=false

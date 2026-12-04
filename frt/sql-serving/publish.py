@@ -141,7 +141,7 @@ class RemoteTransport:
         body=dump({'op':op,'generation':gen,'payload':payload}).encode('utf-8')
         for attempt in range(5):
             try:
-                r=self.session.post(self.endpoint,params={"forceFunctionRegion":"ap-southeast-2"},data=body,headers={'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token()},timeout=145)
+                r=self.session.post(self.endpoint,params={"forceFunctionRegion":"ap-southeast-2"},data=body,headers={'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token(),**({'X-FRT-Capacity-Measured':'v1'} if getattr(self,'capacity_measured',False) else {})},timeout=145)
                 if r.ok:return r.json()
                 if r.status_code in (401,403):
                     self.token=None
@@ -210,6 +210,7 @@ def main():
             if a.measure_only:return
             if not capacity['budget']['within_budget']:
                 raise ValueError('Measured release exceeds safe capacity; no SB data uploaded')
+            transport.capacity_measured=True
         elif a.measure_only:p.error('--measure-only requires the hosted endpoint for settings')
         result=publish(transport,gen,manifest,spool)
         if capacity is not None and result.get('db_bytes') is not None:

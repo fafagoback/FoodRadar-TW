@@ -1,6 +1,9 @@
 name: FRT 03｜儲存空間清理
 run-name: 'FRT 03｜儲存空間清理｜#${{ github.run_number }}'
 on:
+  push:
+    branches: [main]
+    paths: ['frt/sql-serving/cleanup-once.trigger']
   schedule:
     - cron: '0 19 * * *'
   workflow_dispatch:
@@ -30,14 +33,20 @@ concurrency:
 jobs:
   cleanup:
     name: 03｜清理已退役 HF 網站 DB、過期 Raw 及舊 State
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'push' || github.event.head_commit.message == 'FRT finish authorized HF DB cleanup and hand off old crawl to measured publication') }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: 使用釘選 FR 共同核心
         run: python3 frt/bootstrap.py
       - name: 清理前統一安全檢查
@@ -45,7 +54,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FRT_DRY_RUN: ${{ inputs.dry_run || false }}
-          FRT_DB_ONLY: ${{ inputs.db_only || false }}
+          FRT_DB_ONLY: ${{ inputs.db_only || github.event_name == 'push' }}
           REQUIRED_CLEANUP: ${{ inputs.source_run_id != '' }}
         run: |
           python3 - <<'PY'
@@ -78,12 +87,12 @@ jobs:
         if: ${{ steps.safety.outputs.allowed == 'true' }}
         run: python3 -m pip install -r requirements-retention.txt
       - name: 刪除已廢止 build-db 和臨時 Workflow 的舊執行紀錄
-        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true && inputs.db_only != true }}
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true && inputs.db_only != true && github.event_name != 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/prune_legacy_fr_workflows.py
       - name: 清理歷史 Artifact 並產生中文報告
-        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.db_only != true }}
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.db_only != true && github.event_name != 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
           FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
@@ -95,7 +104,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           FRT_ALLOW_HISTORY_SQUASH: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_history_squash == true }}
           FRT_DRY_RUN: ${{ inputs.dry_run || false }}
-          FRT_DB_ONLY: ${{ inputs.db_only || false }}
+          FRT_DB_ONLY: ${{ inputs.db_only || github.event_name == 'push' }}
         run: |
           args=()
           [[ "$FRT_DRY_RUN" == true ]] || args+=(--apply)
@@ -104,3 +113,20 @@ jobs:
       - name: 確認本次清理確實完成
         if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
         run: echo '03 完成受保護的清理，保留 SB 正式資料、State 和 60 天 Raw。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 舊版 207 接手新版 01（沿用已抓取成果，非重新爬蟲）
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'FRT finish authorized HF DB cleanup and hand off old crawl to measured publication' && steps.safety.outputs.allowed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source=47209829097
+          old=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$source")
+          jq -e '.run_number==207 and .path==".github/workflows/crawl.yml" and .head_branch=="main"' <<< "$old"
+          if [[ $(jq -r .status <<< "$old") == completed && $(jq -r .conclusion <<< "$old") == success ]]; then
+            echo "Original run already succeeded; do not duplicate"
+            exit 0
+          fi
+          # The existing pipeline concurrency group queues this explicit resume
+          # behind the old run. Its original artifacts and pool are reused.
+          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=resume -f source_run_id="$source"
+          echo "FRT_NEW_MEASURED_RESUME_DISPATCHED source=$source"

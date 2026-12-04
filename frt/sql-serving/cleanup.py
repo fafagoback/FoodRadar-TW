@@ -1,5 +1,5 @@
 """03: protect active State and SQL generation; remove obsolete HF serving files after cutover."""
-import argparse,json,os,re,sys,time
+import argparse,json,os,re,sys,time,subprocess
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from urllib.request import Request,urlopen
@@ -8,9 +8,26 @@ ROOT=Path(__file__).resolve().parents[2]
 CFG=json.loads((ROOT/"config.json").read_text())
 REPO=CFG["hf_repo_id"];STATE="State/current/receipt.json"
 def get(url,data=None):
-    with urlopen(Request(url,data=data,headers={"Cache-Control":"no-cache","Content-Type":"application/json"}),timeout=30) as r:return json.load(r)
+    # Use the same HTTP client as the successful live browser acceptance.
+    # Always verify response status and body; no bypass of the version gate.
+    js="""const [url,body]=process.argv.slice(1);
+    (async()=>{const r=await fetch(url,{method:body?'POST':'GET',body:body||undefined,
+      headers:{'Cache-Control':'no-cache',...(body?{'Content-Type':'application/json'}:{})},
+      signal:AbortSignal.timeout(30000)});
+      if(!r.ok)throw Error(url+' HTTP '+r.status);
+      console.log(JSON.stringify(await r.json()));
+    })().catch(e=>{console.error(e.message);process.exitCode=1})"""
+    for attempt in range(3):
+        result=subprocess.run(["node","-e",js,url,data.decode() if data else ""],capture_output=True,text=True,timeout=40)
+        if result.returncode==0:
+            value=json.loads(result.stdout)
+            print("FRT_CLEANUP_READER_OK",url.split("?")[0],flush=True)
+            return value
+        print("FRT_CLEANUP_READER_RETRY",result.stderr.strip()[:250],flush=True)
+        if attempt<2:time.sleep(2)
+    raise RuntimeError("Cannot verify live reader: "+url.split("?")[0])
 def require_reader(meta):
-    version=get(CFG["sql_serving"]["endpoint"],b'{"method":"version","args":[]}')["data"]
+    version=get(CFG["sql_serving"]["endpoint"]+"?forceFunctionRegion=ap-southeast-2",b'{"method":"version","args":[]}')["data"]
     if any(version[k]!=meta[k] for k in ("generation","batch","sha256")):raise ValueError("Active SB and HF State differ")
     for base in ("https://fafagoback.github.io/FoodRadar-TW/","https://discount.monsterport.com/"):
         v=get(base+"version.json?cleanup="+str(time.time_ns()))
@@ -66,6 +83,7 @@ def cleanup(apply=False,db_only=False):
     if not db_only and remaining!=paths-set(targets):raise ValueError("Concurrent inventory change")
     if db_only and any(not p.startswith("DB/") for p in targets):raise ValueError("Unexpected deletion target")
     require_reader(state["db"])
-    print("FRT_SQL_HF_DB_REMOVED",not any(p.startswith("DB/") for p in remaining),flush=True)
+    if any(p.startswith("DB/") for p in remaining):raise ValueError("Obsolete HF DB still exists")
+    print("FRT_SQL_HF_DB_REMOVED",True,flush=True)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--apply",action="store_true");p.add_argument("--db-only",action="store_true");a=p.parse_args();cleanup(a.apply,a.db_only)
