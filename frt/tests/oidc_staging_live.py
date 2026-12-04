@@ -21,11 +21,14 @@ def call(t=None):
 def expect(name,t,status):
     got,body,ms=call(t)
     print(f"FRT_OIDC_TEST {name} HTTP={got} ms={ms} verified={body.get('verified') is True}",flush=True)
-    assert got==status,f"{name}: expected {status}, got {got}, error={body.get('code') or body.get('error')}"
+    assert got==status,f"{name}: expected {status}, got {got}, error={body.get('code') or body.get('error')} diagnostic={body.get('diagnostic')}"
     if status==200:
         assert body.get("verified") is True and body.get("run_id")==os.environ["GITHUB_RUN_ID"]
     return ms
 t=token("foodradar-tw:pool-rpc-test")
+def decode_public(part): return json.loads(base64.urlsafe_b64decode(part+"="*((-len(part))%4)))
+hh,cc=map(decode_public,t.split(".")[:2])
+print("FRT_SAFE_CLAIMS="+json.dumps({k:cc.get(k) for k in ("iss","aud","repository_id","repository","ref","workflow_ref","sub","event_name","run_id","run_attempt","iat","exp","nbf")})+" header="+json.dumps({k:hh.get(k) for k in ("alg","kid")}),flush=True)
 expect("missing",None,401)
 expect("malformed","a.b.c",401)
 expect("real_signed_token",t,200)
