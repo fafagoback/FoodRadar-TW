@@ -212,6 +212,11 @@ def main():
                 raise ValueError('Measured release exceeds safe capacity; no SB data uploaded')
         elif a.measure_only:p.error('--measure-only requires the hosted endpoint for settings')
         result=publish(transport,gen,manifest,spool)
+        if capacity is not None and result.get('db_bytes') is not None:
+            capacity['actual_project_database_after_bytes']=int(result['db_bytes'])
+            capacity['actual_minus_measured_peak_bytes']=int(result['db_bytes'])-capacity['budget']['project_database_peak_bytes']
+            a.capacity_report.write_text(json.dumps(capacity,ensure_ascii=False,indent=2),encoding='utf-8')
+            print('FRT_SQL_CAPACITY_ACTUAL='+dump(capacity),flush=True)
         report={'generation':gen,'batch':manifest['batch'],'sha256':manifest['sha256'],
                 'source_bytes':manifest['source_bytes'],'stores':manifest['stores'],
                 'products':manifest['products'],'tables':manifest['tables'],'result':result,'capacity':capacity}

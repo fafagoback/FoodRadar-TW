@@ -41,7 +41,13 @@ def disposable_postgres(settings):
             if actual!={k:settings[k] for k in actual}:raise ValueError('Local/hosted PostgreSQL settings differ: '+json.dumps(actual))
             pg.execute('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;')
             for file in ('schema.sql','search.sql','ingest.sql'):
-                pg.execute((ROOT/file).read_text())
+                sql=(ROOT/file).read_text()
+                # Measurement must report even an oversized candidate. Relax only
+                # the isolated local DB's capacity guard; the hosted SQL stays unchanged.
+                if file=='ingest.sql':
+                    if sql.count('450000000')!=3:raise ValueError('Hosted capacity guard changed')
+                    sql=sql.replace('450000000','9223372036854775807')
+                pg.execute(sql)
             yield pg,actual
     finally:
         subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
