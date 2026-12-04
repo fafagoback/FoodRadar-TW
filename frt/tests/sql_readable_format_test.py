@@ -18,22 +18,23 @@ def size(pg,t):
     return pg.execute("SELECT pg_total_relation_size(%s::regclass) bytes",("frt_bench."+t,)).fetchone()["bytes"]
 with disposable_postgres(settings) as (pg,actual):
     pg.execute("CREATE SCHEMA frt_bench")
-    for table,typ,codec in (("packed","bytea","pglz"),("msgpack_pglz","bytea","pglz"),("msgpack_lz4","bytea","lz4"),("json_pglz","jsonb","pglz"),("json_lz4","jsonb","lz4")):
-        pg.execute(f"CREATE TABLE frt_bench.{table}(id integer PRIMARY KEY,v {typ} COMPRESSION {codec})")
-    d=zstd.ZstdDecompressor();n=0;orig=0;raw_bytes=0
-    with sqlite3.connect("sizing-input/catalog.db") as db:
-        for tab in TABLES:
-            with pg.transaction():
-                for (payload,) in db.execute(f"SELECT payload FROM {tab}"):
-                    n+=1;orig+=len(payload)
-                    raw=d.decompress(payload);raw_bytes+=len(raw)
-                    value=encode_json(msgpack.unpackb(raw,raw=False,strict_map_key=False))
-                    pg.execute("INSERT INTO frt_bench.packed VALUES(%s,%s)",(n,payload))
-                    for t in ("msgpack_pglz","msgpack_lz4"):pg.execute(f"INSERT INTO frt_bench.{t} VALUES(%s,%s)",(n,raw))
-                    for t in ("json_pglz","json_lz4"):pg.execute(f"INSERT INTO frt_bench.{t} VALUES(%s,%s)",(n,Jsonb(value)))
-            print("FRT_FORMAT_BLOCKS_DONE",tab,n,flush=True)
-    result={t:size(pg,t) for t in ("packed","msgpack_pglz","msgpack_lz4","json_pglz","json_lz4")}
-    print("FRT_FULL_FORMAT_BYTES="+json.dumps({"rows":n,"original_payload_bytes":orig,"raw_messagepack_bytes":raw_bytes,"physical":result}),flush=True)
+    if '--sample-only' not in sys.argv:
+        for table,typ,codec in (("packed","bytea","pglz"),("msgpack_pglz","bytea","pglz"),("msgpack_lz4","bytea","lz4"),("json_pglz","jsonb","pglz"),("json_lz4","jsonb","lz4")):
+            pg.execute(f"CREATE TABLE frt_bench.{table}(id integer PRIMARY KEY,v {typ} COMPRESSION {codec})")
+        d=zstd.ZstdDecompressor();n=0;orig=0;raw_bytes=0
+        with sqlite3.connect("sizing-input/catalog.db") as db:
+            for tab in TABLES:
+                with pg.transaction():
+                    for (payload,) in db.execute(f"SELECT payload FROM {tab}"):
+                        n+=1;orig+=len(payload)
+                        raw=d.decompress(payload);raw_bytes+=len(raw)
+                        value=encode_json(msgpack.unpackb(raw,raw=False,strict_map_key=False))
+                        pg.execute("INSERT INTO frt_bench.packed VALUES(%s,%s)",(n,payload))
+                        for t in ("msgpack_pglz","msgpack_lz4"):pg.execute(f"INSERT INTO frt_bench.{t} VALUES(%s,%s)",(n,raw))
+                        for t in ("json_pglz","json_lz4"):pg.execute(f"INSERT INTO frt_bench.{t} VALUES(%s,%s)",(n,Jsonb(value)))
+                print("FRT_FORMAT_BLOCKS_DONE",tab,n,flush=True)
+        result={t:size(pg,t) for t in ("packed","msgpack_pglz","msgpack_lz4","json_pglz","json_lz4")}
+        print("FRT_FULL_FORMAT_BYTES="+json.dumps({"rows":n,"original_payload_bytes":orig,"raw_messagepack_bytes":raw_bytes,"physical":result}),flush=True)
     # Exact sample cards including descriptions, UUIDs, absent/null values, all price fields, and history masks.
     for t,typ,codec in (("card_rows","jsonb","pglz"),("card_cols","jsonb","pglz"),("card_cols_lz4","jsonb","lz4"),("card_binary","bytea","pglz")):
         if t=="card_binary":pg.execute("CREATE TABLE frt_bench.card_binary(id integer PRIMARY KEY,store jsonb,layout jsonb,stream bytea COMPRESSION pglz,history jsonb,discounts jsonb)")
@@ -88,7 +89,7 @@ with disposable_postgres(settings) as (pg,actual):
     pg.execute("""CREATE FUNCTION frt_bench.bin_at(id0 int,ord int) RETURNS jsonb LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
       SELECT b.store||coalesce((SELECT jsonb_object_agg(l->>0,val->0) FROM jsonb_array_elements(b.layout) l
       CROSS JOIN LATERAL (SELECT sum(get_byte(b.stream,(l->>1)::int+ord*(l->>2)::int+i)::bigint*(1::bigint<<((l->>2)::int-1-i)*8)) ix FROM generate_series(0,(l->>2)::int-1) i) x
-      JOIN frt_bench.card_dict d ON d.field=l->>0 AND d.segment=(x.ix/2048)::int
+      JOIN frt_bench.card_dict d ON d.field=l->>0 AND d.segment=(x.ix::bigint/2048)::int
       CROSS JOIN LATERAL (SELECT d.v->((x.ix%2048)::int) val) y WHERE jsonb_array_length(val)>0),'{}'::jsonb)
       FROM frt_bench.card_binary b WHERE b.id=id0
     $$""")
@@ -96,7 +97,7 @@ with disposable_postgres(settings) as (pg,actual):
     checks=[(s["id"],ord,s["cards"][ord]) for s in sample if s["cards"] for ord in sorted({0,len(s["cards"])//2,len(s["cards"])-1})]
     for id0,ord,card in checks:
         x=pg.execute("SELECT frt_bench.card_at(v,%s) a,frt_bench.bin_at(id,%s) b FROM frt_bench.card_cols WHERE id=%s",(ord,ord,id0)).fetchone()
-        assert x["a"]==card and x["b"]==card,("card mismatch",id0,ord)
+        assert x["a"]==card and x["b"]==card,("card mismatch",id0,ord,"columns",sorted(k for k in set(card)|set(x["a"] or {}) if card.get(k,object())!=(x["a"] or {}).get(k,object())),"binary",sorted(k for k in set(card)|set(x["b"] or {}) if card.get(k,object())!=(x["b"] or {}).get(k,object())))
     target=checks[:50];ids=[x[0] for x in target];ords=[x[1] for x in target]
     timings={}
     queries={"rows":"SELECT r.v->'cards'->p.ord FROM unnest(%s::int[],%s::int[]) p(id,ord) JOIN frt_bench.card_rows r ON r.id=p.id","columns":"SELECT frt_bench.card_at(r.v,p.ord) FROM unnest(%s::int[],%s::int[]) p(id,ord) JOIN frt_bench.card_cols r ON r.id=p.id","binary":"SELECT frt_bench.bin_at(p.id,p.ord) FROM unnest(%s::int[],%s::int[]) p(id,ord)"}
