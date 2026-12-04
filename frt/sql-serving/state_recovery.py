@@ -1,0 +1,75 @@
+"""Durable HF State journal, written and verified before activating SB."""
+import io,json,os
+from pathlib import Path
+from urllib.request import Request,urlopen
+from huggingface_hub import HfApi,CommitOperationAdd,hf_hub_download
+
+ROOT=Path(__file__).resolve().parents[2]
+CFG=json.loads((ROOT/"config.json").read_text())
+STATE="State/current/receipt.json"
+PENDING="State/pending/sql-receipt.json"
+
+def head(api,repo):
+    return api.repo_info(repo_id=repo,repo_type="dataset",revision="main").sha
+
+def read(api,repo,path,rev):
+    if not api.file_exists(repo,path,repo_type="dataset",revision=rev):return None
+    return json.loads(Path(hf_hub_download(repo,path,repo_type="dataset",revision=rev,token=api.token)).read_text())
+
+def write(api,repo,path,value,rev):
+    api.create_commit(repo,repo_type="dataset",revision="main",parent_commit=rev,
+      operations=[CommitOperationAdd(path_in_repo=path,path_or_fileobj=io.BytesIO(json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2).encode()))],
+      commit_message="FRT SQL publication journal: "+path)
+
+def matches(state,active):
+    return bool(state and active and state.get("batch_id")==active.get("batch") and
+        all(state.get("db",{}).get(k)==active.get(k) for k in ("batch","generation","sha256")))
+
+def active_version():
+    from publish import PUBLISHABLE_KEY
+    req=Request(CFG["sql_serving"]["endpoint"],data=b'{"method":"version","args":[]}',
+      headers={"Content-Type":"application/json","apikey":PUBLISHABLE_KEY})
+    with urlopen(req,timeout=30) as response:
+        result=json.load(response)["data"]
+    if not result.get("generation") or not result.get("sha256") or not result.get("batch"):
+        raise ValueError("Invalid SB active version")
+    return result
+
+def recover(api,repo,active):
+    rev=head(api,repo);current=read(api,repo,STATE,rev)
+    if matches(current,active):return current
+    pending=read(api,repo,PENDING,rev)
+    if not pending or not matches(pending.get("receipt"),active) or pending.get("prior")!=current:
+        raise ValueError("SB/HF State mismatch without matching durable receipt; refusing stale incremental plan")
+    receipt=pending["receipt"]
+    for item in receipt["state"].values():
+        if not api.file_exists(repo,item["path"],repo_type="dataset",revision=rev):
+            raise ValueError("Pending State file missing: "+item["path"])
+    write(api,repo,STATE,receipt,rev)
+    if read(api,repo,STATE,head(api,repo))!=receipt:raise ValueError("Recovered State verification failed")
+    return receipt
+
+def stage(draft_path,generation,manifest):
+    draft=json.loads(draft_path.read_text())
+    receipt=draft["receipt"]
+    receipt["db"]={"format":"foodradar-supabase-sql-v2","backend":"supabase",
+      "batch":manifest["batch"],"sha256":manifest["sha256"],"generation":generation,
+      "size":manifest["source_bytes"],"counts":draft["counts"]}
+    if receipt["batch_id"]!=manifest["batch"]:raise ValueError("Pending State batch mismatch")
+    api=HfApi(token=os.environ["HF_TOKEN"]);repo=CFG["hf_repo_id"]
+    active=active_version();current=recover(api,repo,active)
+    if current==receipt:return
+    if current!=draft["prior"]:raise ValueError("Concurrent State change before SB publication")
+    rev=head(api,repo)
+    if read(api,repo,STATE,rev)!=current:raise ValueError("Concurrent State change before journal")
+    for item in receipt["state"].values():
+        if not api.file_exists(repo,item["path"],repo_type="dataset",revision=rev):
+            raise ValueError("Missing uploaded State file")
+    pending={"prior":current,"receipt":receipt}
+    write(api,repo,PENDING,pending,rev)
+    if read(api,repo,PENDING,head(api,repo))!=pending:raise ValueError("Pending State receipt verification failed")
+
+if __name__=="__main__":
+    api=HfApi(token=os.environ["HF_TOKEN"])
+    result=recover(api,CFG["hf_repo_id"],active_version())
+    print("FRT_STATE_CONSISTENT="+result["batch_id"],flush=True)

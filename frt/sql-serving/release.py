@@ -54,7 +54,15 @@ def release(working,plan,directory):
                 upload_verified(api,REPO,entries[key]["path"],f)
             # Upload and verify SB before activating the new State receipt.
             import subprocess
-            subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/build_publish.py"),str(native)],check=True)
+            draft={"format":"frt-incremental-state-v1","batch_id":batch,"source_run_id":plan["source_run_id"],
+                   "metadata":packed["metadata"],"batches":packed["batches"],"state":entries,
+                   "retention_days":60,"retired_price_observations":worker_report.get("retired_observations",0),
+                   "retired_entities":{k:v for k,v in worker_report.items() if k.startswith("removed_")},
+                   "source_batches":plan["selected_batches"]}
+            draft_path=Path(tmp)/"state-draft.json"
+            draft_path.write_text(json.dumps({"prior":prior,"receipt":draft,"counts":report["counts"]},ensure_ascii=False))
+            subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/build_publish.py"),str(native)],check=True,
+                           env={**os.environ,"FRT_PENDING_STATE_DRAFT":str(draft_path)})
             publication=json.loads((ROOT/"data/frt-release/sql-publish-report.json").read_text())
             gen,sha=publication["generation"],publication["sha256"]
             actual=sb_version()
@@ -67,15 +75,9 @@ def release(working,plan,directory):
                      "db":meta,"retention_days":60,"retired_price_observations":worker_report.get("retired_observations",0),
                      "retired_entities":{k:v for k,v in worker_report.items() if k.startswith("removed_")},
                      "source_batches":plan["selected_batches"]}
-            rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
-            current=read_pointer(api,rev)
-            if current!=prior and current!=receipt:raise ValueError("Concurrent State publication; retry DB16")
+            from state_recovery import recover
+            if recover(api,REPO,actual)!=receipt:raise ValueError("State pointer verification failed")
             body=json.dumps(receipt,ensure_ascii=False,sort_keys=True,indent=2).encode()
-            if current!=receipt:
-                api.create_commit(REPO,repo_type="dataset",revision="main",parent_commit=rev,
-                    operations=[CommitOperationAdd(path_in_repo=STATE,path_or_fileobj=io.BytesIO(body))],
-                    commit_message="Activate FRT incremental State for SB batch "+batch)
-            if read_pointer(api,api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha)!=receipt:raise ValueError("State pointer verification failed")
             (sd/"receipt.json").write_bytes(body)
             (directory/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
             (directory/"published.json").write_text(json.dumps({"db":meta,"state":entries},ensure_ascii=False,indent=2))

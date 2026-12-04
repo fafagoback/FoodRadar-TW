@@ -216,6 +216,9 @@ def main():
                 raise ValueError('Measured release exceeds safe capacity; no SB data uploaded')
             transport.capacity_measured=True
         elif a.measure_only:p.error('--measure-only requires the hosted endpoint for settings')
+        if not a.local and os.environ.get("FRT_PENDING_STATE_DRAFT"):
+            from state_recovery import stage
+            stage(Path(os.environ["FRT_PENDING_STATE_DRAFT"]),gen,manifest)
         result=publish(transport,gen,manifest,spool)
         if capacity is not None and result.get('db_bytes') is not None:
             capacity['actual_project_database_after_bytes']=int(result['db_bytes'])
