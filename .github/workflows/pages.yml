@@ -22,6 +22,9 @@ on:
       - 'frt/tests/pages_live_smoke.cjs'
       - 'frt/tests/test_state_recovery.py'
       - 'frt/tests/catalog_client_regression.mjs'
+      - 'frt/tests/sql_reader_regression.py'
+      - 'frt/sql-serving/search.sql'
+      - 'frt/sql-serving/read-rpc.sql'
 permissions:
   contents: write
   actions: write
@@ -52,6 +55,8 @@ jobs:
           python3 -m pip install 'huggingface_hub>=0.30,<2'
           python3 frt/tests/test_state_recovery.py
           node frt/tests/catalog_client_regression.mjs
+      - name: 回歸測試｜隔離 PostgreSQL 店家分頁、商品計數與歷史完整性
+        run: python3 frt/tests/sql_reader_regression.py
       - name: 取得同版 FR 網站並加入 FRT 座標篩選
         run: python3 frt/prepare_web.py
       - name: Python 3.11（只使用標準函式庫）
@@ -160,7 +165,7 @@ jobs:
         run: |
           export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
-          export EXPECTED_COMMIT="$GITHUB_SHA"
+          export EXPECTED_COMMIT=$(git ls-remote origin refs/heads/release | cut -f1)
           BASE_URL=https://discount.monsterport.com/ SCREENSHOT_DIR=screenshots/production node frt/tests/pages_live_smoke.cjs
       - uses: actions/upload-artifact@v4
         if: ${{ always() && steps.sql_ready.outputs.ready == 'true' }}

@@ -71,7 +71,12 @@ async function main(){
   await page.locator('#price-history-modal button').first().evaluate(()=>{if(typeof hidePriceHistoryModal==='function')hidePriceHistoryModal();});
   await page.locator('#frt-manual-toggle').click();
   await page.locator('#frt-lat').fill('25.034');
+  const newOverview=page.waitForResponse(r=>{
+    try{return r.url().includes('/rest/v1/rpc/frt_catalog_read_rpc')&&r.request().postDataJSON()?.method==='overview'&&r.request().postDataJSON()?.args?.[0]?.latitude===25.034&&r.ok();}
+    catch{return false;}
+  },{timeout:180000});
   await page.locator('#frt-search-location').click();
+  await newOverview;
   await page.waitForFunction(()=>document.getElementById('frt-load-status')?.textContent==='讀取完成',null,{timeout:180000});
   if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Storage-blocked search reloaded document');
   if(await page.evaluate(()=>APP_STATE.locationFilter.latitude)!==25.034)throw Error('Storage-blocked coordinates were not applied');
