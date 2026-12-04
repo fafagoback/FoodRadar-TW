@@ -296,8 +296,9 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,frt_catalog AS $$
 $$;
 CREATE FUNCTION frt_catalog.native_history(g text,id0 int,ord0 int,cur_price bigint) RETURNS jsonb
 LANGUAGE plpgsql STABLE SET search_path=pg_catalog,frt_catalog AS $fn$
-DECLARE h jsonb:=frt_catalog.native_header(g,id0);rec bytea;ix int;v int;start0 int;stop0 int;variants bytea;masks bytea;observations bytea;raw bytea;f jsonb;mask bytea;
- mid int;kind0 int;menu bigint;buy0 bigint;free0 bigint;received bigint;payable bigint;i int;pos int;events jsonb:='[]'::jsonb;state0 jsonb;at0 text;
+DECLARE h jsonb:=frt_catalog.native_header(g,id0);rec bytea;ix int;v int;start0 int;stop0 int;observations bytea;raw bytea;f jsonb;mask bytea;
+ mid int;kind0 int;menu bigint;buy0 bigint;free0 bigint;received bigint;payable bigint;i int;mi int;ei int;
+ events jsonb:='[]'::jsonb;state0 jsonb;at0 text;m jsonb;
 BEGIN
  IF coalesce((h->>8)::int,0)<=0 THEN RETURN events;END IF;
  rec:=frt_native_codec.at(frt_catalog.native_hist_chunk(g,(h->>8)::int),(h->>9)::int);
@@ -306,20 +307,33 @@ BEGIN
  IF ix<0 THEN RETURN events;END IF;
  start0:=frt_native_codec.i(frt_native_codec.at(rec,1),ix);
  stop0:=frt_native_codec.i(frt_native_codec.at(rec,1),ix+1);
- variants:=frt_native_codec.at(rec,2);masks:=frt_native_codec.at(rec,3);
  observations:=frt_catalog.native_dict(g,'__batch_keys');
  FOR v IN start0..stop0-1 LOOP
-  raw:=frt_native_codec.at(variants,v);f:=frt_native_codec.j(raw);
-  mid:=(f->>0)::int;kind0:=(f->>1)::int;
-  mask:=frt_native_codec.b(frt_native_codec.at(masks,mid));
-  menu:=coalesce(frt_native_codec.decompact_cents(f->2),cur_price);
-  IF kind0=0 THEN received:=1;payable:=menu;buy0:=1;free0:=0;
-  ELSIF kind0=1 THEN buy0:=(f->>3)::bigint;free0:=(f->>4)::bigint;received:=buy0+free0;payable:=menu*buy0;
-  ELSIF kind0=2 THEN received:=1;buy0:=1;free0:=0;payable:=frt_native_codec.decompact_cents(f->3);
-  ELSIF kind0=3 THEN
-    menu:=(f->2->>0)::bigint;kind0:=(f->2->>1)::int;buy0:=(f->2->>2)::bigint;free0:=(f->2->>3)::bigint;
-    received:=(f->2->>4)::bigint;payable:=(f->2->>6)::bigint;
-  ELSE RAISE EXCEPTION 'invalid history kind';END IF;
+  mid:=frt_native_codec.num(frt_native_codec.col_at(frt_native_codec.at(rec,2),v))::int;
+  mask:=frt_native_codec.b(frt_native_codec.path(rec,ARRAY[4,mid]));
+  m:=frt_native_codec.j(frt_native_codec.col_at(frt_native_codec.at(rec,3),v));
+  IF m IN ('-1'::jsonb,'-2'::jsonb) THEN
+    mi:=frt_native_codec.find_int(frt_native_codec.at(rec,8),v);
+    menu:=coalesce(frt_native_codec.decompact_cents(frt_native_codec.j(frt_native_codec.col_at(frt_native_codec.at(rec,9),mi))),cur_price);
+    IF m='-1'::jsonb THEN
+      kind0:=1;ei:=frt_native_codec.find_int(frt_native_codec.at(rec,5),v);
+      buy0:=frt_native_codec.num(frt_native_codec.col_at(frt_native_codec.at(rec,11),ei))::bigint;
+      free0:=frt_native_codec.num(frt_native_codec.col_at(frt_native_codec.at(rec,12),ei))::bigint;
+      received:=buy0+free0;payable:=menu*buy0;
+    ELSE
+      kind0:=2;ei:=frt_native_codec.find_int(frt_native_codec.at(rec,6),v);
+      received:=1;buy0:=1;free0:=0;
+      payable:=frt_native_codec.decompact_cents(frt_native_codec.j(frt_native_codec.col_at(frt_native_codec.at(rec,10),ei)));
+    END IF;
+  ELSIF m='-3'::jsonb THEN
+    ei:=frt_native_codec.find_int(frt_native_codec.at(rec,7),v);
+    f:=frt_native_codec.j(frt_native_codec.path(rec,ARRAY[13,ei]));
+    menu:=(f->>0)::bigint;kind0:=(f->>1)::int;buy0:=(f->>2)::bigint;free0:=(f->>3)::bigint;
+    received:=(f->>4)::bigint;payable:=(f->>6)::bigint;
+  ELSE
+    kind0:=0;menu:=coalesce(frt_native_codec.decompact_cents(m),cur_price);
+    received:=1;payable:=menu;buy0:=1;free0:=0;
+  END IF;
   IF NOT(menu>0 AND received>0 AND payable>0) THEN CONTINUE;END IF;
   state0:=jsonb_build_object('price',menu::float8/100,'quantity',received,
     'promo_type',CASE kind0 WHEN 0 THEN '無' WHEN 1 THEN '買'||buy0||'送'||free0 ELSE '直接折價' END,

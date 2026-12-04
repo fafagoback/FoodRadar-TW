@@ -95,20 +95,19 @@ def history_rec(rec):
     masks,ords,nvars,mids,menus,exM,exP,exBuy,exFree,exRaw=rec
     k,v=ords;n=1 if k==1 else len(v)
     ids=col(ords,n);nv=col(nvars,n);total=sum(nv)
-    mids=col(mids,total);menus=col(menus,total)
-    c1=menus.count(-1);c2=menus.count(-2)
-    em=col(exM,c1+c2);ep=col(exP,c2);eb=col(exBuy,c1);ef=col(exFree,c1)
-    iM=iP=iBF=iRaw=0;variants=[]
-    for m,mid in zip(menus,mids):
-        if m==-1:
-            variants.append([mid,1,em[iM],eb[iBF],ef[iBF]]);iM+=1;iBF+=1
-        elif m==-2:
-            variants.append([mid,2,em[iM],ep[iP]]);iM+=1;iP+=1
-        elif m==-3:variants.append([mid,3,exRaw[iRaw]]);iRaw+=1
-        else:variants.append([mid,0,m])
+    assert ids==sorted(ids) and len(ids)==len(set(ids))
+    m=col(menus,total)
+    # Keep sparse menu exceptions and column encoding; do not expand every
+    # variant into a separate tree. Indices permit binary search at read time.
+    one=[i for i,v in enumerate(m) if v==-1]
+    two=[i for i,v in enumerate(m) if v==-2]
+    three=[i for i,v in enumerate(m) if v==-3]
+    combined=sorted(one+two)
     offsets=[0,*accum(nv)]
-    assert len(ids)==n and offsets[-1]==len(variants)
-    return [ids,offsets,variants,masks]
+    assert len(ids)==n and offsets[-1]==total
+    return [ids,offsets,native_col(mids),native_col(menus),masks,
+            one,two,three,combined,native_col(exM),native_col(exP),
+            native_col(exBuy),native_col(exFree),exRaw]
 def history_chunk(raw):return [history_rec(x) for x in raw]
 def url(rem,name,uuid):
     prefix='https://www.ubereats.com/tw/store/'
@@ -186,7 +185,7 @@ def transform(src,dst):
     for r in tables['uuid_chunks']:r['payload']=uuid_bytes(unpack(r['payload']))
     for r in tables['shop_chunks']:r['payload']=encode(shop_chunk(unpack(r['payload']),cjk))
     for r in tables['history_chunks']:r['payload']=encode(history_chunk(unpack(r['payload'])))
-    tables['relational_meta'].append({'key':'sql_reader_format','value':json.dumps('native-indexed-v1')})
+    tables['relational_meta'].append({'key':'sql_reader_format','value':json.dumps('native-indexed-v2')})
     # Bound each immutable upload row to 1.5 MB bytea (3 MB in hex transport).
     # Split the few larger binary trees losslessly; retain deterministic part IDs.
     for t in ('dictionary','relational_frontend_index','shop_chunks','history_chunks'):
