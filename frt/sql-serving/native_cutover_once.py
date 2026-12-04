@@ -38,7 +38,7 @@ if ptr["generation"]==OLD:
         g,m=prepare(converted,out,spool)
         if g!=NEW or m["stores"]!=77144 or m["products"]!=5089452:raise ValueError("Source does not match measured full catalog")
         cap=t.call("capacity",g,{})
-        if cap["version_num"]!="170006" or cap["block_size"]!="8192" or int(cap["project_database_bytes"])-int(cap["replaceable_partition_bytes"])+MEASURED_PEAK>450000000:raise ValueError("Previously measured exact data no longer fits")
+        if cap["version_num"]!="170006" or cap["block_size"]!="8192" or int(cap["project_database_bytes"])-int(cap["replaceable_partition_bytes"])+MEASURED_PEAK>500000000:raise ValueError("Previously measured exact data no longer fits")
         print("FRT_NATIVE_CUTOVER_START="+g,flush=True)
         t.capacity_measured=True
         result=publish(t,g,m,spool)

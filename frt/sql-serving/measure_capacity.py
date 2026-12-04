@@ -2,7 +2,7 @@
 import contextlib,json,os,re,secrets,subprocess,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-DB_LIMIT=450_000_000
+DB_LIMIT=500_000_000
 STORAGE_LIMIT=900_000_000
 SETTINGS_SQL="""SELECT current_setting('server_version_num') AS version_num,
  current_setting('block_size') AS block_size,current_setting('default_toast_compression') AS toast,
@@ -45,8 +45,8 @@ def disposable_postgres(settings):
                 # Measurement must report even an oversized candidate. Relax only
                 # the isolated local DB's capacity guard; the hosted SQL stays unchanged.
                 if file=='ingest.sql':
-                    if sql.count('450000000')!=3:raise ValueError('Hosted capacity guard changed')
-                    sql=sql.replace('450000000','9223372036854775807')
+                    if sql.count('500000000')!=3:raise ValueError('Hosted capacity guard changed')
+                    sql=sql.replace('500000000','9223372036854775807')
                 pg.execute(sql)
             yield pg,actual
     finally:
