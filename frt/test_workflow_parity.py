@@ -44,6 +44,60 @@ class WorkflowParity(unittest.TestCase):
         self.assertNotIn("force-cancel",str(steps))
         self.assertEqual(crawl["concurrency"]["group"],"${{ inputs.mode == 'verify' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}")
         self.assertEqual(crawl["concurrency"]["cancel-in-progress"],"${{ inputs.mode == 'verify' }}")
+    def test_failed_recovery_requires_complete_seeded_roster_before_merge(self):
+        import json
+        from io import StringIO
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        crawl=load("crawl.yml")
+        merge=crawl["jobs"]["db_merge"]
+        gate=merge["if"][3:-2].strip().replace("&&"," and ").replace("||"," or ").replace("!cancelled()","not cancelled()")
+        def allowed(recovery,active="true",*,cancelled=False,event="schedule",mode="",seed="success"):
+            needs=SimpleNamespace(
+                db_plan=SimpleNamespace(result="success",outputs=SimpleNamespace(active="true")),
+                db_seed=SimpleNamespace(result=seed),
+                db_recovery_plan=SimpleNamespace(result="success",outputs=SimpleNamespace(active=active)),
+                db_recovery_workers=SimpleNamespace(result=recovery),
+            )
+            return eval(gate,{"__builtins__":{}},{"always":lambda:True,"cancelled":lambda:cancelled,
+                "github":SimpleNamespace(event_name=event),"inputs":SimpleNamespace(mode=mode),"needs":needs})
+        self.assertTrue(allowed("success"))
+        self.assertTrue(allowed("failure"))
+        self.assertTrue(allowed("skipped","false"))
+        self.assertFalse(allowed("skipped"))
+        self.assertFalse(allowed("failure",""))
+        self.assertFalse(allowed("failure",seed="failure"))
+        self.assertFalse(allowed("failure",cancelled=True))
+        self.assertTrue(allowed("skipped",event="workflow_dispatch",mode="resume_db16",seed="skipped"))
+
+        steps=merge["steps"]
+        i,step=next((i,s) for i,s in enumerate(steps) if "DB16_RESUME_POOL_STATUS" in s.get("run",""))
+        self.assertIn("inputs.mode == 'resume_db16'",step["if"])
+        self.assertIn("needs.db_recovery_workers.result == 'failure'",step["if"])
+        self.assertTrue(all(i<j and "if" not in s for j,s in enumerate(steps)
+                            if "src/fr_db/db_16.py" in s.get("run","") or "frt/sql-serving/release.py" in s.get("run","")))
+        code=compile(step["run"].split("\n",1)[1].rsplit("\nPY",1)[0],"db16-ready","exec")
+        plan={"source_run_id":"90","pool_run_id":"90","pool_attempt":1,"stores":2,"weights":{"a":1,"b":1}}
+        def preflight(status,doc=plan,source="90"):
+            modules={"db_task_pool":SimpleNamespace(DBTaskPool=lambda plan:SimpleNamespace(status=lambda:status)),
+                     "pool_identity":SimpleNamespace(identity=lambda plan:(plan.get("pool_run_id"),1))}
+            env={"GITHUB_RUN_ID":"100","FR_POOL_RESUME_RUN":source}
+            with patch.dict("sys.modules",modules), patch.dict("os.environ",env), \
+                    patch("builtins.open",return_value=StringIO(json.dumps(doc))), patch("builtins.print"):
+                exec(code,{})
+        preflight({"completed":2})
+        preflight({"completed":2,"pending":0,"running":0})
+        preflight({"completed":2},{**plan,"source_run_id":"100","pool_run_id":"100"},source="")
+        for bad in ({},{"completed":1,"pending":1},{"completed":2,"local_done":1},
+                    {"completed":2,"running":1,"failed":-1},{"completed":2.0},{"completed":2,"unknown":1}):
+            with self.subTest(status=bad), self.assertRaises(SystemExit):
+                preflight(bad)
+        for bad in ({**plan,"pool_run_id":"100"},{**plan,"source_run_id":"100"},{**plan,"pool_attempt":0},
+                    {**plan,"stores":3},{**plan,"stores":0,"weights":{}}):
+            with self.subTest(plan=bad), self.assertRaises(SystemExit):
+                preflight({"completed":2},bad)
+
     def test_01_real_shared_db_core_and_dynamic_store_pool(self):
         jobs=load("crawl.yml")["jobs"]
         upstream=load("crawl.yml",upstream=True)["jobs"]
