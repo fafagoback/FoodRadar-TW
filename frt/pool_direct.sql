@@ -3,7 +3,27 @@
 BEGIN;
 CREATE SCHEMA frt_pool_api;
 REVOKE ALL ON SCHEMA frt_pool_api FROM PUBLIC, anon, authenticated, service_role;
-CREATE ROLE frt_pool_runner LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
+CREATE ROLE frt_pool_runner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
+CREATE ROLE frt_pool_api_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT frt_pool_api_owner TO postgres;
+GRANT frt_pool_runner TO postgres;
+GRANT USAGE, CREATE ON SCHEMA frt_pool_api TO frt_pool_api_owner;
+GRANT USAGE ON SCHEMA public TO frt_pool_api_owner;
+GRANT SELECT,INSERT,UPDATE,DELETE,TRUNCATE ON public."FRT_task_pool",public."FRT_db_task_pool" TO frt_pool_api_owner;
+GRANT USAGE ON SEQUENCE public.frt_task_pool_id_seq,public.frt_db_task_pool_id_seq TO frt_pool_api_owner;
+CREATE POLICY frt_pool_api_owner_only ON public."FRT_task_pool" FOR ALL TO frt_pool_api_owner USING (true) WITH CHECK (true);
+CREATE POLICY frt_pool_api_owner_only ON public."FRT_db_task_pool" FOR ALL TO frt_pool_api_owner USING (true) WITH CHECK (true);
+GRANT EXECUTE ON FUNCTION public.frt_pool_command(text,integer,text,jsonb),
+public.foodradar_clear_both_pools(text,text,integer),
+public.foodradar_live_pool_control(text,text,text,integer,text,jsonb),
+public.foodradar_db_pool_seed_page(text,text,integer,text,integer,bigint,integer),
+public.foodradar_db_pool_sources(text,text,integer),
+public.frt_db_pool_retry_failed(text,integer),
+public.foodradar_db_pool_requeue(text,text,integer),
+public.foodradar_db_pool_heartbeat(text,text,integer,integer),
+public.foodradar_db_pool_claim_v2(text,text,integer,integer,text,uuid),
+public.foodradar_db_pool_finalize_batch(text,text,integer,integer,text,jsonb),
+public.foodradar_db_pool_command(text,text,integer,text,jsonb) TO frt_pool_api_owner;
 ALTER ROLE frt_pool_runner SET statement_timeout = '30s';
 ALTER ROLE frt_pool_runner SET lock_timeout = '10s';
 
@@ -100,6 +120,18 @@ BEGIN
 END
 $fn$;
 REVOKE ALL ON FUNCTION frt_pool_api.command(text,text,integer,text,text,jsonb) FROM PUBLIC, anon, authenticated, service_role;
+ALTER FUNCTION frt_pool_api.command(text,text,integer,text,text,jsonb) OWNER TO frt_pool_api_owner;
+REVOKE CREATE ON SCHEMA frt_pool_api FROM frt_pool_api_owner;
 GRANT USAGE ON SCHEMA frt_pool_api TO frt_pool_runner;
 GRANT EXECUTE ON FUNCTION frt_pool_api.command(text,text,integer,text,text,jsonb) TO frt_pool_runner;
+DO $verify$
+BEGIN
+ IF has_function_privilege('anon','frt_pool_api.command(text,text,integer,text,text,jsonb)','EXECUTE')
+ OR has_function_privilege('authenticated','frt_pool_api.command(text,text,integer,text,text,jsonb)','EXECUTE')
+ OR has_table_privilege('frt_pool_runner','public."FRT_task_pool"','SELECT')
+ OR has_table_privilege('frt_pool_api_owner','public."FR_task_pool"','SELECT')
+ OR has_table_privilege('frt_pool_api_owner','public."FR_db_task_pool"','SELECT')
+ THEN RAISE EXCEPTION 'FRT pool privilege isolation failed'; END IF;
+END
+$verify$;
 COMMIT;
