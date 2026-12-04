@@ -4,12 +4,13 @@ const BASE=process.env.BASE_URL||'https://fafagoback.github.io/FoodRadar-TW/';
 const EXPECTED=String(process.env.EXPECTED_BATCH||'').trim();
 const GENERATION=String(process.env.EXPECTED_GENERATION||'').trim();
 const DIR=process.env.SCREENSHOT_DIR||'screenshots';
+const COMMIT=process.env.EXPECTED_COMMIT||'';
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitForVersion(){
  for(let i=0;i<90;i++){
   try{
    const r=await fetch(BASE+'version.json?live='+Date.now(),{headers:{'Cache-Control':'no-cache'},signal:AbortSignal.timeout(15000)});
-   if(r.ok){const v=await r.json();if(v.storage==='supabase-sql'&&v.data_revision==='supabase-sql-v2'&&v.generation===GENERATION)return v;
+   if(r.ok){const v=await r.json();if(v.storage==='supabase-sql'&&v.data_revision==='supabase-sql-v2'&&v.generation===GENERATION&&(!COMMIT||v.commit===COMMIT))return v;
     console.log('FRT_SITE_WAIT',BASE,v.storage,v.batch,EXPECTED);}
   }catch(e){console.log('FRT_SITE_WAIT',BASE,String(e).slice(0,150));}
   await pause(5000);
@@ -33,6 +34,7 @@ async function main(){
  });
  try{
   await page.goto(BASE+'?smoke='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
+  await page.evaluate(()=>{window.__frtNavigationSentinel='same-document';});
   await page.locator('#frt-manual-toggle').click();
   await page.locator('#frt-lat').fill('25.033');
   await page.locator('#frt-lon').fill('121.5654');
@@ -41,6 +43,7 @@ async function main(){
   await radius.fill('5');
   await page.locator('#frt-search-location').click();
   await page.waitForFunction(()=>{const e=document.getElementById('stat-total-stores');return e&&/\d/.test(e.textContent)&&window.__FRT_SQL_RELEASE__?.generation;},null,{timeout:180000});
+  if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Coordinate search reloaded the document');
   const actual=await page.evaluate(()=>window.__FRT_SQL_RELEASE__);
   if(actual.generation!==GENERATION)throw Error('Browser generation mismatch '+JSON.stringify(actual));
   await page.locator('#btn-global-search').click();
@@ -59,6 +62,19 @@ async function main(){
   }
   if(hf.length||edge.length)throw Error('Browser unexpectedly read HF or Edge Function');
   if(!products)throw Error('No visible real products');
+  // Block both session reads and writes while keeping the document open.
+  await page.evaluate(()=>{
+    const originalGet=Storage.prototype.getItem,originalSet=Storage.prototype.setItem;
+    Storage.prototype.getItem=function(...args){if(this===window.sessionStorage)throw new Error('session blocked');return originalGet.apply(this,args);};
+    Storage.prototype.setItem=function(...args){if(this===window.sessionStorage)throw new Error('session blocked');return originalSet.apply(this,args);};
+  });
+  await page.locator('#price-history-modal button').first().evaluate(()=>{if(typeof hidePriceHistoryModal==='function')hidePriceHistoryModal();});
+  await page.locator('#frt-manual-toggle').click();
+  await page.locator('#frt-lat').fill('25.034');
+  await page.locator('#frt-search-location').click();
+  await page.waitForFunction(()=>document.getElementById('frt-load-status')?.textContent==='讀取完成',null,{timeout:180000});
+  if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Storage-blocked search reloaded document');
+  if(await page.evaluate(()=>APP_STATE.locationFilter.latitude)!==25.034)throw Error('Storage-blocked coordinates were not applied');
   const report={status:'PASS',url:BASE,batch:EXPECTED,generation:GENERATION,version,visible_products:products,observed,hf,errors};
   await fs.writeFile(DIR+'/report.json',JSON.stringify(report,null,2));
   console.log('FRT_REAL_PAGES_BROWSER_ACCEPTANCE='+JSON.stringify(report));

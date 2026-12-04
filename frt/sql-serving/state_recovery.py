@@ -2,7 +2,7 @@
 import io,json,os
 from pathlib import Path
 from urllib.request import Request,urlopen
-from huggingface_hub import HfApi,CommitOperationAdd,hf_hub_download
+from huggingface_hub import HfApi,CommitOperationAdd,CommitOperationDelete,hf_hub_download
 
 ROOT=Path(__file__).resolve().parents[2]
 CFG=json.loads((ROOT/"config.json").read_text())
@@ -16,9 +16,11 @@ def read(api,repo,path,rev):
     if not api.file_exists(repo,path,repo_type="dataset",revision=rev):return None
     return json.loads(Path(hf_hub_download(repo,path,repo_type="dataset",revision=rev,token=api.token)).read_text())
 
-def write(api,repo,path,value,rev):
+def write(api,repo,path,value,rev,clear_pending=False):
+    operations=[CommitOperationAdd(path_in_repo=path,path_or_fileobj=io.BytesIO(json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2).encode()))]
+    if clear_pending:operations.append(CommitOperationDelete(path_in_repo=PENDING))
     api.create_commit(repo,repo_type="dataset",revision="main",parent_commit=rev,
-      operations=[CommitOperationAdd(path_in_repo=path,path_or_fileobj=io.BytesIO(json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2).encode()))],
+      operations=operations,
       commit_message="FRT SQL publication journal: "+path)
 
 def matches(state,active):
@@ -45,7 +47,7 @@ def recover(api,repo,active):
     for item in receipt["state"].values():
         if not api.file_exists(repo,item["path"],repo_type="dataset",revision=rev):
             raise ValueError("Pending State file missing: "+item["path"])
-    write(api,repo,STATE,receipt,rev)
+    write(api,repo,STATE,receipt,rev,clear_pending=True)
     if read(api,repo,STATE,head(api,repo))!=receipt:raise ValueError("Recovered State verification failed")
     return receipt
 

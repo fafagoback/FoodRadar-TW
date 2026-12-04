@@ -70,11 +70,7 @@ def release(working,plan,directory):
                 raise ValueError("SB active generation mismatch")
             meta={"format":"foodradar-supabase-sql-v2","backend":"supabase","batch":batch,"sha256":sha,
                   "generation":gen,"size":publication["source_bytes"],"counts":report["counts"]}
-            receipt={"format":"frt-incremental-state-v1","batch_id":batch,"source_run_id":plan["source_run_id"],
-                     "metadata":packed["metadata"],"batches":packed["batches"],"state":entries,
-                     "db":meta,"retention_days":60,"retired_price_observations":worker_report.get("retired_observations",0),
-                     "retired_entities":{k:v for k,v in worker_report.items() if k.startswith("removed_")},
-                     "source_batches":plan["selected_batches"]}
+            receipt={**draft,"db":meta}
             from state_recovery import recover
             if recover(api,REPO,actual)!=receipt:raise ValueError("State pointer verification failed")
             body=json.dumps(receipt,ensure_ascii=False,sort_keys=True,indent=2).encode()

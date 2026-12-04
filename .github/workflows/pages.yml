@@ -20,6 +20,8 @@ on:
       - 'frt/sql-serving/catalog-client.js'
       - '.github/workflows/pages.yml'
       - 'frt/tests/pages_live_smoke.cjs'
+      - 'frt/tests/test_state_recovery.py'
+      - 'frt/tests/catalog_client_regression.mjs'
 permissions:
   contents: write
   actions: write
@@ -45,6 +47,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: 回歸測試｜State 斷點復原及 SQL 客戶端版本切換（無線上寫入）
+        run: |
+          python3 -m pip install 'huggingface_hub>=0.30,<2'
+          python3 frt/tests/test_state_recovery.py
+          node frt/tests/catalog_client_regression.mjs
       - name: 取得同版 FR 網站並加入 FRT 座標篩選
         run: python3 frt/prepare_web.py
       - name: Python 3.11（只使用標準函式庫）
@@ -132,6 +139,7 @@ jobs:
         run: |
           export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
+          export EXPECTED_COMMIT="$GITHUB_SHA"
           BASE_URL=https://fafagoback.github.io/FoodRadar-TW/ SCREENSHOT_DIR=screenshots/test node frt/tests/pages_live_smoke.cjs
       - name: 將已部署的 main 網站發布 release
         if: ${{ steps.sql_ready.outputs.ready == 'true' && inputs.promote_release == true }}
@@ -152,6 +160,7 @@ jobs:
         run: |
           export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
+          export EXPECTED_COMMIT="$GITHUB_SHA"
           BASE_URL=https://discount.monsterport.com/ SCREENSHOT_DIR=screenshots/production node frt/tests/pages_live_smoke.cjs
       - uses: actions/upload-artifact@v4
         if: ${{ always() && steps.sql_ready.outputs.ready == 'true' }}
@@ -181,7 +190,7 @@ jobs:
   retire_old_catalog:
     name: 新版網站確認後立即清除舊資料庫
     needs: release
-    if: ${{ needs.release.result == 'success' && needs.release.outputs.generation != '' && github.ref == 'refs/heads/main' }}
+    if: ${{ needs.release.result == 'success' && needs.release.outputs.generation != '' && github.ref == 'refs/heads/main' && (inputs.source_run_id != '' || inputs.promote_release == true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

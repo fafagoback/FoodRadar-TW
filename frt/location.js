@@ -119,7 +119,7 @@ function initFRTLocation(){
   }
   let changing=false;
   async function apply(next){
-    if(changing||frtLoading||!next.enabled||!valid(next.latitude,next.longitude,next.radiusKm))return;
+    if(changing||frtLoading||frtScopeRefresh||!next.enabled||!valid(next.latitude,next.longitude,next.radiusKm))return;
     changing=true;
     feedback('');
     APP_STATE.locationFilter=next;

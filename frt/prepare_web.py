@@ -275,13 +275,18 @@ async function frtRefreshDashboardScope(){
     markDashboardLoading();
     const client=await getCatalogClient();
     client.resetGeneration();
-    const active=APP_STATE.currentTab;
-    const ok=await startDashboard();
-    if(ok!==true)return false;
-    frtShowDataNotice(null);
-    const loaders={'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts};
-    if(loaders[active] && await loaders[active](1)===true)APP_STATE.loadedTabs.add(active);
-    return true;
+    return frtRunDashboard(async()=>{
+      const ok=await loadDashboardData();
+      if(ok!==true)return false;
+      frtShowDataNotice(null);
+      const loaders={'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts};
+      const active=APP_STATE.currentTab;
+      if(loaders[active]){
+        if(await loaders[active](1)!==true)return false;
+        APP_STATE.loadedTabs.add(active);
+      }
+      return true;
+    });
   })().finally(()=>{frtScopeRefresh=null;});
   return frtScopeRefresh;
 }
