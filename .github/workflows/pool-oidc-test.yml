@@ -1,0 +1,15 @@
+name: FRT OIDC SQL RPC authentication test (read only)
+on:
+  push:
+    branches: [frt-pool-postgres]
+    paths: ['.github/workflows/pool-oidc-test.yml']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/tests/oidc_staging_live.py
