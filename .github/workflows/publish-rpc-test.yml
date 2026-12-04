@@ -1,0 +1,15 @@
+name: FRT publisher RPC signed read-only acceptance
+on:
+  push:
+    branches: [frt-sql-rpc-experiment]
+    paths: ['.github/workflows/publish-rpc-test.yml']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/tests/publish_rpc_live_test.py
