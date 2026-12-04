@@ -2,6 +2,9 @@
 name: FRT 01｜資料爬取與更新
 run-name: 'FRT 01｜${{ inputs.mode || ''crawl'' }}｜#${{ github.run_number }}'
 on:
+  push:
+    branches: [main]
+    paths: ['frt/tests/pool_rpc_live_smoke.py']
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -36,13 +39,26 @@ permissions:
   actions: write
   id-token: write
 concurrency:
-  group: ${{ inputs.mode == 'verify' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
+  group: ${{ (github.event_name == 'push' || inputs.mode == 'verify') && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
   cancel-in-progress: ${{ inputs.mode == 'verify' }}
 env:
   FR_DISCOVERY_SCOPE: custom
   FR_QUEUE_BACKEND: sb
   FR_POOL_RESUME_RUN: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
 jobs:
+  pool_cutover_verify:
+    name: 工作池正式 RPC 一次性唯讀驗收
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests
+      - run: python3 frt/tests/pool_rpc_live_smoke.py
   offline_verify:
     name: 離線驗證｜15＋1 工作機、單一 SQL 資料源、三階段接線（不爬取）
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}

@@ -25,9 +25,20 @@ for phase,aud,op,args in [
     t=tok(aud)
     assert call(phase,op,args,t)=={}
     # A historical pool status query is read-only and must preserve resume identity.
-    old=call(phase,op,{**args,"pool_run_id":"47209829097","pool_attempt":1},t)
-    assert all(isinstance(x,int) for x in old.values())
+    if os.environ['GITHUB_EVENT_NAME']=='workflow_dispatch':
+        old=call(phase,op,{**args,"pool_run_id":"47209829097","pool_attempt":1},t)
+        assert all(isinstance(x,int) for x in old.values())
     try: call(phase,op,args,"invalid.token.value")
     except urllib.error.HTTPError as ex: assert ex.code==401
     else: raise AssertionError("invalid token was accepted")
+# Verify the real bootstrapped crawler and DB clients, not just hand-written HTTP.
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"src"))
+from sb_task_pool import SupabaseQueue
+from db_task_pool import DBTaskPool
+q=SupabaseQueue(None,os.environ["GITHUB_RUN_ID"],int(os.environ["GITHUB_RUN_ATTEMPT"]))
+d=DBTaskPool()
+assert q._rpc_client.endpoint==ENDPOINT and d._rpc_client.endpoint==ENDPOINT
+assert q.control("status")=={} and d.status()=={}
+assert q.metrics()["rpc_calls"]==1
+print("FRT_POOL_RPC_ACTUAL_CLIENTS=passed",flush=True)
 print("FRT_POOL_RPC_MAIN_SMOKE=passed",flush=True)
