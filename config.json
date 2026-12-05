@@ -14,6 +14,22 @@
     "enabled": true,
     "project_ref": "fanffwnhkxpfhttylntw",
     "endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_read_rpc",
-    "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc"
+    "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc",
+    "rotation": {
+      "enabled": false,
+      "route_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_route_rpc",
+      "projects": {
+        "fanffwnhkxpfhttylntw": {
+          "read_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_read_rpc",
+          "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc",
+          "publishable_key": "sb_publishable_fsrieSLUXlq-_WDpPY9K_w_eO-dN_jT"
+        },
+        "unapiwajmgqqtdkixaab": {
+          "read_endpoint": "https://unapiwajmgqqtdkixaab.supabase.co/rest/v1/rpc/frt_catalog_read_rpc",
+          "publish_endpoint": "https://unapiwajmgqqtdkixaab.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc",
+          "publishable_key": "sb_publishable_L09XC4Tekm6cZaPTTczm3g_Aap-SOSy"
+        }
+      }
+    }
   }
 }

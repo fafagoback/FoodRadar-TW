@@ -101,6 +101,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
+          python frt/tests/test_rotation.py
           python -m unittest discover -s tests -p 'test_db_stage_gap.py' -v
           python -m unittest discover -s tests -p 'test_db_checkpoint_reshard_migration.py' -v
           python -m unittest discover -s tests -p 'test_storage_checkpoint_migration.py' -v

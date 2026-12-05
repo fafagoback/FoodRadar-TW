@@ -5,9 +5,27 @@ let selected;
 let epoch=0;
 export function resetGeneration(){epoch++;selected=null;}
 const cfg=()=>window.UBER_RADAR_CONFIG||{};
-const request=async(endpoint,method,args,generation=null)=>{
+const routeConfig=()=>cfg().FRT_SQL_ROTATION;
+const routeEnabled=()=>routeConfig()?.enabled===true;
+const validReadEndpoint=(endpoint,ref)=>endpoint==="https://"+ref+".supabase.co/rest/v1/rpc/frt_catalog_read_rpc";
+async function resolveRoute(){
+ const rc=routeConfig(),url=rc?.route_endpoint;
+ if(!rc||!/^https:\/\/[a-z0-9]+\.supabase\.co\/rest\/v1\/rpc\/frt_catalog_route_rpc$/.test(url||""))throw Error("FRT SQL route not configured");
+ const host=new URL(url).hostname.split(".")[0],key=rc.projects?.[host]?.publishable_key;
+ if(!key)throw Error("FRT SQL route key unavailable");
+ const res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json","apikey":key},body:"{}",cache:"no-store",signal:AbortSignal.timeout(7000)});
+ const route=await res.json();
+ const target=rc.projects?.[route?.project_ref];
+ if(!res.ok||!target||!validReadEndpoint(target.read_endpoint,route.project_ref)||!target.publishable_key||
+    !["legacy","dual-v1"].includes(route.mode)||!/^\d{14}$/.test(route.batch||"")||
+    !/^[a-f0-9]{64}$/.test(route.sha256||"")||
+    route.generation!==route.batch+"_"+route.sha256.slice(0,16)||route.reader_format!=="native-indexed-v2")
+   throw Error("Invalid FRT SQL route");
+ return {...route,endpoint:target.read_endpoint,key:target.publishable_key};
+}
+const request=async(endpoint,method,args,generation=null,key=null)=>{
  const url=new URL(endpoint);
- const res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json","apikey":"sb_publishable_fsrieSLUXlq-_WDpPY9K_w_eO-dN_jT"},
+ const res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json","apikey":key||"sb_publishable_fsrieSLUXlq-_WDpPY9K_w_eO-dN_jT"},
    body:JSON.stringify({method,args,generation}),cache:"no-store",signal:AbortSignal.timeout(method==="version"?7000:45000)});
  const value=await res.json();
  if(value.error==="catalog_version_changed"){
@@ -19,23 +37,33 @@ const request=async(endpoint,method,args,generation=null)=>{
 };
 async function get(){
  if(!selected){const current=epoch;selected=(async()=>{
-   const endpoint=cfg().FRT_SQL_ENDPOINT;
+   const route=routeEnabled()?await resolveRoute():null;
+   const endpoint=route?.endpoint||cfg().FRT_SQL_ENDPOINT;
    if(cfg().FRT_SQL_ENABLED===true&&/^https:\/\/[a-z0-9]+\.supabase\.co\/rest\/v1\/rpc\/frt_catalog_read_rpc$/.test(endpoint||"")){
      try{
-       const version=await request(endpoint,"version",[]);
+       const version=await request(endpoint,"version",[],null,route?.key);
+       if(route&&(version.generation!==route.generation||version.batch!==route.batch||version.data?.sha256!==route.sha256))throw Error("FRT SQL route generation mismatch");
        const generation=version.generation;
        if(!/^\d{14}_[a-f0-9]{16}$/.test(generation||""))throw Error("SQL generation unavailable");
        if(version.data.reader_format!=="native-indexed-v2")throw Error("Unexpected SQL reader format");
        if(current!==epoch)throw Error("Obsolete SQL request");
-       window.__FRT_SQL_RELEASE__={generation,batch:version.batch,sha256:version.data.sha256,reader_format:version.data.reader_format};
+       window.__FRT_SQL_RELEASE__={generation,batch:version.batch,sha256:version.data.sha256,reader_format:version.data.reader_format,...(route?{project_ref:route.project_ref}:{})};
        window.__FR_SQLITE_RELEASE__={batch:version.batch};
        window.__FR_SQLITE_POINTER_META__={batch:version.batch,sha256:version.data.sha256,generation,backend:"supabase"};
        return {kind:"sql",call:async(method,...args)=>{
          try{
-           const value=await request(endpoint,method,args,generation);
+           const value=await request(endpoint,method,args,generation,route?.key);
            if(current!==epoch||value.generation!==generation)throw Error("Obsolete SQL request");
            return value.data;
          }catch(error){
+           // An old database may be retired between requests. Read only the
+           // authoritative route on failure; never select a staging database.
+           if(current===epoch&&routeEnabled()){
+             try{
+               const latest=await resolveRoute();
+               if(latest.generation!==generation)error.generation=latest.generation;
+             }catch(_routeError){}
+           }
            if(current===epoch&&error.generation)window.dispatchEvent(new CustomEvent('frt-catalog-generation-changed',{detail:error.generation}));
            throw error;
          }
