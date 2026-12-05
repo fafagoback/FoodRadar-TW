@@ -16,7 +16,7 @@
     "endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_read_rpc",
     "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc",
     "rotation": {
-      "enabled": false,
+      "enabled": true,
       "route_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_route_rpc",
       "projects": {
         "fanffwnhkxpfhttylntw": {

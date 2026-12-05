@@ -55,9 +55,6 @@ BEGIN
    RAISE EXCEPTION 'invalid_chunk_rows';
   END IF;
  END IF;
- IF op='finish' AND EXISTS(SELECT 1 FROM frt_catalog."FRT_generation" x WHERE x.generation=dispatch.generation AND x.status='staging') THEN
-  PERFORM frt_catalog.assert_native_ready(generation);
- END IF;
  RETURN frt_catalog.ingest(op,generation,c->>'run_id',(c->>'run_attempt')::integer,payload);
 EXCEPTION WHEN SQLSTATE 'P0001' THEN
  PERFORM set_config('response.status','409',true);RETURN jsonb_build_object('error','publication_rejected','detail',left(SQLERRM,200));

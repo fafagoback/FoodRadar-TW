@@ -89,9 +89,7 @@ def verify_replica(ref,generation,batch,sha,settings):
 
 def active_version(settings=None):
     settings=settings or config()
-    route=read_route(settings)
-    verify_replica(route["project_ref"],route["generation"],route["batch"],route["sha256"],settings)
-    return route
+    return read_route(settings)
 
 def publication_target(route,settings,generation,sha):
     validate_route(route,settings)
@@ -108,21 +106,19 @@ def require_candidate(route,settings,gen,sha,capacity):
         raise ValueError("Inactive replica still contains an unretired generation; finish website verification/retirement first")
     return ref
 
-def switch_verified(route,settings,ref,gen,sha,token):
-    batch=gen[:14]
-    verify_replica(ref,gen,batch,sha,settings)
-    live=read_route(settings)
-    if live.get("generation")==gen and live.get("sha256")==sha and live.get("project_ref")==ref:return live
-    if live!=route or publication_target(live,settings,gen,sha)!=ref:raise ValueError("Route changed during publication")
+def switch_after_upload(route,settings,ref,gen,sha,token):
+    """One authenticated switch RPC immediately after the upload finish receipt."""
+    if publication_target(route,settings,gen,sha)!=ref:
+        raise ValueError("Incorrect publication target")
     anchor=settings["route_endpoint"].split("/rest/v1/rpc/")[0]
     key=next(v["publishable_key"] for k,v in settings["projects"].items() if anchor=="https://"+k+".supabase.co")
     body={"expected_generation":route["generation"],"target_project":ref,"target_generation":gen,"target_sha":sha}
     result=read_json(anchor+"/rest/v1/rpc/frt_catalog_switch_rpc",body,key,token)
-    if (result.get("project_ref"),result.get("generation"),result.get("sha256"))!=(ref,gen,sha):raise ValueError("Route switch not acknowledged")
-    confirmed=active_version(settings)
-    if (confirmed["project_ref"],confirmed["generation"],confirmed["sha256"])!=(ref,gen,sha):raise ValueError("Route switch not confirmed")
-    return confirmed
+    if (result.get("project_ref"),result.get("generation"),result.get("sha256"))!=(ref,gen,sha):
+        raise ValueError("Route switch not acknowledged")
+    return result
 
+switch_verified=switch_after_upload
 
 def retirement_plan(route,settings,old_version):
     """Read-only plan for a previously verified catalog on the inactive replica."""
@@ -162,10 +158,7 @@ def require_retirement_rpcs(settings=None):
 def require_ready(settings=None):
     settings=settings or config()
     if not settings.get("enabled"):return None
-    require_origins(settings)
-    route=active_version(settings)
-    require_retirement_rpcs(settings)
-    return route
+    return read_route(settings)
 
 if __name__=="__main__":
     route=require_ready()

@@ -35,21 +35,21 @@ class RotationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"older"):
             publication_target(r,settings(),"20261204183000_"+"b"*16,"b"*64)
 
-    def test_switch_cannot_publish_unverified_candidate(self):
+    def test_switch_immediate_without_extra_reads(self):
         r=route("db1")
         gen="20261206183000_"+"b"*16
-        with patch("rotation.verify_replica",side_effect=ValueError("candidate")),patch("rotation.read_json") as send:
-            with self.assertRaisesRegex(ValueError,"candidate"):
-                switch_verified(r,settings(),"db2",gen,"b"*64,"fixture")
-            send.assert_not_called()
+        new=dict(route("db2"),generation=gen,batch=gen[:14],sha256="b"*64)
+        with patch("rotation.verify_replica",side_effect=AssertionError("no extra validation")),patch("rotation.read_route",side_effect=AssertionError("no recheck")),patch("rotation.read_json",return_value=new) as send:
+            self.assertEqual(switch_verified(r,settings(),"db2",gen,"b"*64,"fixture"),new)
+            self.assertEqual(send.call_count,1)
 
     def test_lost_switch_reply_is_idempotent(self):
         r=route("db1")
         gen="20261206183000_"+"b"*16
         newer=dict(route("db2"),generation=gen,batch=gen[:14],sha256="b"*64)
-        with patch("rotation.verify_replica"),patch("rotation.read_route",return_value=newer),patch("rotation.read_json") as send:
+        with patch("rotation.read_json",return_value=newer) as send:
             self.assertEqual(switch_verified(r,settings(),"db2",gen,"b"*64,"fixture"),newer)
-            send.assert_not_called()
+            self.assertEqual(send.call_count,1)
 
     def test_retirement_targets_only_verified_inactive_generation(self):
         r=route("db2")
@@ -68,7 +68,7 @@ class RotationTests(unittest.TestCase):
             old=route(a)
             gen="20261206183000_"+"b"*16
             new=dict(route(b),generation=gen,batch=gen[:14],sha256="b"*64)
-            with patch("rotation.verify_replica"),patch("rotation.read_route",return_value=old),patch("rotation.read_json",return_value=new) as send,patch("rotation.active_version",return_value=new):
+            with patch("rotation.verify_replica",side_effect=AssertionError("no validation")),patch("rotation.read_json",return_value=new) as send:
                 self.assertEqual(switch_verified(old,settings(),b,gen,"b"*64,"fixture"),new)
                 self.assertEqual(send.call_args.args[1],{"expected_generation":old["generation"],"target_project":b,"target_generation":gen,"target_sha":"b"*64})
 

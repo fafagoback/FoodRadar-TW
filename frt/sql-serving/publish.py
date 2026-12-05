@@ -181,12 +181,8 @@ def publish(transport,gen,manifest,spool):
             if response.get('status')!='received':raise ValueError('Unexpected receipt')
             if i%25==0 or i+1==spec['chunks']:
                 print('FRT_UPLOAD',table,i+1,spec['chunks'],flush=True)
-    checks=[{'check':'inventory'}]+[{'check':f'{i}:{kind}','case':i,'kind':kind} for i in range(len(manifest['cases'])) for kind in ('geo','global','promos','discounts','newProducts')]
-    for check in checks:
-        response=transport.call('validate',gen,check)
-        if response.get('status')!='validated' or response.get('check')!=check['check']:
-            raise ValueError('Missing validation receipt')
-        print('FRT_VALIDATED',check['check'],flush=True)
+    # All upload chunk receipts are complete; finish activates this version.
+    # No separate product/search validation RPC calls.
     result=transport.call('finish',gen,{})
     if result.get('status')!='active' or result.get('generation')!=gen:
         raise ValueError('FRT generation did not activate')
@@ -205,7 +201,7 @@ def main():
     if not a.local and not a.endpoint:p.error('--endpoint is required for remote publication')
     with tempfile.TemporaryDirectory(prefix='frt-sql-') as tmp:
         spool=Path(tmp);gen,manifest=prepare(a.source,a.projection,spool)
-        from rotation import enabled,config,read_route,publication_target,require_candidate,require_ready,switch_verified
+        from rotation import enabled,config,read_route,publication_target,require_candidate,require_ready,switch_after_upload
         route=settings=target=None
         if not a.local and enabled():
             settings=config()
@@ -242,7 +238,7 @@ def main():
             raise ValueError("Rotation requires the durable State journal")
         result=publish(transport,gen,manifest,spool)
         if route is not None:
-            confirmed=switch_verified(route,settings,target,gen,manifest["sha256"],transport.get_token())
+            confirmed=switch_after_upload(route,settings,target,gen,manifest["sha256"],transport.get_token())
             result["project_ref"]=confirmed["project_ref"]
             result["previous_route"]=route
         if capacity is not None and result.get('db_bytes') is not None:

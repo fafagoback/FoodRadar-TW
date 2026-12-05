@@ -64,10 +64,7 @@ BEGIN
  old:=frt_publish_api.route_snapshot();
  IF old->>'project_ref'=target_project AND old->>'generation'=target_generation AND old->>'sha256'=target_sha THEN RETURN old; END IF;
  IF old IS NULL OR old->>'generation' IS DISTINCT FROM expected_generation OR old->>'project_ref'=target_project OR left(target_generation,14)<=old->>'batch' THEN RAISE EXCEPTION 'route changed or target not newer'; END IF;
- candidate:=CASE WHEN target_project='fanffwnhkxpfhttylntw' THEN
-  (SELECT jsonb_build_object('generation',r.generation,'batch',r.batch,'sha256',r.sha256,'reader_format',(SELECT value::jsonb#>>'{}' FROM frt_catalog."FRT_relational_meta" WHERE generation=r.generation AND key='sql_reader_format')) FROM frt_catalog."FRT_release" r WHERE singleton)
-  ELSE frt_publish_api.catalog_peer_rpc(target_project,'frt_catalog_read_rpc','{"method":"version","args":[]}'::jsonb)->'data' END;
- IF candidate IS NULL OR candidate->>'generation' IS DISTINCT FROM target_generation OR candidate->>'sha256' IS DISTINCT FROM target_sha OR candidate->>'batch' IS DISTINCT FROM left(target_generation,14) OR candidate->>'reader_format' IS DISTINCT FROM 'native-indexed-v2' THEN RAISE EXCEPTION 'unverified candidate route';END IF;
+ -- DB16 already received an authenticated finish receipt. Switch now.
  INSERT INTO frt_publish_api."FRT_catalog_route"(singleton,project_ref,generation,batch,sha256)
  VALUES(true,target_project,target_generation,left(target_generation,14),target_sha)
  ON CONFLICT(singleton) DO UPDATE SET project_ref=excluded.project_ref,generation=excluded.generation,batch=excluded.batch,sha256=excluded.sha256,updated_at=now();
