@@ -108,6 +108,37 @@ class FRTOneSourceAcceptance(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Invalid remote incremental provenance"):
                     read_current(api, "hub-google/Foodradar-TW", "fixture")
 
+    def test_sql_serving_receipt_requires_matching_active_generation(self):
+        import io
+        import json
+        sys.path.insert(0, str(ROOT / "src/fr_db"))
+        from hf_plan import read_current
+        from unittest.mock import Mock
+        batch="20261205080000"
+        sha="a"*64
+        receipt={"format":"frt-incremental-state-v1","batch_id":batch,
+                 "batches":[batch],"db":{"backend":"supabase","sha256":sha},
+                 "state":{"pack":{"sha256":"b"*64},"index":{"sha256":"c"*64}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receipt.json"
+            path.write_text(json.dumps(receipt))
+            api=Mock()
+            api.file_exists.return_value=True
+            def remote(pointer):
+                return io.BytesIO(json.dumps({"data":pointer}).encode())
+            with patch("hf_plan.hf_hub_download",return_value=str(path)) as download, \
+                 patch("hf_plan.migrate_legacy",side_effect=AssertionError("must not rebuild history")), \
+                 patch("runpy.run_path",return_value={"PUBLISHABLE_KEY":"public-test"}), \
+                 patch("urllib.request.urlopen") as urlopen:
+                urlopen.return_value=remote({"batch":batch,"sha256":sha})
+                self.assertEqual(read_current(api,"hub-google/Foodradar-TW","fixture"),receipt)
+                self.assertEqual(download.call_args.args[1],"State/current/receipt.json")
+                for pointer in ({"batch":batch,"sha256":"d"*64},
+                                {"batch":"20261204080000","sha256":sha}):
+                    urlopen.return_value=remote(pointer)
+                    with self.assertRaisesRegex(ValueError,"do not match"):
+                        read_current(api,"hub-google/Foodradar-TW","fixture")
+
     def test_15_way_concurrent_ue_scan_merges_into_genuine_fr_format(self):
         cfg = load(ROOT / "config.json")
         uid = str(uuid.UUID(int=123))
