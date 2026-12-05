@@ -5,12 +5,14 @@ const EXPECTED=String(process.env.EXPECTED_BATCH||'').trim();
 const GENERATION=String(process.env.EXPECTED_GENERATION||'').trim();
 const DIR=process.env.SCREENSHOT_DIR||'screenshots';
 const COMMIT=process.env.EXPECTED_COMMIT||'';
+const ROUTED=process.env.EXPECTED_ROUTED==='true';
+const PROJECT=process.env.EXPECTED_PROJECT||'';
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitForVersion(){
  for(let i=0;i<90;i++){
   try{
    const r=await fetch(BASE+'version.json?live='+Date.now(),{headers:{'Cache-Control':'no-cache'},signal:AbortSignal.timeout(15000)});
-   if(r.ok){const v=await r.json();if(v.storage==='supabase-sql'&&v.data_revision==='supabase-sql-v2'&&v.generation===GENERATION&&(!COMMIT||v.commit===COMMIT))return v;
+   if(r.ok){const v=await r.json();if(v.storage==='supabase-sql'&&v.data_revision==='supabase-sql-v2'&&(ROUTED?v.rotation_reader==='dual-v1':v.generation===GENERATION)&&(!COMMIT||v.commit===COMMIT))return v;
     console.log('FRT_SITE_WAIT',BASE,v.storage,v.batch,EXPECTED);}
   }catch(e){console.log('FRT_SITE_WAIT',BASE,String(e).slice(0,150));}
   await pause(5000);
@@ -45,7 +47,7 @@ async function main(){
   await page.waitForFunction(()=>{const e=document.getElementById('stat-total-stores');return e&&/\d/.test(e.textContent)&&window.__FRT_SQL_RELEASE__?.generation;},null,{timeout:180000});
   if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Coordinate search reloaded the document');
   const actual=await page.evaluate(()=>window.__FRT_SQL_RELEASE__);
-  if(actual.generation!==GENERATION)throw Error('Browser generation mismatch '+JSON.stringify(actual));
+  if(actual.generation!==GENERATION||(PROJECT&&actual.project_ref!==PROJECT))throw Error('Browser generation or project mismatch '+JSON.stringify(actual));
   await page.locator('#btn-global-search').click();
   const input=page.locator('#global-search-input');
   await input.fill('雞');

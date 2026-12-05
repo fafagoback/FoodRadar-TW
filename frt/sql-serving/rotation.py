@@ -121,3 +121,17 @@ def switch_verified(route,settings,ref,gen,sha,token):
     confirmed=active_version(settings)
     if (confirmed["project_ref"],confirmed["generation"],confirmed["sha256"])!=(ref,gen,sha):raise ValueError("Route switch not confirmed")
     return confirmed
+
+
+def retirement_plan(route,settings,old_version):
+    """Read-only plan for a previously verified catalog on the inactive replica."""
+    validate_route(route,settings)
+    if route["mode"]!="dual-v1":raise ValueError("Rotation route is not active")
+    if old_version.get("error")=="catalog_not_ready":return None
+    old=old_version.get("data") or {}
+    generation=old.get("generation","");sha=old.get("sha256","");batch=old.get("batch","")
+    if (not re.fullmatch(r"[0-9]{14}",batch) or not re.fullmatch(r"[a-f0-9]{64}",sha)
+        or generation!=batch+"_"+sha[:16] or batch>=route["batch"] or old.get("reader_format")!="native-indexed-v2"):
+        raise ValueError("Inactive replica is not an older verified generation")
+    return {"project_ref":choose_target(route,settings),"old_generation":generation,"old_sha":sha,
+            "new_generation":route["generation"],"new_sha":route["sha256"]}

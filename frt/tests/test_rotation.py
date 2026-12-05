@@ -2,7 +2,7 @@
 import sys,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"sql-serving"))
-from rotation import choose_target,capacity_preflight,validate_route,publication_target,require_candidate,switch_verified
+from rotation import choose_target,capacity_preflight,validate_route,publication_target,require_candidate,switch_verified,retirement_plan
 from unittest.mock import patch
 def settings():
     return {"projects":{ref:{"read_endpoint":f"https://{ref}.supabase.co/rest/v1/rpc/frt_catalog_read_rpc","publish_endpoint":f"https://{ref}.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc"} for ref in ("db1","db2")}}
@@ -48,5 +48,17 @@ class RotationTests(unittest.TestCase):
         with patch("rotation.verify_replica"),patch("rotation.read_route",return_value=newer),patch("rotation.read_json") as send:
             self.assertEqual(switch_verified(r,settings(),"db2",gen,"b"*64,"fixture"),newer)
             send.assert_not_called()
+
+    def test_retirement_targets_only_verified_inactive_generation(self):
+        r=route("db2")
+        old=dict(route("db1"),batch="20261205063000",generation="20261205063000_"+"c"*16,sha256="c"*64)
+        plan=retirement_plan(r,settings(),{"data":old})
+        self.assertEqual(plan["project_ref"],"db1")
+        self.assertEqual(plan["old_generation"],old["generation"])
+        self.assertIsNone(retirement_plan(r,settings(),{"error":"catalog_not_ready"}))
+        with self.assertRaisesRegex(ValueError,"older verified"):
+            retirement_plan(r,settings(),{"data":r})
+        with self.assertRaisesRegex(ValueError,"not active"):
+            retirement_plan(dict(r,mode="legacy"),settings(),{"data":old})
 
 if __name__=="__main__":unittest.main()

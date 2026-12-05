@@ -28,7 +28,8 @@ def get(url,data=None):
     raise RuntimeError("Cannot verify live reader: "+url.split("?")[0])
 def require_reader(meta):
     if CFG["sql_serving"].get("rotation",{}).get("enabled") is True:
-        from rotation import active_version
+        from rotation import active_version,require_origins
+        require_origins()
         version=active_version()
     else:
         version=get(CFG["sql_serving"]["endpoint"],b'{"method":"version","args":[]}')["data"]

@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'frt/sql-serving/native_cutover_once.py'
+      - 'frt/sql-serving/**'
       - 'config.json'
       - 'frt/bootstrap.py'
       - 'frt/test_*.py'
