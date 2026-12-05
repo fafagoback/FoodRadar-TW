@@ -28,10 +28,15 @@ class FRTOneSourceAcceptance(unittest.TestCase):
             self.assertNotIn("hub-google/FoodRadar", contents)
         from sb_task_pool import pool_identity_for_project
         endpoint, audience = pool_identity_for_project(ROOT)
-        self.assertTrue(endpoint.endswith("/functions/v1/frt-task-pool"))
+        from frt_pool_rpc import ENDPOINT, PHASE
+        self.assertEqual(endpoint,ENDPOINT)
+        self.assertTrue(endpoint.endswith("/rest/v1/rpc/frt_pool_rpc"))
         self.assertEqual(audience,"foodradar-tw:task-pool")
+        self.assertEqual(PHASE[audience],"crawl")
+        self.assertEqual(PHASE["foodradar:db-pool"],"db")
         clear_pool = (ROOT / "scripts/fr_clear_task_pool.py").read_text(encoding="utf-8")
-        self.assertIn("/functions/v1/frt-task-pool-clear", clear_pool)
+        self.assertIn("from frt_pool_rpc import ENDPOINT", clear_pool)
+        self.assertIn('"phase":"clear"', clear_pool)
         self.assertIn("foodradar-tw:task-pool-clear", clear_pool)
         export_snap = (ROOT / "src/export_static_snapshots.py").read_text(encoding="utf-8")
         self.assertIn("hub-google/Foodradar-TW", export_snap)

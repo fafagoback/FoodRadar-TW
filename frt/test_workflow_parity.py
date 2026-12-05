@@ -151,7 +151,13 @@ class WorkflowParity(unittest.TestCase):
     def test_02_pages_only_and_03_cleanup_only(self):
         pages=load("pages.yml")
         jobs=pages["jobs"]
-        self.assertEqual(set(jobs),{"release"})
+        self.assertEqual(set(jobs),{"release","retire_old_catalog"})
+        retirement=jobs["retire_old_catalog"]
+        self.assertEqual(retirement["needs"],"release")
+        self.assertIn("needs.release.result == 'success'",retirement["if"])
+        self.assertIn("needs.release.outputs.generation != ''",retirement["if"])
+        self.assertIn("inputs.source_run_id != '' || inputs.promote_release == true",retirement["if"])
+        self.assertIn("retire_live.py",str(retirement["steps"]))
         self.assertIn("actions/deploy-pages@v4",str(jobs["release"]))
         self.assertIn("pages_live_smoke.cjs",str(jobs))
         self.assertIn("gh workflow run fr-retention.yml",str(jobs["release"]))
