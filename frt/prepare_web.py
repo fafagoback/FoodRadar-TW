@@ -305,6 +305,74 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
 ''')
         with (web/"config.js").open("a",encoding="utf-8") as cfg_file:
             cfg_file.write("\nObject.assign(window.UBER_RADAR_CONFIG,"+json.dumps({"FRT_SQL_ENABLED":True,"FRT_SQL_ENDPOINT":sql_serving["endpoint"]})+");\n")
+
+    # Mobile-only disclosure for the existing five toolbars. No result markup changes.
+    edit(html, "</body>", r"""
+<script>
+(function(){
+  for(const bar of document.querySelectorAll('.tab-content :is(.discount-filter-row,.swiss-list-filters)')){
+    const items=Array.from(bar.children);
+    const search=items.find(el=>el.querySelector('input[id$="-search-input"]'));
+    if(!search)continue;
+    const extra=items.filter(el=>el!==search);
+    if(!extra.length)continue;
+    bar.classList.add('frt-filter-bar');
+    bar.parentElement.classList.add('frt-filter-panel');
+    search.classList.add('frt-filter-search');
+    extra.forEach((el,i)=>{
+      el.classList.add('frt-filter-extra');
+      if(!el.id)el.id=bar.closest('.tab-content').id+'-filter-'+i;
+    });
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='frt-filter-toggle';
+    button.setAttribute('aria-expanded','false');
+    button.setAttribute('aria-controls',extra.map(el=>el.id).join(' '));
+    button.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/><circle cx="8" cy="6" r="2" fill="#047857"/><circle cx="15" cy="12" r="2" fill="#047857"/><circle cx="10" cy="18" r="2" fill="#047857"/></svg><span>篩選與排序</span><span aria-hidden="true">⌄</span>';
+    const summary=document.createElement('div');
+    summary.className='frt-filter-summary';
+    function update(){
+      const parts=Array.from(bar.querySelectorAll('select'),s=>s.selectedOptions[0]?.textContent.trim()).filter(Boolean);
+      const direction=bar.querySelector('[data-direction]');
+      if(direction)parts.push(direction.textContent.trim());
+      summary.textContent=parts.join(' · ');
+    }
+    button.addEventListener('click',()=>{
+      const open=bar.classList.toggle('frt-filter-open');
+      button.setAttribute('aria-expanded',String(open));
+      update();
+    });
+    bar.addEventListener('change',update);
+    const observer=new MutationObserver(update);
+    bar.querySelectorAll('select,[data-direction]').forEach(el=>observer.observe(el,{childList:true,subtree:true,attributes:true,attributeFilter:['data-direction','selected']}));
+    bar.append(button,summary);
+    update();
+  }
+})();
+</script>
+"""+"</body>")
+    with (web/"style.css").open("a",encoding="utf-8") as style:
+        style.write(r"""
+/* Mobile filters only: leave desktop, location, metrics and product rows unchanged. */
+.frt-filter-toggle,.frt-filter-summary{display:none!important}
+@media(max-width:767px){
+ html .tab-content>.frt-filter-panel{padding:7px!important}
+ html .tab-content:has(.frt-filter-bar)>.swiss-table-wrap{margin-top:8px!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar{grid-template-columns:minmax(0,1fr) auto!important;gap:5px 6px!important;align-items:center;overflow:visible!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar>.frt-filter-search{grid-column:1!important;grid-row:1!important;min-width:0}
+ html .frt-filter-bar .frt-filter-search input{min-height:44px;padding-right:6px!important}
+ html .frt-filter-bar .frt-filter-search input::placeholder{font-size:14px}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar>.frt-filter-toggle{grid-column:2!important;grid-row:1!important;display:inline-flex!important;align-items:center;justify-content:center;gap:4px;min-height:44px;padding:0 8px;white-space:nowrap;font-size:13px;font-weight:700;color:#fff;background:#047857;border:1px solid #047857;border-radius:4px}
+ .frt-filter-toggle svg{width:15px;height:15px;flex:none}
+ .frt-filter-toggle[aria-expanded=true]>span:last-child{transform:rotate(180deg)}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar>.frt-filter-summary{grid-column:1/-1!important;grid-row:2!important;display:block!important;font-size:12px;line-height:1.4;color:var(--swiss-muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ html .frt-filter-bar:not(.frt-filter-open)>.frt-filter-extra{display:none!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open>.frt-filter-extra{grid-column:1/-1!important;min-width:0}
+ html .frt-filter-bar.frt-filter-open>[data-sort-control]{display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px!important}
+ html .frt-filter-bar.frt-filter-open>[data-sort-control] select{width:100%;min-width:0}
+ html .frt-filter-bar.frt-filter-open>.discount-copy-button{justify-self:end}
+}
+""")
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":
