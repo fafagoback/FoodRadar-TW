@@ -125,7 +125,12 @@ class FRTOneSourceAcceptance(unittest.TestCase):
             api=Mock()
             api.file_exists.return_value=True
             def remote(pointer):
-                return io.BytesIO(json.dumps({"data":pointer}).encode())
+                # The MAIN reader uses the authoritative two-DB route, not the
+                # legacy bare version response.
+                route={**pointer,"mode":"legacy","project_ref":"fanffwnhkxpfhttylntw",
+                    "generation":pointer["batch"]+"_"+pointer["sha256"][:16],
+                    "reader_format":"native-indexed-v2"}
+                return io.BytesIO(json.dumps(route).encode())
             with patch("hf_plan.hf_hub_download",return_value=str(path)) as download, \
                  patch("hf_plan.migrate_legacy",side_effect=AssertionError("must not rebuild history")), \
                  patch("runpy.run_path",return_value={"PUBLISHABLE_KEY":"public-test"}), \
