@@ -9,7 +9,9 @@ class RotationSchemaTests(unittest.TestCase):
         self.assertIn('public.frt_catalog_route_rpc()',s)
         self.assertIn('public.frt_catalog_switch_rpc(text,text,text,text)',s)
         self.assertIn('CREATE TABLE IF NOT EXISTS frt_publish_api."FRT_catalog_route"',s)
-        self.assertIn("candidate->>'sha256' IS DISTINCT FROM target_sha",s)
+        self.assertIn("Switch now.",s)
+        self.assertNotIn("unverified candidate route",s)
+        self.assertIn("github_claims(token,'publish')",s)
         self.assertIn('REVOKE ALL ON frt_publish_api."FRT_catalog_route" FROM PUBLIC,anon',s)
     def test_both_retirement_gate_on_remote_route_and_oidc(self):
         for db in ("db1","db2"):
