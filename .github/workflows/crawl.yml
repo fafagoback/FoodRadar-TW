@@ -986,6 +986,8 @@ jobs:
           SOURCE: ${{ inputs.source_run_id }}
         run: python src/fr_db/download_db_artifacts.py --run-id "$SOURCE" --output data/db-artifacts
       - name: 逐筆驗證店家、商品、歷史、SHA；不重算 Raw/價格/ABA
+        env:
+          FR_DB_COMPACT_REGISTRY: '1'
         run: python src/fr_db/db_16.py
       - name: 清除已驗證且已合併的工作機本機暫存
         run: |
