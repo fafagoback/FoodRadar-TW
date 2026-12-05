@@ -95,7 +95,7 @@ def active_version(settings=None):
 def publication_target(route,settings,generation,sha):
     validate_route(route,settings)
     batch=generation[:14]
-    if not re.fullmatch(r"\\d{14}_[a-f0-9]{16}",generation) or not re.fullmatch(r"[a-f0-9]{64}",sha) or generation!=batch+"_"+sha[:16]:
+    if not re.fullmatch(r"\d{14}_[a-f0-9]{16}",generation) or not re.fullmatch(r"[a-f0-9]{64}",sha) or generation!=batch+"_"+sha[:16]:
         raise ValueError("Invalid source release identity")
     if route["generation"]==generation and route["sha256"]==sha:return route["project_ref"]
     if batch<=route["batch"]:raise ValueError("Refusing older or conflicting publication")
