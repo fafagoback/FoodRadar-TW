@@ -71,6 +71,10 @@ def stage(draft_path,generation,manifest):
         if not api.file_exists(repo,item["path"],repo_type="dataset",revision=rev):
             raise ValueError("Missing uploaded State file")
     pending={"prior":current,"receipt":receipt}
+    previous_pending=read(api,repo,PENDING,rev)
+    if previous_pending==pending:return
+    if previous_pending is not None and CFG.get("sql_serving",{}).get("rotation",{}).get("enabled") is True:
+        raise ValueError("An unfinished publication exists; resume its exact State journal before a new publication")
     write(api,repo,PENDING,pending,rev)
     if read(api,repo,PENDING,head(api,repo))!=pending:raise ValueError("Pending State receipt verification failed")
 

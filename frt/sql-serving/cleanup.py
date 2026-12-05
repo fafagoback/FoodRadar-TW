@@ -6,7 +6,7 @@ from urllib.request import Request,urlopen
 from huggingface_hub import HfApi,CommitOperationDelete,hf_hub_download
 ROOT=Path(__file__).resolve().parents[2]
 CFG=json.loads((ROOT/"config.json").read_text())
-REPO=CFG["hf_repo_id"];STATE="State/current/receipt.json"
+REPO=CFG["hf_repo_id"];STATE="State/current/receipt.json";PENDING="State/pending/sql-receipt.json"
 def get(url,data=None):
     # Use the same HTTP client as the successful live browser acceptance.
     # Always verify response status and body; no bypass of the version gate.
@@ -38,10 +38,28 @@ def require_reader(meta):
         v=get(base+"version.json?cleanup="+str(time.time_ns()))
         if v.get("storage")!="supabase-sql" or v.get("data_revision")!="supabase-sql-v2" or not v.get("batch") or v["batch"]>meta["batch"]:
             raise ValueError("Website not yet switched to SQL: "+base)
-def selection(paths,state,now=None):
+def protected_state_paths(paths,state,pending=None):
     if state.get("format")!="frt-incremental-state-v1" or state.get("retention_days")!=60 or state.get("db",{}).get("backend")!="supabase":raise ValueError("SQL State not ready")
-    protected={v["path"] for v in state["state"].values()}
-    if not protected.issubset(paths):raise ValueError("Active State missing")
+    protected={STATE,*[v["path"] for v in state["state"].values()]}
+    if pending is not None:
+        receipt=pending.get("receipt") or {}
+        if pending.get("prior")!=state or receipt.get("format")!="frt-incremental-state-v1" or receipt.get("retention_days")!=60 or receipt.get("db",{}).get("backend")!="supabase" or receipt.get("batch_id","")<=state["batch_id"]:
+            raise ValueError("Pending publication journal inconsistent; retain State")
+        if receipt.get("batch_id")!=receipt["db"].get("batch") or set(receipt.get("state",{}))!={"pack","index"}:
+            raise ValueError("Invalid pending publication journal")
+        for entry in receipt["state"].values():
+            path=entry.get("path","")
+            if not path.startswith("State/versions/"+receipt["batch_id"]+"/"):
+                raise ValueError("Invalid pending State path")
+            protected.add(path)
+        protected.add(PENDING)
+    elif PENDING in paths:
+        raise ValueError("Pending State journal must be inspected before cleanup")
+    if not protected.issubset(paths):raise ValueError("Active or pending State missing")
+    return protected
+
+def selection(paths,state,now=None,pending=None):
+    protected=protected_state_paths(paths,state,pending)
     batch=state["batch_id"];cutoff=(now or datetime.now(timezone(timedelta(hours=8))))-timedelta(days=60)
     targets=set()
     for p in paths:
@@ -56,17 +74,19 @@ def selection(paths,state,now=None):
     return sorted(targets)
 def cleanup(apply=False,db_only=False):
     api=HfApi(token=os.environ["HF_TOKEN"])
-    def read(rev):
-        return json.loads(Path(hf_hub_download(REPO,STATE,repo_type="dataset",revision=rev,token=api.token)).read_text())
+    def read(rev,path=STATE):
+        if path==PENDING and not api.file_exists(REPO,path,repo_type="dataset",revision=rev):return None
+        return json.loads(Path(hf_hub_download(REPO,path,repo_type="dataset",revision=rev,token=api.token)).read_text())
     rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
-    state=read(rev);paths=set(api.list_repo_files(REPO,repo_type="dataset",revision=rev))
+    state=read(rev);pending=read(rev,PENDING);paths=set(api.list_repo_files(REPO,repo_type="dataset",revision=rev))
     if state.get("db",{}).get("backend")!="supabase":
         raise ValueError("SQL State not ready; do not delete the HF serving DB")
     # The exact legacy V10 source was already verified against SB and deployed.
     # The user authorizes deleting only the obsolete website DB. State and Raw
     # are independent of DB/ once the receipt points to Supabase.
     db_only=db_only or bool(state["db"].get("legacy_source_sha256"))
-    targets=selection(paths,state)
+    protected=protected_state_paths(paths,state,pending)
+    targets=selection(paths,state,pending=pending)
     if db_only:targets=[p for p in targets if p.startswith("DB/")]
     require_reader(state["db"])
     retired_bytes=sum(int(getattr(x,"size",0) or 0) for x in api.list_repo_tree(REPO,repo_type="dataset",revision=rev,recursive=True) if getattr(x,"path","") in targets)
@@ -77,14 +97,14 @@ def cleanup(apply=False,db_only=False):
     from cleanup_artifacts import active_crawl,active_deploy
     for offset in range(0,len(targets),100):
         rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
-        if read(rev)!=state or active_deploy() or (not db_only and active_crawl()):raise ValueError("Concurrent release; retain files")
+        if read(rev)!=state or read(rev,PENDING)!=pending or active_deploy() or (not db_only and active_crawl()):raise ValueError("Concurrent release; retain files")
         require_reader(state["db"])
         api.create_commit(REPO,repo_type="dataset",revision="main",parent_commit=rev,
             operations=[CommitOperationDelete(path_in_repo=p) for p in targets[offset:offset+100]],
             commit_message="FRT verified SQL cutover: retire old HF website DB and expired data")
     rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
     remaining=set(api.list_repo_files(REPO,repo_type="dataset",revision=rev))
-    if read(rev)!=state or any(p in remaining for p in targets) or not {v["path"] for v in state["state"].values()}.issubset(remaining):raise ValueError("Cleanup inventory mismatch")
+    if read(rev)!=state or read(rev,PENDING)!=pending or any(p in remaining for p in targets) or not protected.issubset(remaining):raise ValueError("Cleanup inventory mismatch")
     if not db_only and remaining!=paths-set(targets):raise ValueError("Concurrent inventory change")
     if db_only and any(not p.startswith("DB/") for p in targets):raise ValueError("Unexpected deletion target")
     require_reader(state["db"])
