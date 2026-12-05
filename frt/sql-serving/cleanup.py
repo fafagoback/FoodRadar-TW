@@ -27,7 +27,11 @@ def get(url,data=None):
         if attempt<2:time.sleep(2)
     raise RuntimeError("Cannot verify live reader: "+url.split("?")[0])
 def require_reader(meta):
-    version=get(CFG["sql_serving"]["endpoint"],b'{"method":"version","args":[]}')["data"]
+    if CFG["sql_serving"].get("rotation",{}).get("enabled") is True:
+        from rotation import active_version
+        version=active_version()
+    else:
+        version=get(CFG["sql_serving"]["endpoint"],b'{"method":"version","args":[]}')["data"]
     if any(version[k]!=meta[k] for k in ("generation","batch","sha256")):raise ValueError("Active SB and HF State differ")
     for base in ("https://fafagoback.github.io/FoodRadar-TW/","https://discount.monsterport.com/"):
         v=get(base+"version.json?cleanup="+str(time.time_ns()))

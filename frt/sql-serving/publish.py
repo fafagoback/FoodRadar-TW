@@ -128,8 +128,15 @@ class RemoteTransport:
         import requests
         from urllib.parse import urlencode
         self.endpoint=endpoint.rstrip('/')
-        if self.endpoint!=PUBLISH_RPC_ENDPOINT:
+        from rotation import config
+        allowed={PUBLISH_RPC_ENDPOINT:PUBLISHABLE_KEY}
+        for ref,entry in config()["projects"].items():
+            if entry["publish_endpoint"]!=f"https://{ref}.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc":
+                raise ValueError("Unexpected FRT replica endpoint")
+            allowed[entry["publish_endpoint"]]=entry["publishable_key"]
+        if self.endpoint not in allowed:
             raise ValueError('Unexpected FRT publish endpoint')
+        self.publishable_key=allowed[self.endpoint]
         self.session=requests.Session()
         self.token=None;self.expires=0
         self.urlencode=urlencode
@@ -145,7 +152,7 @@ class RemoteTransport:
         body=dump({'op':op,'generation':gen,'payload':payload}).encode('utf-8')
         for attempt in range(5):
             try:
-                r=self.session.post(self.endpoint,data=body,headers={'apikey':PUBLISHABLE_KEY,'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token(),**({'X-FRT-Capacity-Measured':'v1'} if getattr(self,'capacity_measured',False) else {})},timeout=145)
+                r=self.session.post(self.endpoint,data=body,headers={'apikey':self.publishable_key,'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token(),**({'X-FRT-Capacity-Measured':'v1'} if getattr(self,'capacity_measured',False) else {})},timeout=145)
                 if r.ok:return r.json()
                 if r.status_code in (401,403):
                     self.token=None
@@ -198,15 +205,28 @@ def main():
     if not a.local and not a.endpoint:p.error('--endpoint is required for remote publication')
     with tempfile.TemporaryDirectory(prefix='frt-sql-') as tmp:
         spool=Path(tmp);gen,manifest=prepare(a.source,a.projection,spool)
+        from rotation import enabled,config,read_route,publication_target,require_candidate,require_origins,switch_verified
+        route=settings=target=None
+        if not a.local and enabled():
+            settings=config()
+            require_origins(settings)
+            route=read_route(settings)
+            target=publication_target(route,settings,gen,manifest["sha256"])
+            a.endpoint=settings["projects"][target]["publish_endpoint"]
         transport=LocalTransport(a.run_id,a.attempt) if a.local else RemoteTransport(a.endpoint)
         capacity=None
         if not a.local:
             from measure_capacity import measure,budget
             live=transport.call('capacity',gen,{})
+            if route is not None:
+                require_candidate(route,settings,gen,manifest["sha256"],live)
             capacity=measure(gen,manifest,spool,live,publish,inline=True)
             latest=transport.call('capacity',gen,{})
             if any(live[k]!=latest[k] for k in ('version_num','block_size','toast','encoding','locale','provider')):
                 raise ValueError('Hosted PostgreSQL environment changed during measurement')
+            if route is not None:
+                if read_route(settings)!=route:raise ValueError("Route changed before capacity verification")
+                require_candidate(route,settings,gen,manifest["sha256"],latest)
             capacity['budget']=budget(capacity,latest)
             a.capacity_report.parent.mkdir(parents=True,exist_ok=True)
             a.capacity_report.write_text(json.dumps(capacity,ensure_ascii=False,indent=2),encoding='utf-8')
@@ -219,7 +239,13 @@ def main():
         if not a.local and os.environ.get("FRT_PENDING_STATE_DRAFT"):
             from state_recovery import stage
             stage(Path(os.environ["FRT_PENDING_STATE_DRAFT"]),gen,manifest)
+        if route is not None and not os.environ.get("FRT_PENDING_STATE_DRAFT"):
+            raise ValueError("Rotation requires the durable State journal")
         result=publish(transport,gen,manifest,spool)
+        if route is not None:
+            confirmed=switch_verified(route,settings,target,gen,manifest["sha256"],transport.get_token())
+            result["project_ref"]=confirmed["project_ref"]
+            result["previous_route"]=route
         if capacity is not None and result.get('db_bytes') is not None:
             capacity['actual_project_database_after_bytes']=int(result['db_bytes'])
             capacity['actual_minus_measured_peak_bytes']=int(result['db_bytes'])-capacity['budget']['project_database_peak_bytes']

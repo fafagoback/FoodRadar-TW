@@ -29,7 +29,8 @@
           "publish_endpoint": "https://unapiwajmgqqtdkixaab.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc",
           "publishable_key": "sb_publishable_L09XC4Tekm6cZaPTTczm3g_Aap-SOSy"
         }
-      }
+      },
+      "reader_enabled": true
     }
   }
 }

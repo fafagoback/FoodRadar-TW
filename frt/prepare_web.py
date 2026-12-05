@@ -304,7 +304,7 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
 });
 ''')
         with (web/"config.js").open("a",encoding="utf-8") as cfg_file:
-            cfg_file.write("\nObject.assign(window.UBER_RADAR_CONFIG,"+json.dumps({"FRT_SQL_ENABLED":True,"FRT_SQL_ENDPOINT":sql_serving["endpoint"],"FRT_SQL_ROTATION":sql_serving.get("rotation",{})})+");\n")
+            cfg_file.write("\nObject.assign(window.UBER_RADAR_CONFIG,"+json.dumps({"FRT_SQL_ENABLED":True,"FRT_SQL_ENDPOINT":sql_serving["endpoint"],"FRT_SQL_ROTATION":{**sql_serving.get("rotation",{}),"enabled":bool(sql_serving.get("rotation",{}).get("enabled") or sql_serving.get("rotation",{}).get("reader_enabled"))}})+");\n")
 
     # Mobile-only disclosure for the existing five toolbars. No result markup changes.
     edit(html, "</body>", r"""

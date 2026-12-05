@@ -1,8 +1,8 @@
-"""Read-only routing and capacity preflight for recurring FRT publications.
+"""Authoritative dual-catalog routing and repeatable publication preflight.
 
-The live route is authoritative, not whichever replica has the newest rows.
-Do not activate rotation until both origins support the route and both
-replicas have their approved retirement mechanism.
+The route is not inferred from the newest replica. Never change it before
+candidate validation, or enable rotation before both readers and retirement
+RPCs have been provisioned and verified.
 """
 import json,re
 from pathlib import Path
@@ -54,3 +54,70 @@ def capacity_preflight(route,settings,replica_capacity,measured_peak):
     if projected>DB_LIMIT:
         raise ValueError(f"Inactive replica capacity exceeded: {projected}/{DB_LIMIT}")
     return {"target_project":target,"project_database_peak_bytes":projected}
+
+ORIGINS=("https://fafagoback.github.io/FoodRadar-TW/","https://discount.monsterport.com/")
+
+def enabled():
+    return config().get("enabled") is True
+
+def read_json(url,body=None,key=None,token=None):
+    headers={"Cache-Control":"no-store"}
+    if body is not None:headers["Content-Type"]="application/json"
+    if key:headers["apikey"]=key
+    if token:headers["X-FR-Workflow-Token"]=token
+    req=Request(url,data=None if body is None else json.dumps(body).encode(),headers=headers)
+    with urlopen(req,timeout=30) as response:return json.load(response)
+
+def require_origins(settings=None):
+    # Static deployment and data publication are separate. No automatic release
+    # branch promotion: both origins must already have the compatible reader.
+    for origin in ORIGINS:
+        version=read_json(origin+"version.json")
+        if version.get("storage")!="supabase-sql" or version.get("rotation_reader")!="dual-v1":
+            raise ValueError("Rotation reader not deployed: "+origin)
+
+def read_replica(ref,settings):
+    target=settings["projects"][ref]
+    return read_json(target["read_endpoint"],{"method":"version","args":[]},target["publishable_key"])
+
+def verify_replica(ref,generation,batch,sha,settings):
+    data=read_replica(ref,settings).get("data") or {}
+    if (data.get("generation"),data.get("batch"),data.get("sha256"),data.get("reader_format"))!=(generation,batch,sha,"native-indexed-v2"):
+        raise ValueError("Candidate replica has no verified release")
+    return data
+
+def active_version(settings=None):
+    settings=settings or config()
+    route=read_route(settings)
+    verify_replica(route["project_ref"],route["generation"],route["batch"],route["sha256"],settings)
+    return route
+
+def publication_target(route,settings,generation,sha):
+    validate_route(route,settings)
+    batch=generation[:14]
+    if not re.fullmatch(r"\\d{14}_[a-f0-9]{16}",generation) or not re.fullmatch(r"[a-f0-9]{64}",sha) or generation!=batch+"_"+sha[:16]:
+        raise ValueError("Invalid source release identity")
+    if route["generation"]==generation and route["sha256"]==sha:return route["project_ref"]
+    if batch<=route["batch"]:raise ValueError("Refusing older or conflicting publication")
+    return choose_target(route,settings)
+
+def require_candidate(route,settings,gen,sha,capacity):
+    ref=publication_target(route,settings,gen,sha)
+    if capacity.get("active_generation") not in (None,gen):
+        raise ValueError("Inactive replica still contains an unretired generation; finish website verification/retirement first")
+    return ref
+
+def switch_verified(route,settings,ref,gen,sha,token):
+    batch=gen[:14]
+    verify_replica(ref,gen,batch,sha,settings)
+    live=read_route(settings)
+    if live.get("generation")==gen and live.get("sha256")==sha and live.get("project_ref")==ref:return live
+    if live!=route or publication_target(live,settings,gen,sha)!=ref:raise ValueError("Route changed during publication")
+    anchor=settings["route_endpoint"].split("/rest/v1/rpc/")[0]
+    key=next(v["publishable_key"] for k,v in settings["projects"].items() if anchor=="https://"+k+".supabase.co")
+    body={"expected_generation":route["generation"],"target_project":ref,"target_generation":gen,"target_sha":sha}
+    result=read_json(anchor+"/rest/v1/rpc/frt_catalog_switch_rpc",body,key,token)
+    if (result.get("project_ref"),result.get("generation"),result.get("sha256"))!=(ref,gen,sha):raise ValueError("Route switch not acknowledged")
+    confirmed=active_version(settings)
+    if (confirmed["project_ref"],confirmed["generation"],confirmed["sha256"])!=(ref,gen,sha):raise ValueError("Route switch not confirmed")
+    return confirmed

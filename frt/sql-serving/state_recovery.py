@@ -28,6 +28,9 @@ def matches(state,active):
         all(state.get("db",{}).get(k)==active.get(k) for k in ("batch","generation","sha256")))
 
 def active_version():
+    if CFG.get("sql_serving",{}).get("rotation",{}).get("enabled") is True:
+        from rotation import active_version as active_route
+        return active_route()
     from publish import PUBLISHABLE_KEY
     req=Request(CFG["sql_serving"]["endpoint"],data=b'{"method":"version","args":[]}',
       headers={"Content-Type":"application/json","apikey":PUBLISHABLE_KEY})

@@ -19,8 +19,8 @@ def read_pointer(api,rev):
     if not api.file_exists(REPO,STATE,repo_type="dataset",revision=rev):return None
     return json.loads(Path(hf_hub_download(REPO,STATE,repo_type="dataset",revision=rev,token=api.token)).read_text())
 def sb_version():
-    from publish import RemoteTransport,PUBLISH_RPC_ENDPOINT
-    return RemoteTransport(PUBLISH_RPC_ENDPOINT).call('version','20990101000000_0000000000000000',{})
+    from state_recovery import active_version
+    return active_version()
 def release(working,plan,directory):
     if not working.is_file():raise FileNotFoundError(working)
     if directory.exists() and any(directory.iterdir()):raise ValueError("Release directory already used")

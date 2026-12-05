@@ -2,7 +2,8 @@
 import sys,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"sql-serving"))
-from rotation import choose_target,capacity_preflight,validate_route
+from rotation import choose_target,capacity_preflight,validate_route,publication_target,require_candidate,switch_verified
+from unittest.mock import patch
 def settings():
     return {"projects":{ref:{"read_endpoint":f"https://{ref}.supabase.co/rest/v1/rpc/frt_catalog_read_rpc","publish_endpoint":f"https://{ref}.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc"} for ref in ("db1","db2")}}
 def route(ref):
@@ -21,4 +22,31 @@ class RotationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"capacity exceeded"):capacity_preflight(route("db1"),settings(),capacity,219000000)
         capacity["db2"]["active_generation"]="old"
         with self.assertRaisesRegex(ValueError,"unretired"):capacity_preflight(route("db1"),settings(),capacity,219000000)
+    def test_retry_same_generation_does_not_flip_again(self):
+        r=route("db1")
+        self.assertEqual(publication_target(r,settings(),r["generation"],r["sha256"]),"db1")
+        gen="20261206183000_"+"b"*16
+        self.assertEqual(publication_target(r,settings(),gen,"b"*64),"db2")
+        self.assertEqual(require_candidate(r,settings(),gen,"b"*64,{"active_generation":gen}),"db2")
+        with self.assertRaisesRegex(ValueError,"unretired"):
+            require_candidate(r,settings(),gen,"b"*64,{"active_generation":"other"})
+        with self.assertRaisesRegex(ValueError,"older"):
+            publication_target(r,settings(),"20261204183000_"+"b"*16,"b"*64)
+
+    def test_switch_cannot_publish_unverified_candidate(self):
+        r=route("db1")
+        gen="20261206183000_"+"b"*16
+        with patch("rotation.verify_replica",side_effect=ValueError("candidate")),patch("rotation.read_json") as send:
+            with self.assertRaisesRegex(ValueError,"candidate"):
+                switch_verified(r,settings(),"db2",gen,"b"*64,"fixture")
+            send.assert_not_called()
+
+    def test_lost_switch_reply_is_idempotent(self):
+        r=route("db1")
+        gen="20261206183000_"+"b"*16
+        newer=dict(route("db2"),generation=gen,batch=gen[:14],sha256="b"*64)
+        with patch("rotation.verify_replica"),patch("rotation.read_route",return_value=newer),patch("rotation.read_json") as send:
+            self.assertEqual(switch_verified(r,settings(),"db2",gen,"b"*64,"fixture"),newer)
+            send.assert_not_called()
+
 if __name__=="__main__":unittest.main()

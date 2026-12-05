@@ -239,7 +239,12 @@ def main():
         replace_file("src/fr_db/hf_plan.py", [
             ('    live=hf_hub_download(repo,"DB/current.json",repo_type="dataset",token=token)\n'
              '    pointer=json.loads(Path(live).read_text())',
-             '    if current.get("db",{}).get("backend")=="supabase":\n'
+             '    if current.get("db",{}).get("backend")=="supabase" and json.loads((ROOT/"config.json").read_text())["sql_serving"].get("rotation",{}).get("enabled") is True:\n'
+             '        import sys\n'
+             '        sys.path.insert(0,str(ROOT/"frt/sql-serving"))\n'
+             '        from rotation import active_version\n'
+             '        pointer=active_version()\n'
+             '    elif current.get("db",{}).get("backend")=="supabase":\n'
              '        from urllib.request import Request,urlopen\n'
              '        endpoint=json.loads((ROOT/"config.json").read_text())["sql_serving"]["endpoint"]\n'
              '        from runpy import run_path\n'
