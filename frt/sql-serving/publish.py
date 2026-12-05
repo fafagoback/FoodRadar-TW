@@ -205,12 +205,11 @@ def main():
     if not a.local and not a.endpoint:p.error('--endpoint is required for remote publication')
     with tempfile.TemporaryDirectory(prefix='frt-sql-') as tmp:
         spool=Path(tmp);gen,manifest=prepare(a.source,a.projection,spool)
-        from rotation import enabled,config,read_route,publication_target,require_candidate,require_origins,switch_verified
+        from rotation import enabled,config,read_route,publication_target,require_candidate,require_ready,switch_verified
         route=settings=target=None
         if not a.local and enabled():
             settings=config()
-            require_origins(settings)
-            route=read_route(settings)
+            route=require_ready(settings)
             target=publication_target(route,settings,gen,manifest["sha256"])
             a.endpoint=settings["projects"][target]["publish_endpoint"]
         transport=LocalTransport(a.run_id,a.attempt) if a.local else RemoteTransport(a.endpoint)

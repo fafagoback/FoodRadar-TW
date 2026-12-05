@@ -7,6 +7,7 @@ RPCs have been provisioned and verified.
 import json,re
 from pathlib import Path
 from urllib.request import Request,urlopen
+from urllib.error import HTTPError
 ROOT=Path(__file__).resolve().parents[2]
 DB_LIMIT=500_000_000
 def config():
@@ -135,3 +136,37 @@ def retirement_plan(route,settings,old_version):
         raise ValueError("Inactive replica is not an older verified generation")
     return {"project_ref":choose_target(route,settings),"old_generation":generation,"old_sha":sha,
             "new_generation":route["generation"],"new_sha":route["sha256"]}
+
+
+def require_retirement_rpcs(settings=None):
+    """Check the provisioned RPCs without authentication or any valid identity.
+
+    The expected result is rejection by the existing authorization gate. A
+    missing RPC or unexpected success is a hard configuration error. This
+    never sends a workflow token or a valid retirement identity.
+    """
+    settings=settings or config()
+    invalid={"old_generation":None,"old_sha":None,"new_generation":None,"new_sha":None}
+    for ref,entry in settings["projects"].items():
+        endpoint=entry["read_endpoint"].replace("frt_catalog_read_rpc","frt_catalog_retire_inactive_rpc")
+        try:
+            read_json(endpoint,invalid,entry["publishable_key"])
+        except HTTPError as error:
+            if error.code==401:
+                try:body=json.loads(error.read())
+                except (ValueError,OSError):body={}
+                if body.get("error")=="invalid_workflow_token":continue
+            raise ValueError("Retirement interface not ready: "+ref) from error
+        raise ValueError("Retirement authorization gate did not reject invalid request: "+ref)
+
+def require_ready(settings=None):
+    settings=settings or config()
+    if not settings.get("enabled"):return None
+    require_origins(settings)
+    route=active_version(settings)
+    require_retirement_rpcs(settings)
+    return route
+
+if __name__=="__main__":
+    route=require_ready()
+    print("FRT_ROTATION_PREFLIGHT="+json.dumps(route if route else {"enabled":False}),flush=True)

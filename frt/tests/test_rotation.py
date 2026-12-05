@@ -2,10 +2,12 @@
 import sys,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"sql-serving"))
-from rotation import choose_target,capacity_preflight,validate_route,publication_target,require_candidate,switch_verified,retirement_plan
+from rotation import choose_target,capacity_preflight,validate_route,publication_target,require_candidate,switch_verified,retirement_plan,require_retirement_rpcs
 from unittest.mock import patch
+from urllib.error import HTTPError
+from io import BytesIO
 def settings():
-    return {"projects":{ref:{"read_endpoint":f"https://{ref}.supabase.co/rest/v1/rpc/frt_catalog_read_rpc","publish_endpoint":f"https://{ref}.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc"} for ref in ("db1","db2")}}
+    return {"route_endpoint":"https://db1.supabase.co/rest/v1/rpc/frt_catalog_route_rpc","projects":{ref:{"read_endpoint":f"https://{ref}.supabase.co/rest/v1/rpc/frt_catalog_read_rpc","publish_endpoint":f"https://{ref}.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc","publishable_key":"fixture-"+ref} for ref in ("db1","db2")}}
 def route(ref):
     return {"project_ref":ref,"mode":"dual-v1","batch":"20261205183000","generation":"20261205183000_"+"a"*16,"sha256":"a"*64,"reader_format":"native-indexed-v2"}
 class RotationTests(unittest.TestCase):
@@ -60,5 +62,30 @@ class RotationTests(unittest.TestCase):
             retirement_plan(r,settings(),{"data":r})
         with self.assertRaisesRegex(ValueError,"not active"):
             retirement_plan(dict(r,mode="legacy"),settings(),{"data":old})
+
+    def test_verified_switch_alternates_in_both_directions(self):
+        for a,b in (("db1","db2"),("db2","db1")):
+            old=route(a)
+            gen="20261206183000_"+"b"*16
+            new=dict(route(b),generation=gen,batch=gen[:14],sha256="b"*64)
+            with patch("rotation.verify_replica"),patch("rotation.read_route",return_value=old),patch("rotation.read_json",return_value=new) as send,patch("rotation.active_version",return_value=new):
+                self.assertEqual(switch_verified(old,settings(),b,gen,"b"*64,"fixture"),new)
+                self.assertEqual(send.call_args.args[1],{"expected_generation":old["generation"],"target_project":b,"target_generation":gen,"target_sha":"b"*64})
+
+    def test_retirement_probe_never_sends_authorization_or_valid_identity(self):
+        def denied(url,*args,**kw):
+            self.assertEqual(len(args),2)
+            self.assertTrue(all(v is None for v in args[0].values()))
+            self.assertNotIn("token",kw)
+            raise HTTPError(url,401,"denied",{},BytesIO(b'{"error":"invalid_workflow_token"}'))
+        with patch("rotation.read_json",side_effect=denied) as rpc:
+            require_retirement_rpcs(settings())
+            self.assertEqual(rpc.call_count,2)
+        with patch("rotation.read_json",return_value={}):
+            with self.assertRaisesRegex(ValueError,"did not reject"):
+                require_retirement_rpcs(settings())
+        with patch("rotation.read_json",side_effect=HTTPError("fixture",404,"missing",{},BytesIO(b"{}"))):
+            with self.assertRaisesRegex(ValueError,"not ready"):
+                require_retirement_rpcs(settings())
 
 if __name__=="__main__":unittest.main()
