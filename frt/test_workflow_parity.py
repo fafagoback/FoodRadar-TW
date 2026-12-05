@@ -39,8 +39,9 @@ class WorkflowParity(unittest.TestCase):
         steps=crawl["jobs"]["discovery_plan"]["steps"]
         self.assertEqual(steps[0]["uses"],"actions/checkout@v4")
         self.assertEqual(steps[1]["run"],"python3 frt/bootstrap.py")
-        self.assertEqual(steps[2]["run"],"python3 scripts/fr_clear_task_pool.py")
-        self.assertEqual(steps[2]["if"],"${{ github.run_attempt == 1 }}")
+        self.assertEqual(steps[2]["run"],"python3 frt/sql-serving/rotation.py")
+        self.assertEqual(steps[3]["run"],"python3 scripts/fr_clear_task_pool.py")
+        self.assertEqual(steps[3]["if"],"${{ github.run_attempt == 1 }}")
         self.assertNotIn("per_page=100",str(steps))
         self.assertNotIn("force-cancel",str(steps))
         self.assertIn("frt-offline-check",crawl["concurrency"]["group"])
