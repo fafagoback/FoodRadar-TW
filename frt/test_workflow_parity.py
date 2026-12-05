@@ -12,9 +12,10 @@ def load(filename,upstream=False):
                      Loader=yaml.BaseLoader)
 
 class WorkflowParity(unittest.TestCase):
-    def test_exactly_three_formal_workflows(self):
+    def test_three_formal_workflows_and_keepalive(self):
         self.assertEqual(sorted(f.name for f in PATH.glob("*.yml")),
-                         ["crawl.yml","fr-retention.yml","pages.yml"])
+                         ["04_keepalive.yml","crawl.yml","fr-retention.yml","pages.yml"])
+        self.assertNotIn("push",load("04_keepalive.yml")["on"])
 
     def test_01_15_crawlers_and_16_raw_archive_retained(self):
         crawl=load("crawl.yml")
@@ -42,8 +43,11 @@ class WorkflowParity(unittest.TestCase):
         self.assertEqual(steps[2]["if"],"${{ github.run_attempt == 1 }}")
         self.assertNotIn("per_page=100",str(steps))
         self.assertNotIn("force-cancel",str(steps))
-        self.assertEqual(crawl["concurrency"]["group"],"${{ inputs.mode == 'verify' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}")
+        self.assertIn("frt-offline-check",crawl["concurrency"]["group"])
+        self.assertIn("github.event_name == 'push'",crawl["concurrency"]["group"])
         self.assertEqual(crawl["concurrency"]["cancel-in-progress"],"${{ inputs.mode == 'verify' }}")
+        self.assertIn("config.json",crawl["on"]["push"]["paths"])
+        self.assertIn("github.event_name == 'push'",crawl["jobs"]["offline_verify"]["if"])
     def test_failed_recovery_requires_complete_seeded_roster_before_merge(self):
         import json
         from io import StringIO

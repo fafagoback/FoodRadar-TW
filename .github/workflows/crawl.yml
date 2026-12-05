@@ -4,7 +4,13 @@ run-name: "FRT 01｜${{ github.event_name == 'push' && '一次性資料庫切換
 on:
   push:
     branches: [main]
-    paths: ['frt/sql-serving/native_cutover_once.py']
+    paths:
+      - 'frt/sql-serving/native_cutover_once.py'
+      - 'config.json'
+      - 'frt/bootstrap.py'
+      - 'frt/test_*.py'
+      - 'frt/tests/**'
+      - '.github/workflows/crawl.yml'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -39,7 +45,7 @@ permissions:
   actions: write
   id-token: write
 concurrency:
-  group: ${{ inputs.mode == 'verify' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
+  group: ${{ (inputs.mode == 'verify' || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[frt-native-cutover]'))) && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
   cancel-in-progress: ${{ inputs.mode == 'verify' }}
 env:
   FR_DISCOVERY_SCOPE: custom
@@ -73,7 +79,7 @@ jobs:
         run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
   offline_verify:
     name: 離線驗證｜15＋1 工作機、單一 SQL 資料源、三階段接線（不爬取）
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[frt-native-cutover]')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
