@@ -140,6 +140,40 @@ def main():
                 f'    "{FRT_CURRENT_CONTRACT_DIGEST}":\n'
                 f'        "{FRT_PRIOR_CAPTURE_DIGEST}",',
             ),
+            (
+                'REVIEWED_FRAMED_RAW_TRANSITIONS = {\n'
+                '    "hub-google/FoodRadar": (\n'
+                '        "229c8ad3fee0031b6fb290092f01c7eb86fdd6742a05c4e449c44e109a38ba9d",\n'
+                '        "03ff7191e793860b924c7ba1e95110bc485454b3b01197d4e7a4dada323529fc",\n'
+                '    ),\n'
+                '    "hub-google/Foodradar-TW": (\n'
+                '        "03188ab6f4d72fe17ff7aa556202aa4e9832aa77387d8f004c6df4010b13bdbb",\n'
+                '        "73999c831d541318c7c14377aa17b459e2394ff7549d991a17ceb50d334809d6",\n'
+                '    ),\n'
+                '}',
+                'REVIEWED_FRAMED_RAW_TRANSITIONS = {\n'
+                '    "hub-google/FoodRadar": ((\n'
+                '        "229c8ad3fee0031b6fb290092f01c7eb86fdd6742a05c4e449c44e109a38ba9d",\n'
+                '        "03ff7191e793860b924c7ba1e95110bc485454b3b01197d4e7a4dada323529fc",\n'
+                '    ),),\n'
+                '    "hub-google/Foodradar-TW": (\n'
+                '        (\n'
+                '            "03188ab6f4d72fe17ff7aa556202aa4e9832aa77387d8f004c6df4010b13bdbb",\n'
+                '            "73999c831d541318c7c14377aa17b459e2394ff7549d991a17ceb50d334809d6",\n'
+                '        ),\n'
+                '        (\n'
+                '            "8ab9f58be8eb50149fae42c2b27aac02902bdcd98298db099ac490d7a0c0cff1",\n'
+                '            "03188ab6f4d72fe17ff7aa556202aa4e9832aa77387d8f004c6df4010b13bdbb",\n'
+                '        ),\n'
+                '    ),\n'
+                '}',
+            ),
+            (
+                '    transition=REVIEWED_FRAMED_RAW_TRANSITIONS.get(meta.get("repo_id"))\n'
+                '    if fmt=="foodradar-checkpoint-v4" and transition==(current,meta.get("contract_digest")):',
+                '    transitions=REVIEWED_FRAMED_RAW_TRANSITIONS.get(meta.get("repo_id"),())\n'
+                '    if fmt=="foodradar-checkpoint-v4" and (current,meta.get("contract_digest")) in transitions:',
+            ),
         ])
 
         # FRT pool traffic uses Data API SQL RPC, never Edge Functions.
