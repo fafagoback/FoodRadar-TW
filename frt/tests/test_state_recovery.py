@@ -43,6 +43,14 @@ class StateRecoveryTests(unittest.TestCase):
         self.assertNotIn(recovery.PENDING,self.api.files)
         self.assertEqual(recovery.recover(self.api,"repo",self.new["db"]),self.new)
         self.assertEqual(len(self.calls),1)
+    def test_db16_receipt_json_roundtrip_with_batch_tuples(self):
+        draft={**self.new,"batches":[("20261203183000","2026-12-03T18:30:00+08:00",1,2,0,0)]}
+        persisted=recovery.canonical_receipt(draft)
+        self.assertNotEqual(draft,persisted)
+        self.api.files[recovery.PENDING]["receipt"]=persisted
+        self.assertEqual(recovery.recover(self.api,"repo",self.new["db"]),recovery.canonical_receipt(draft))
+        self.assertEqual(recovery.recover(self.api,"repo",self.new["db"]),persisted)
+        self.assertNotEqual(recovery.canonical_receipt({**draft,"batches":[]}),persisted)
     def test_unactivated_pending_is_not_committed(self):
         self.assertEqual(recovery.recover(self.api,"repo",self.old["db"]),self.old)
         self.assertFalse(self.calls)

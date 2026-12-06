@@ -19,8 +19,13 @@ def main():
     batch,sha,gen=meta["batch"],meta["sha256"],meta["generation"]
     if not re.fullmatch(r"\d{14}",batch) or not re.fullmatch(r"[a-f0-9]{64}",sha) or gen!=batch+"_"+sha[:16]:raise ValueError("Invalid active SQL release")
     if a.check_state:
-        from huggingface_hub import hf_hub_download
-        state=json.loads(Path(hf_hub_download(settings["hf_repo_id"],"State/current/receipt.json",repo_type="dataset",token=os.environ["HF_TOKEN"])).read_text())
+        from huggingface_hub import HfApi,hf_hub_download
+        if rotating:
+            # Resume an already switched generation using its durable journal.
+            from state_recovery import recover
+            state=recover(HfApi(token=os.environ["HF_TOKEN"]),settings["hf_repo_id"],meta)
+        else:
+            state=json.loads(Path(hf_hub_download(settings["hf_repo_id"],"State/current/receipt.json",repo_type="dataset",token=os.environ["HF_TOKEN"])).read_text())
         if state.get("db",{}).get("backend")!="supabase":
             print("FRT_SQL_CUTOVER_PENDING: keep existing website until 01 publishes native SQL",flush=True)
             with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("ready=false\n")

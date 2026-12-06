@@ -23,6 +23,10 @@ def write(api,repo,path,value,rev,clear_pending=False):
       operations=operations,
       commit_message="FRT SQL publication journal: "+path)
 
+def canonical_receipt(receipt):
+    """Compare persisted JSON rather than Python tuple/list types."""
+    return json.loads(json.dumps(receipt,ensure_ascii=False,allow_nan=False))
+
 def matches(state,active):
     return bool(state and active and state.get("batch_id")==active.get("batch") and
         all(state.get("db",{}).get(k)==active.get(k) for k in ("batch","generation","sha256")))

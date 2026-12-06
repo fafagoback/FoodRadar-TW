@@ -70,8 +70,9 @@ def release(working,plan,directory):
                 raise ValueError("SB active generation mismatch")
             meta={"format":"foodradar-supabase-sql-v2","backend":"supabase","batch":batch,"sha256":sha,
                   "generation":gen,"size":publication["source_bytes"],"counts":report["counts"]}
-            receipt={**draft,"db":meta}
-            from state_recovery import recover
+            from state_recovery import canonical_receipt,recover
+            # batch_rows() yields tuples while the HF JSON receipt contains arrays.
+            receipt=canonical_receipt({**draft,"db":meta})
             if recover(api,REPO,actual)!=receipt:raise ValueError("State pointer verification failed")
             body=json.dumps(receipt,ensure_ascii=False,sort_keys=True,indent=2).encode()
             (sd/"receipt.json").write_bytes(body)
