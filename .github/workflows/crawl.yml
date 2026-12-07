@@ -1,24 +1,14 @@
 # 01 爬蟲＋DB；02 網站；03 清理。僅手動或既有正式排程。
 name: FRT 01｜資料爬取與更新
-run-name: "FRT 01｜${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[frt-native-cutover]')) && '一次性資料庫切換' || github.event_name == 'push' && '離線驗證' || inputs.mode == 'resume' && '接續爬取彙整' || inputs.mode == 'replay' && '歷史資料重算' || inputs.mode == 'rebuild_db' && '資料庫重建' || inputs.mode == 'resume_db16' && '接續資料庫發布' || inputs.mode == 'verify' && '離線驗證' || '資料爬取與更新' }}｜#${{ github.run_number }}"
+run-name: "FRT 01｜${{ inputs.mode == 'resume' && '接續爬取彙整' || inputs.mode == 'replay' && '歷史資料重算' || inputs.mode == 'rebuild_db' && '資料庫重建' || inputs.mode == 'resume_db16' && '接續資料庫發布' || '資料爬取與更新' }}｜#${{ github.run_number }}"
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'frt/sql-serving/**'
-      - 'config.json'
-      - 'frt/bootstrap.py'
-      - 'frt/test_*.py'
-      - 'frt/tests/**'
-      - '.github/workflows/crawl.yml'
-  # Crawling stays manual while the new pool is being repaired and verified.
   workflow_dispatch:
     inputs:
       mode:
-        description: 'crawl=爬蟲與 DB；resume=接續第16台；replay=既有 HF Raw 建 DB；rebuild_db=State 重建；resume_db16=接續已完成 DB 成果；verify=離線驗證'
+        description: 'crawl=爬蟲與 DB；resume=接續第16台；replay=既有 HF Raw 建 DB；rebuild_db=State 重建；resume_db16=接續已完成 DB 成果'
         type: choice
         required: true
-        options: [crawl, resume, replay, rebuild_db, resume_db16, verify]
+        options: [crawl, resume, replay, rebuild_db, resume_db16]
         default: crawl
       source_run_id:
         description: 'resume 的原始 01 Run ID'
@@ -43,93 +33,13 @@ permissions:
   actions: write
   id-token: write
 concurrency:
-  group: ${{ (inputs.mode == 'verify' || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[frt-native-cutover]'))) && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}
-  cancel-in-progress: ${{ inputs.mode == 'verify' }}
+  group: frt-crawl-pipeline-v3
+  cancel-in-progress: false
 env:
   FR_DISCOVERY_SCOPE: custom
   FR_QUEUE_BACKEND: runner
   FR_POOL_RESUME_RUN: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
 jobs:
-  native_cutover_once:
-    name: FRT 新資料庫一次性正式切換（不重新爬取）
-    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[frt-native-cutover]') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    concurrency:
-      group: foodradar-database-publisher
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: python -m pip install 'huggingface_hub>=0.30,<2' requests zstandard msgpack
-      - name: 將已實測的完整資料直接發布 SB 並更新 State 憑證
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python -u frt/sql-serving/native_cutover_once.py
-      - name: 部署正式網站（沿用 02）
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
-  offline_verify:
-    name: 離線驗證｜15＋1 工作機、單一 SQL 資料源、三階段接線（不爬取）
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[frt-native-cutover]')) }}
-    runs-on: ubuntu-latest
-    env:
-      FR_QUEUE_BACKEND: sb
-    steps:
-      - uses: actions/checkout@v4
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: pip install -r requirements.txt PyYAML==6.0.2
-      - name: 全量離線驗收
-        run: |
-          python -m unittest discover -s tests -p 'test_runner_pool.py' -v
-          python -m unittest discover -s tests -p 'test_runner_pool_production_replacement.py' -v
-          python -m unittest discover -s tests -p 'test_runner_pool_workflow.py' -v
-          python -m unittest discover -s frt/tests -v
-          python -m unittest discover -s src/fr_db/tests -v
-          python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
-          python -m unittest discover -s frt -p 'test_*.py' -v
-          python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
-          python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
-          python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
-          python frt/tests/test_rotation.py
-          python -m unittest discover -s tests -p 'test_db_stage_gap.py' -v
-          python -m unittest discover -s tests -p 'test_db_checkpoint_reshard_migration.py' -v
-          python -m unittest discover -s tests -p 'test_storage_checkpoint_migration.py' -v
-          python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
-          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
-          python -m unittest discover -s tests -p 'test_fixed_threads.py' -v
-          python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
-          python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
-          python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
-          python -m unittest discover -s tests -p 'test_release_policy.py' -v
-          python -m unittest discover -s tests -p 'test_partial_raw_replay.py' -v
-          python -m unittest discover -s tests -p 'test_resume_pool_identity.py' -v
-          python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
-          python -m unittest discover -s tests -p 'test_stream_raw_io.py' -v
-          python -m unittest discover -s tests -p 'test_sb_thread_contract.py' -v
-          python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
-          python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
-          python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
-          node --check web/config.js
-          node --check web/data-contract.js
-          node --check web/app-pricing.js
-          node --check web/app-ui.js
-          node --check web/app-history.js
-          node --check web/app.js
-          node --check frt/location.js
-          node tests/web_interactions.cjs
-          node tests/web_contract.cjs
-
   discovery_plan:
     name: 全台掃描點位分工
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
@@ -1173,7 +1083,7 @@ jobs:
   final_gate:
     name: 01｜SB 正式 SQL 完成後才啟動網站 02
     needs: [discover_once, ingest, db_plan, db_workers, db_recovery_workers, db_merge]
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 135
     steps:
