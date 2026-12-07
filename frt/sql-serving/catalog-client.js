@@ -3,7 +3,11 @@
  */
 let selected;
 let epoch=0;
-export function resetGeneration(){epoch++;selected=null;}
+export function resetGeneration(){
+ epoch++;
+ selected=null;
+ discardQueuedProduct();
+}
 const cfg=()=>window.UBER_RADAR_CONFIG||{};
 const routeConfig=()=>cfg().FRT_SQL_ROTATION;
 const routeEnabled=()=>routeConfig()?.enabled===true;
@@ -91,9 +95,46 @@ export const searchStoresPage=opts=>call("searchStoresPage",opts);
 export const discountCount=opts=>call("discountCount",opts);
 export const packedCurrentProduct=(a,b)=>call("packedCurrentProduct",a,b);
 export const packedHistory=(a,b)=>call("packedHistory",a,b);
+// Keep at most the latest pending intent and one on-wire product RPC per document.
+// We don't assume aborting a browser fetch cancels work in PostgreSQL.
+let queuedProduct,productTimer,productRunning=false;
+const cancelledProduct=()=>Object.assign(Error("Obsolete FRT product request"),{name:"FRTStaleProductRequest"});
+function discardQueuedProduct(){
+ clearTimeout(productTimer);
+ if(queuedProduct){queuedProduct.reject(cancelledProduct());queuedProduct=null;}
+}
+function drainProducts(){
+ clearTimeout(productTimer);
+ if(productRunning||!queuedProduct)return;
+ const job=queuedProduct;
+ if(!job.current()){discardQueuedProduct();return;}
+ const delay=job.readyAt-performance.now();
+ if(delay>0){productTimer=setTimeout(drainProducts,delay);return;}
+ queuedProduct=null;
+ productRunning=true;
+ (async()=>{
+  const client=await get();
+  if(!job.current())throw cancelledProduct();
+  return loadSQLProductPage(client.call,job.opts);
+ })().then(
+  result=>job.current()?job.resolve(result):job.reject(cancelledProduct()),
+  error=>job.reject(job.current()?error:cancelledProduct())
+ ).finally(()=>{productRunning=false;drainProducts();});
+}
 export async function searchProductsPage(opts={}){
- const {onCount,shouldCount,...safe}=opts;
- const value=await loadSQLProductPage(call,safe);
+ const {onCount,shouldCount,isCurrent,...safe}=opts;
+ const generationEpoch=epoch;
+ const current=()=>epoch===generationEpoch&&(!isCurrent||isCurrent());
+ if(!current())throw cancelledProduct();
+// The inherited keyword handler debounces typing by 150 ms. Leave a short
+// window for it to supersede an initial blank browse without losing blank browsing.
+ const coalesce=(safe.page??1)===1&&!String(safe.keyword??"").trim()?250:0;
+ const value=await new Promise((resolve,reject)=>{
+  discardQueuedProduct();
+  queuedProduct={opts:safe,resolve,reject,current,readyAt:performance.now()+coalesce};
+  drainProducts();
+ });
+ if(!current())throw cancelledProduct();
  if(typeof onCount==="function"&&(!shouldCount||shouldCount()))onCount(value.total);
  return value;
 }

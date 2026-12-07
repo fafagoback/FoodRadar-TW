@@ -258,14 +258,124 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     if sql_serving.get("enabled") is True:
         shutil.copy2(ROOT/"frt/sql-serving/catalog-client.js",web/"frt-sql-client.js")
         edit(web/"app.js","'./catalog-v10-client.js'","'./frt-sql-client.js'")
+        app_path=web/"app.js"
+        # The overview publishes counts; each product page is requested only by
+        # the active panel. Keep the exact custom discount count without cards.
+        edit(app_path, "    if (!defaultDiscountFilter && await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;", """    const exactDiscountCount = defaultDiscountFilter ? summary.deals : await client.discountCount({
+      keyword: APP_STATE.filters.discountSearch.trim(),
+      minDiscount: APP_STATE.filters.discountMinPct,
+      minSavings: APP_STATE.filters.discountMinSavings,
+      location: APP_STATE.locationFilter
+    });""")
+        edit(app_path, "Number(defaultDiscountFilter ? summary.deals : APP_STATE.discountsTotal)", "Number(exactDiscountCount)")
+        edit(app_path, """    // All statistics are published together. Default counts are precomputed; only product details remain.
+    if (defaultDiscountFilter && await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;
+    if (scope !== dashboardScope()) return false;
+    APP_STATE.loadedTabs.add('tab-discounts');
+    return true;""", """    if(frtReadyScope===null)APP_STATE.loadedTabs.delete('tab-discounts');
+    frtReadyScope = scope;
+    return (await frtLoadShownPanel()) !== false;""")
+        edit(app_path, """      if (!APP_STATE.loadedTabs.has(target)) {
+        APP_STATE.loadedTabs.add(target);
+        const loader = ({
+          'tab-discounts': fetchDiscounts,
+          'tab-stores': fetchNewStores,
+          'tab-products': fetchNewProducts,
+          'tab-promos': fetchPromotions,
+          'tab-global-search': fetchGlobalProducts
+        })[target];
+        if (loader) {
+          Promise.resolve(loader(1)).then(result => {
+            if (result === false) APP_STATE.loadedTabs.delete(target);
+          }).catch(err => {
+            APP_STATE.loadedTabs.delete(target);
+            console.error(err);
+          });
+        }
+      }""", """      frtLoadShownPanel().catch(err => console.error(err));""")
+        for tab in ("tab-stores","tab-products"):
+            edit(app_path, f"    APP_STATE.loadedTabs.delete('{tab}');\n    switchTab('{tab}');",
+                 f"    APP_STATE.loadedTabs.delete('{tab}');\n    frtPanelLoads.delete('{tab}');\n    switchTab('{tab}');")
+        edit(app_path, """    globalInput.addEventListener('input', debounce(e => {
+      APP_STATE.filters.globalSearch = e.target.value;
+      fetchGlobalProducts(1);
+    }, 150));
+    globalInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        APP_STATE.filters.globalSearch = e.target.value;
+        fetchGlobalProducts(1);
+      }
+    });""", """    let keywordTimer,pendingKeyword,pendingSearch;
+    const search=()=>{
+      clearTimeout(keywordTimer);
+      const value=globalInput.value;
+      if(pendingSearch && pendingKeyword===value)return;
+      pendingKeyword=value;
+      APP_STATE.filters.globalSearch=value;
+      const task=fetchGlobalProducts(1);
+      pendingSearch=task;
+      task.finally(()=>{if(pendingSearch===task)pendingSearch=null;});
+    };
+    const schedule=e=>{
+      clearTimeout(keywordTimer);
+      if(!e.isComposing)keywordTimer=setTimeout(search,150);
+    };
+    globalInput.addEventListener('input',schedule);
+    globalInput.addEventListener('compositionstart',()=>clearTimeout(keywordTimer));
+    globalInput.addEventListener('compositionend',schedule);
+    globalInput.addEventListener('keydown',e=>{
+      if(e.key==='Enter' && !e.isComposing)search();
+    });""")
+        product_panels=(
+            ("discounts","tab-discounts","requestId === discountsSearchSequence","discounts-grid"),
+            ("newProducts","tab-products","requestId === newProductsSearchSequence","new-products-grid"),
+            ("promos","tab-promos","requestId === promotionsRequestSequence","promos-grid"),
+            ("global","tab-global-search","sequence === globalSearchSequence","global-products-grid"),
+        )
+        for kind,tab,sequence,grid in product_panels:
+            # Compare the input directly during the inherited debounce gap.
+            typed=" && document.getElementById('global-search-input')?.value.trim() === rawSearch" if kind=="global" else ""
+            edit(app_path, f"      kind: '{kind}',", f"      kind: '{kind}',\n      isCurrent: () => {sequence} && frtPanelIsCurrent('{tab}'){typed},")
+            err=f"return showDatabaseUnavailable(err, '{grid}');"
+            guard=f"return err?.name === 'FRTStaleProductRequest' || !frtPanelIsCurrent('{tab}') ? undefined : showDatabaseUnavailable(err, '{grid}');"
+            edit(app_path, err, guard)
         with (web/"app.js").open("a",encoding="utf-8") as app:
             app.write(r'''
 let frtScopeRefresh=null;
 let frtPendingGeneration=null;
 let frtRetriedGeneration=null;
+let frtReadyScope=null;
+const frtPanelLoads=new Map();
+function frtPanelIsCurrent(tab){
+  return APP_STATE.currentTab===tab && frtReadyScope===dashboardScope();
+}
+async function frtLoadShownPanel(){
+  const tab=APP_STATE.currentTab;
+  const scope=frtReadyScope;
+  if(!frtPanelIsCurrent(tab) || APP_STATE.loadedTabs.has(tab))return;
+  if(frtPanelLoads.has(tab))return frtPanelLoads.get(tab);
+  const loaders={
+    'tab-discounts':()=>fetchDiscounts(APP_STATE.discountsPage||1),
+    'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,
+    'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts
+  };
+  if(!loaders[tab])return;
+  const task=loaders[tab](1);
+  frtPanelLoads.set(tab,task);
+  try{
+    const ok=await task;
+    if(ok===true && frtReadyScope===scope && frtPanelLoads.get(tab)===task)
+      APP_STATE.loadedTabs.add(tab);
+    return ok;
+  }finally{
+    if(frtPanelLoads.get(tab)===task)frtPanelLoads.delete(tab);
+  }
+}
 async function frtRefreshDashboardScope(){
   if(frtScopeRefresh)return frtScopeRefresh;
   frtScopeRefresh=(async()=>{
+    frtReadyScope=null;
+    frtPanelLoads.clear();
     ++storeSearchSequence;++discountsSearchSequence;++newProductsSearchSequence;
     ++promotionsRequestSequence;++globalSearchSequence;
     if(typeof hidePriceHistoryModal==='function')hidePriceHistoryModal();
@@ -279,12 +389,6 @@ async function frtRefreshDashboardScope(){
       const ok=await loadDashboardData();
       if(ok!==true)return false;
       frtShowDataNotice(null);
-      const loaders={'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts};
-      const active=APP_STATE.currentTab;
-      if(loaders[active]){
-        if(await loaders[active](1)!==true)return false;
-        APP_STATE.loadedTabs.add(active);
-      }
       return true;
     });
   })().finally(()=>{frtScopeRefresh=null;});
