@@ -69,6 +69,20 @@ currentGen=a;client.resetGeneration();
 await assert.rejects(client.scopedOverview({}),/route service unavailable/);
 currentGen=b;globalThis.fetch=healthyFetch;client.resetGeneration();
 await client.scopedOverview({});
+const newer='20261204183000_cccccccccccccccc';
+currentGen=newer;window.location={href:'https://example.test/FoodRadar-TW/'};
+globalThis.fetch=async(url,opts)=>{
+ if(String(url)===routeURL)throw Error('route service unavailable');
+ if(String(url)==='https://example.test/FoodRadar-TW/version.json')return new Response(JSON.stringify({storage:'supabase-sql',rotation_reader:'dual-v1',generation:newer,batch:newer.slice(0,14),db_sha256:newer.slice(15).repeat(4),project_ref:'db2'}));
+ return healthyFetch(url,opts);
+};
+client.resetGeneration();await client.scopedOverview({});
+assert.equal(window.__FRT_SQL_RELEASE__.generation,newer);
+assert.equal(window.__FRT_SQL_RELEASE__.route_recovery,true);
+const freshClient=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64')+'#fresh');
+await freshClient.scopedOverview({});
+assert.equal(window.__FRT_SQL_RELEASE__.generation,newer);
+currentGen=b;globalThis.fetch=healthyFetch;client.resetGeneration();await client.scopedOverview({});
 
 // Synthetic browser transport. Never use a real catalog endpoint.
 const seen=[],running=new Map(),counts=[];

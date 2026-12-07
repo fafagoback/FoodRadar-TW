@@ -112,6 +112,11 @@ class WorkflowParity(unittest.TestCase):
             # Worker jobs share the exact pinned reusable workflow; seed and
             # recovery preparation remain the same upstream steps.
             if name=="db_merge": continue
+            if name=="db_recovery_plan":
+                self.assertIn("runner_pool.recovery_plan --phase db",str(jobs[name]["steps"]))
+                self.assertIn("-w2-seed",str(jobs[name]["steps"]))
+                self.assertNotIn("if",next(s for s in jobs[name]["steps"] if s.get("uses")=="actions/upload-artifact@v4"))
+                continue
             if name in ("db_workers","db_recovery_workers"):
                 self.assertEqual(jobs[name]["with"],upstream[name]["with"])
                 self.assertEqual(jobs[name]["strategy"],upstream[name]["strategy"])

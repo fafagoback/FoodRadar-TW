@@ -33,19 +33,9 @@ async function resolveRoute(){
 }
 // Availability fallback: require an exact deployed receipt or last verified
 // route. Never guess the newest replica or expose staged data.
-async function resolvePublishedRoute(rc,cause){
- let receipt=lastVerifiedRoute;
- if(!receipt){
-   try{
-     const response=await fetch(new URL("version.json",window.location.href),{cache:"no-store",signal:AbortSignal.timeout(7000)});
-     if(!response.ok)throw Error("No published receipt");
-     const v=await response.json();
-     if(v.storage!=="supabase-sql"||v.rotation_reader!=="dual-v1")throw Error("Wrong receipt format");
-     receipt={batch:v.batch,generation:v.generation,sha256:v.db_sha256,project_ref:v.project_ref};
-   }catch(_){throw cause;}
- }
- if(!/^\d{14}$/.test(receipt.batch||"")||!(/^[a-f0-9]{64}$/).test(receipt.sha256||"")||
-    receipt.generation!==receipt.batch+"_"+receipt.sha256.slice(0,16))throw cause;
+async function verifiedReceiptRoute(rc,receipt){
+ if(!receipt||!/^\d{14}$/.test(receipt.batch||"")||!(/^[a-f0-9]{64}$/).test(receipt.sha256||"")||
+    receipt.generation!==receipt.batch+"_"+receipt.sha256.slice(0,16))return null;
  const refs=receipt.project_ref?[receipt.project_ref]:Object.keys(rc.projects||{});
  const checked=await Promise.all(refs.map(async ref=>{
    const p=rc.projects?.[ref];
@@ -59,8 +49,24 @@ async function resolvePublishedRoute(rc,cause){
    }catch(_){return null;}
  }));
  const valid=checked.filter(Boolean);
- if(valid.length!==1)throw cause;
- return valid[0];
+ return valid.length===1?valid[0]:null;
+}
+async function resolvePublishedRoute(rc,cause){
+ let published=null;
+ try{
+   const response=await fetch(new URL("version.json",window.location.href),{cache:"no-store",signal:AbortSignal.timeout(7000)});
+   if(response.ok){
+     const v=await response.json();
+     if(v.storage==="supabase-sql"&&v.rotation_reader==="dual-v1")
+       published={batch:v.batch,generation:v.generation,sha256:v.db_sha256,project_ref:v.project_ref};
+   }
+ }catch(_){}
+ const receipts=[lastVerifiedRoute,published].filter(Boolean).sort((a,b)=>String(b.batch).localeCompare(String(a.batch)));
+ for(const receipt of receipts){
+   const route=await verifiedReceiptRoute(rc,receipt);
+   if(route)return route;
+ }
+ throw cause;
 }
 const request=async(endpoint,method,args,generation=null,key=null)=>{
  const url=new URL(endpoint);
