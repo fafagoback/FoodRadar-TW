@@ -449,7 +449,8 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
     bar.addEventListener('change',update);
     const observer=new MutationObserver(update);
     bar.querySelectorAll('select,[data-direction]').forEach(el=>observer.observe(el,{childList:true,subtree:true,attributes:true,attributeFilter:['data-direction','selected']}));
-    bar.append(button,summary);
+    // After expanding, Tab moves from the toggle into the newly visible fields.
+    search.after(button,summary);
     update();
   }
 })();
@@ -475,6 +476,16 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
  html .frt-filter-bar.frt-filter-open>[data-sort-control]{display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px!important}
  html .frt-filter-bar.frt-filter-open>[data-sort-control] select{width:100%;min-width:0}
  html .frt-filter-bar.frt-filter-open>.discount-copy-button{justify-self:end}
+}
+@media(min-width:360px) and (max-width:767px){
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open{
+   grid-template-columns:repeat(4,minmax(0,1fr)) repeat(2,minmax(55px,1fr))!important
+ }
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open>.frt-filter-search{grid-column:1/5!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open>.frt-filter-toggle{grid-column:5/-1!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open>.frt-filter-extra:has(>select):not([data-sort-control]){
+   grid-column:span 3!important
+ }
 }
 """)
     print("FRT shared FR web revision:",SHA)
