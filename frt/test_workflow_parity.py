@@ -108,8 +108,15 @@ class WorkflowParity(unittest.TestCase):
         for name in ("raw_index","db_seed","db_workers","db_recovery_plan","db_recovery_workers","db_merge"):
             self.assertIn(name,jobs)
             self.assertIn(name,upstream)
-            # The only DB workflow difference is bootstrapping the pinned FR source.
+            # Worker jobs share the exact pinned reusable workflow; seed and
+            # recovery preparation remain the same upstream steps.
             if name=="db_merge": continue
+            if name in ("db_workers","db_recovery_workers"):
+                self.assertEqual(jobs[name]["with"],upstream[name]["with"])
+                self.assertEqual(jobs[name]["strategy"],upstream[name]["strategy"])
+                sha=(ROOT/"fr-core-revision.txt").read_text().strip()
+                self.assertEqual(jobs[name]["uses"],"fafagoback/FoodRadar/.github/workflows/pool-worker.yml@"+sha)
+                continue
             self.assertEqual([step for step in jobs[name]["steps"]
                               if step.get("run")!="python3 frt/bootstrap.py"],
                              upstream[name]["steps"])
@@ -117,9 +124,13 @@ class WorkflowParity(unittest.TestCase):
             self.assertEqual(jobs[name]["strategy"]["max-parallel"],"15")
             self.assertEqual([int(n) for n in jobs[name]["strategy"]["matrix"]["index"]],list(range(1,16)))
             self.assertNotIn("frt-input-part-",str(jobs[name]))
-            self.assertIn("./.github/actions/fr-dynamic-crawl",str(jobs[name]))
-            self.assertIn("fr-db-historical-inputs",str(jobs[name]))
-            self.assertTrue(any(s.get("run")=="python3 frt/bootstrap.py" for s in jobs[name]["steps"]))
+            self.assertIn("pool-worker.yml@",jobs[name]["uses"])
+            action=(ROOT/".github/actions/fr-pool-worker/action.yml").read_text()
+            self.assertIn("fr-db-historical-inputs",action)
+            self.assertIn("fr-dynamic-crawl",action)
+            reusable=(UPSTREAM/"pool-worker.yml").read_text()
+            self.assertIn("python3 frt/bootstrap.py",reusable)
+            self.assertNotIn("continue-on-error",reusable)
         self.assertIn("src/fr_db/hf_index.py",str(jobs["raw_index"]))
         self.assertIn("src/fr_db/hf_plan.py seed",str(jobs["db_seed"]))
         self.assertIn("src/fr_db/db_16.py",str(jobs["db_merge"]))

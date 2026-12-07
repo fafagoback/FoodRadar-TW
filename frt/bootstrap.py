@@ -85,7 +85,7 @@ def main():
         # They are not committed to FRT or used as a second workflow implementation.
         canonical = ROOT / "frt" / ".upstream-workflows"
         canonical.mkdir(exist_ok=True)
-        for filename in ("crawl.yml", "pages.yml", "fr-retention.yml"):
+        for filename in ("crawl.yml", "pages.yml", "fr-retention.yml", "pool-worker.yml"):
             shutil.copy2(old / ".github/workflows" / filename, canonical / filename)
         # Copy the official FR runtime only; preserve FRT's 3 workflows,
         # coordinate CSV, repo settings, README and adapter.
