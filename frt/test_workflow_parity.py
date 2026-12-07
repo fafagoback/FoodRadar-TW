@@ -12,9 +12,10 @@ def load(filename,upstream=False):
                      Loader=yaml.BaseLoader)
 
 class WorkflowParity(unittest.TestCase):
-    def test_exactly_three_formal_workflows(self):
+    def test_three_formal_workflows_and_keepalive(self):
         self.assertEqual(sorted(f.name for f in PATH.glob("*.yml")),
-                         ["crawl.yml","fr-retention.yml","pages.yml"])
+                         ["04_keepalive.yml","crawl.yml","fr-retention.yml","pages.yml"])
+        self.assertNotIn("push",load("04_keepalive.yml")["on"])
 
     def test_01_15_crawlers_and_16_raw_archive_retained(self):
         crawl=load("crawl.yml")
@@ -38,20 +39,90 @@ class WorkflowParity(unittest.TestCase):
         steps=crawl["jobs"]["discovery_plan"]["steps"]
         self.assertEqual(steps[0]["uses"],"actions/checkout@v4")
         self.assertEqual(steps[1]["run"],"python3 frt/bootstrap.py")
-        self.assertEqual(steps[2]["run"],"python3 scripts/fr_clear_task_pool.py")
-        self.assertEqual(steps[2]["if"],"${{ github.run_attempt == 1 }}")
+        self.assertEqual(steps[2]["run"],"python3 frt/sql-serving/rotation.py")
+        self.assertNotIn("fr_clear_task_pool.py",str(steps))
         self.assertNotIn("per_page=100",str(steps))
         self.assertNotIn("force-cancel",str(steps))
-        self.assertEqual(crawl["concurrency"]["group"],"${{ inputs.mode == 'verify' && 'frt-offline-check' || 'frt-crawl-pipeline-v3' }}")
+        self.assertIn("frt-offline-check",crawl["concurrency"]["group"])
+        self.assertIn("github.event_name == 'push'",crawl["concurrency"]["group"])
         self.assertEqual(crawl["concurrency"]["cancel-in-progress"],"${{ inputs.mode == 'verify' }}")
+        self.assertIn("config.json",crawl["on"]["push"]["paths"])
+        self.assertIn("github.event_name == 'push'",crawl["jobs"]["offline_verify"]["if"])
+    def test_failed_recovery_requires_complete_seeded_roster_before_merge(self):
+        import json
+        from io import StringIO
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        crawl=load("crawl.yml")
+        merge=crawl["jobs"]["db_merge"]
+        gate=merge["if"][3:-2].strip().replace("&&"," and ").replace("||"," or ").replace("!cancelled()","not cancelled()")
+        def allowed(recovery,active="true",*,cancelled=False,event="schedule",mode="",seed="success"):
+            needs=SimpleNamespace(
+                publication_preflight=SimpleNamespace(result="success"),
+                db_plan=SimpleNamespace(result="success",outputs=SimpleNamespace(active="true")),
+                db_seed=SimpleNamespace(result=seed),
+                db_recovery_plan=SimpleNamespace(result="success",outputs=SimpleNamespace(active=active)),
+                db_recovery_workers=SimpleNamespace(result=recovery),
+            )
+            return eval(gate,{"__builtins__":{}},{"always":lambda:True,"cancelled":lambda:cancelled,
+                "github":SimpleNamespace(event_name=event),"inputs":SimpleNamespace(mode=mode),"needs":needs})
+        self.assertTrue(allowed("success"))
+        self.assertTrue(allowed("failure"))
+        self.assertTrue(allowed("skipped","false"))
+        self.assertFalse(allowed("skipped"))
+        self.assertFalse(allowed("failure",""))
+        self.assertFalse(allowed("failure",seed="failure"))
+        self.assertFalse(allowed("failure",cancelled=True))
+        self.assertTrue(allowed("skipped",event="workflow_dispatch",mode="resume_db16",seed="skipped"))
+
+        steps=merge["steps"]
+        i,step=next((i,s) for i,s in enumerate(steps) if "DB16_RESUME_POOL_STATUS" in s.get("run",""))
+        self.assertIn("inputs.mode == 'resume_db16'",step["if"])
+        self.assertIn("needs.db_recovery_workers.result == 'failure'",step["if"])
+        self.assertTrue(all(i<j and "if" not in s for j,s in enumerate(steps)
+                            if "frt/sql-serving/direct_db16.py" in s.get("run","") or "frt/sql-serving/release.py" in s.get("run","")))
+        code=compile(step["run"].split("\n",1)[1].rsplit("\nPY",1)[0],"db16-ready","exec")
+        plan={"source_run_id":"90","pool_run_id":"90","pool_attempt":1,"stores":2,"weights":{"a":1,"b":1}}
+        def preflight(status,doc=plan,source="90"):
+            modules={"db_task_pool":SimpleNamespace(DBTaskPool=lambda plan:SimpleNamespace(status=lambda:status)),
+                     "pool_identity":SimpleNamespace(identity=lambda plan:(plan.get("pool_run_id"),1))}
+            env={"GITHUB_RUN_ID":"100","FR_POOL_RESUME_RUN":source}
+            with patch.dict("sys.modules",modules), patch.dict("os.environ",env), \
+                    patch("builtins.open",return_value=StringIO(json.dumps(doc))), patch("builtins.print"):
+                exec(code,{})
+        preflight({"completed":2})
+        preflight({"completed":2,"pending":0,"running":0})
+        preflight({"completed":2},{**plan,"source_run_id":"100","pool_run_id":"100"},source="")
+        for bad in ({},{"completed":1,"pending":1},{"completed":2,"local_done":1},
+                    {"completed":2,"running":1,"failed":-1},{"completed":2.0},{"completed":2,"unknown":1}):
+            with self.subTest(status=bad), self.assertRaises(SystemExit):
+                preflight(bad)
+        for bad in ({**plan,"pool_run_id":"100"},{**plan,"source_run_id":"100"},{**plan,"pool_attempt":0},
+                    {**plan,"stores":3},{**plan,"stores":0,"weights":{}}):
+            with self.subTest(plan=bad), self.assertRaises(SystemExit):
+                preflight({"completed":2},bad)
+
     def test_01_real_shared_db_core_and_dynamic_store_pool(self):
         jobs=load("crawl.yml")["jobs"]
         upstream=load("crawl.yml",upstream=True)["jobs"]
         for name in ("raw_index","db_seed","db_workers","db_recovery_plan","db_recovery_workers","db_merge"):
             self.assertIn(name,jobs)
             self.assertIn(name,upstream)
-            # The only DB workflow difference is bootstrapping the pinned FR source.
+            # Worker jobs share the exact pinned reusable workflow; seed and
+            # recovery preparation remain the same upstream steps.
             if name=="db_merge": continue
+            if name=="db_recovery_plan":
+                self.assertIn("runner_pool.recovery_plan --phase db",str(jobs[name]["steps"]))
+                self.assertIn("-w2-seed",str(jobs[name]["steps"]))
+                self.assertNotIn("if",next(s for s in jobs[name]["steps"] if s.get("uses")=="actions/upload-artifact@v4"))
+                continue
+            if name in ("db_workers","db_recovery_workers"):
+                self.assertEqual(jobs[name]["with"],upstream[name]["with"])
+                self.assertEqual(jobs[name]["strategy"],upstream[name]["strategy"])
+                sha=(ROOT/"fr-core-revision.txt").read_text().strip()
+                self.assertEqual(jobs[name]["uses"],"fafagoback/FoodRadar/.github/workflows/pool-worker.yml@"+sha)
+                continue
             self.assertEqual([step for step in jobs[name]["steps"]
                               if step.get("run")!="python3 frt/bootstrap.py"],
                              upstream[name]["steps"])
@@ -59,19 +130,26 @@ class WorkflowParity(unittest.TestCase):
             self.assertEqual(jobs[name]["strategy"]["max-parallel"],"15")
             self.assertEqual([int(n) for n in jobs[name]["strategy"]["matrix"]["index"]],list(range(1,16)))
             self.assertNotIn("frt-input-part-",str(jobs[name]))
-            self.assertIn("./.github/actions/fr-dynamic-crawl",str(jobs[name]))
-            self.assertIn("fr-db-historical-inputs",str(jobs[name]))
-            self.assertTrue(any(s.get("run")=="python3 frt/bootstrap.py" for s in jobs[name]["steps"]))
+            self.assertIn("pool-worker.yml@",jobs[name]["uses"])
+            action=(ROOT/".github/actions/fr-pool-worker/action.yml").read_text()
+            self.assertIn("fr-db-historical-inputs",action)
+            self.assertIn("fr-dynamic-crawl",action)
+            reusable=(UPSTREAM/"pool-worker.yml").read_text()
+            self.assertIn("python3 frt/bootstrap.py",reusable)
+            self.assertNotIn("continue-on-error",reusable)
         self.assertIn("src/fr_db/hf_index.py",str(jobs["raw_index"]))
         self.assertIn("src/fr_db/hf_plan.py seed",str(jobs["db_seed"]))
-        self.assertIn("src/fr_db/db_16.py",str(jobs["db_merge"]))
+        self.assertIn("frt/sql-serving/direct_db16.py",str(jobs["db_merge"]))
+        self.assertIn("frt/sql-serving/download_workers.py",str(jobs["db_merge"]))
+        self.assertNotIn("working.sqlite",str(jobs["db_merge"]))
+        self.assertIn("--verified-dir data/db16",str(jobs["db_merge"]))
         self.assertIn("frt/sql-serving/release.py",str(jobs["db_merge"]))
         self.assertNotIn("db_publish",jobs)
         self.assertNotIn("db_publish",upstream)
         self.assertEqual(jobs["db_merge"]["concurrency"]["group"],"foodradar-database-publisher")
         self.assertIn("rm -rf -- data/db-artifacts",str(jobs["db_merge"]))
         self.assertNotIn("bulk_input.py",str(jobs))
-        self.assertIn("gh workflow run pages.yml",str(jobs["final_gate"]))
+        self.assertIn("python frt/pipeline_handoff.py complete",str(jobs["final_gate"]))
 
     def test_01_single_store_owns_all_prices_and_aba(self):
         worker=(ROOT/"src/fr_db"/"db_worker.py").read_text(encoding="utf-8")
@@ -81,7 +159,13 @@ class WorkflowParity(unittest.TestCase):
         self.assertIn("from compact_direct import CompactCollection",price)
         self.assertIn("state.apply_batch(",price)
         self.assertIn("state.refresh_weekly(",price)
-        self.assertIn("part.put_shop(*shop)",writer)
+        direct=(ROOT/"frt/sql-serving"/"direct_db16.py").read_text(encoding="utf-8")
+        self.assertIn("part.put_shop(*shop)",writer)  # FR legacy compatibility only
+        self.assertNotIn("CompactStore(",direct)
+        self.assertNotIn("part.put_shop(",direct)
+        self.assertNotIn("state.apply_batch(",direct)
+        self.assertNotIn("refresh_weekly(",direct)
+        self.assertIn("os.pwrite(",direct)
         self.assertNotIn("state.apply_batch(",writer)
         self.assertNotIn("decode_store_task",writer)
         self.assertNotIn("refresh_weekly(",writer)
@@ -93,17 +177,30 @@ class WorkflowParity(unittest.TestCase):
     def test_02_pages_only_and_03_cleanup_only(self):
         pages=load("pages.yml")
         jobs=pages["jobs"]
-        self.assertEqual(set(jobs),{"release"})
+        self.assertEqual(set(jobs),{"release","retire_old_catalog"})
+        retirement=jobs["retire_old_catalog"]
+        self.assertEqual(retirement["needs"],"release")
+        self.assertIn("needs.release.result == 'success'",retirement["if"])
+        self.assertIn("needs.release.outputs.generation != ''",retirement["if"])
+        self.assertIn("inputs.source_run_id != '' || inputs.promote_release == true",retirement["if"])
+        self.assertIn("needs.release.outputs.production_verified == 'true'",retirement["if"])
+        smoke=next(s for s in jobs["release"]["steps"] if s.get("id")=="production_smoke")
+        self.assertIn("github.event_name == 'workflow_dispatch'",smoke["if"])
+        self.assertIn("unset EXPECTED_COMMIT",smoke["run"])
+        self.assertIn("PROMOTE_RELEASE",smoke["env"])
+        self.assertIn("github.event_name == 'workflow_dispatch'",retirement["if"])
+        self.assertNotIn("schedule",load("crawl.yml")["on"])
+        self.assertIn("retire_live.py",str(retirement["steps"]))
         self.assertIn("actions/deploy-pages@v4",str(jobs["release"]))
         self.assertIn("pages_live_smoke.cjs",str(jobs))
-        self.assertIn("gh workflow run fr-retention.yml",str(jobs["release"]))
+        self.assertIn("gh workflow run fr-retention.yml",str(jobs["retire_old_catalog"]))
         self.assertNotIn("src/fr_db/prepare_release.py",str(pages))
         self.assertNotIn("src/fr_db/hf_cleanup.py",str(pages))
         crawl=load("crawl.yml")
         self.assertNotIn("src/fr_db/prepare_release.py",str(crawl["jobs"]["db_merge"]))
         self.assertNotIn("src/fr_db/publish_release.py",str(crawl["jobs"]["db_merge"]))
         self.assertIn("frt/sql-serving/release.py",str(crawl["jobs"]["db_merge"]))
-        self.assertIn("gh workflow run pages.yml",str(crawl["jobs"]["final_gate"]))
+        self.assertIn("python frt/pipeline_handoff.py complete",str(crawl["jobs"]["final_gate"]))
         self.assertIn("frt/sql-serving/cleanup.py",str(load("fr-retention.yml")))
         builder=(ROOT/"src/fr_db"/"prepare_release.py").read_text(encoding="utf-8")
         self.assertNotIn("prune_price_history(state)",builder)

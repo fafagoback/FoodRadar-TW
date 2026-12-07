@@ -163,12 +163,19 @@ def main():
     </section>
     '''
     edit(html, marker, notice+marker)
-    edit(html, "</head>", """<style>
+    edit(html, '<section id="frt-location-panel" aria-label="位置設定">', """<section id="frt-location-panel" aria-label="位置設定">
+      <p id="frt-location-startup" class="frt-loading-text" role="status">讀取中…</p>""")
+    edit(html, '  <script src="frt-location.js"></script>\n', "")
+    edit(html, '<script src="app.js"></script>', '<script src="app.js" onerror="if(typeof frtFinishLocationStartup===\'function\')frtFinishLocationStartup()"></script>')
+    edit(html, "</head>", """<script src="frt-location.js"></script><style>
       html:not(.frt-location-ready) main > :not(#frt-location-panel):not(#frt-data-notice),
       html:not(.frt-location-ready) #btn-global-search,
       html:not(.frt-location-ready) #btn-refresh,
       html:not(.frt-location-ready) #batch-time-text {display:none!important}
       #frt-data-notice.hidden {display:none!important}
+      #frt-location-startup {display:none}
+      html.frt-location-restoring #frt-location-panel>:not(#frt-location-startup) {display:none!important}
+      html.frt-location-restoring #frt-location-startup {display:block}
       @keyframes frt-loading-pulse {0%,100% {opacity:1} 50% {opacity:.42}}
       @keyframes frt-refresh-spin {to {transform:rotate(360deg)}}
       .frt-loading-text {animation:frt-loading-pulse 1.5s ease-in-out infinite}
@@ -253,13 +260,390 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     sys.path.insert(0,str(ROOT/"scripts"))
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
+    edit(web/"app.js", "  initFRTLocation();\n", "  try { initFRTLocation(); } finally { if(typeof frtFinishLocationStartup==='function')frtFinishLocationStartup(); }\n")
+    # Copy the rendered table, never the prior in-memory discount result.
+    app_path=web/"app.js"
+    app_source=app_path.read_text(encoding="utf-8")
+    start=app_source.index("async function copyDiscountTable(){")
+    end=app_source.index("async function copyListTable(", start)
+    app_path.write_text(app_source[:start]+app_source[end:], encoding="utf-8")
+    edit(html, "()=>copyDiscountTable()", "()=>copyListTable('discounts-grid')")
+    edit(app_path, """  const table = body?.closest('table');
+  const rows = [...(body?.rows || [])].filter(row=>row.cells.length>1);
+  if (!table || !rows.length) {showToast('沒有可複製的資料','請先完成搜尋。','info',2000);return;}""", """  if (body?.getAttribute('aria-busy')==='true') {showToast('資料讀取中','請等目前搜尋完成後再複製。','info',2000);return;}
+  const header=body?.closest('table')?.tHead?.rows[0];
+  const rows=header&&body.getClientRects().length
+    ? Array.from(body.rows).filter(row=>row.cells.length===header.cells.length) : [];
+  if (!rows.length) {showToast('沒有可複製的資料','請先完成搜尋。','info',2000);return;}""")
+    edit(app_path, "cells(table.tHead.rows[0])", "cells(header)")
+
+    # A visible submit control makes the shared pager usable on touch keyboards.
+    ui=web/"app-ui.js"
+    edit(ui, """      <div class="flex items-center gap-1 ml-1 text-slate-400">
+        <span>跳至</span>
+        <input type="number" min="1" max="${totalPages}" class="w-12 px-1 py-0.5 text-center font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs" onkeydown="if(event.key==='Enter'){const v=parseInt(this.value);if(v>=1&&v<=${totalPages})${onPageChange}(v);}" placeholder="${currentPage}">
+        <span>頁</span>
+      </div>""", """      <form data-frt-page-jump class="flex items-center gap-1 ml-1 text-slate-500 dark:text-slate-400">
+        <label for="${containerId}-jump-page">跳至</label>
+        <input id="${containerId}-jump-page" aria-label="前往頁碼" type="number" inputmode="numeric" min="1" max="${totalPages}" step="1" required class="w-20 px-1 py-1 text-center font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs" placeholder="${currentPage}">
+        <button type="submit" class="px-2.5 py-1 rounded-lg border border-emerald-700 text-emerald-800 dark:border-emerald-400 dark:text-emerald-300 font-semibold">跳頁</button>
+      </form>""")
+    edit(ui, """  html += `</div></div>`;
+  container.innerHTML = html;
+}""", """  html += `</div></div>`;
+  container.innerHTML = html;
+  const jump=container.querySelector('[data-frt-page-jump]');
+  jump?.addEventListener('submit',event=>{
+    event.preventDefault();
+    const page=jump.querySelector('input').valueAsNumber;
+    if(!Number.isSafeInteger(page)||page<1||page>totalPages||page===currentPage)return;
+    window[onPageChange]?.(page);
+  });
+}""")
+    with (web/"style.css").open("a",encoding="utf-8") as style:
+        style.write("\n@media(max-width:767px) {[data-frt-page-jump] :is(input,button) {min-height:44px}}\n")
+
+    # Scope dialog interaction to FRT; fetching/parsing the price history is unchanged.
+    history=web/"app-history.js"
+    edit(history, "let priceHistorySequence = 0;", """let priceHistorySequence = 0;
+let frtHistoryInteraction=null;
+function frtOpenHistoryInteraction(modal,opener){
+  if(!frtHistoryInteraction){
+    const background=[...document.querySelectorAll('body > :is(header,main,footer)')].filter(el=>!el.inert);
+    opener=opener||document.activeElement;
+    frtHistoryInteraction={opener,panel:opener?.closest('.tab-content'),background};
+    background.forEach(el=>{el.inert=true;});
+    document.documentElement.classList.add('frt-history-open');
+  }
+  (modal.querySelector('#modal-close-btn')||modal).focus({preventScroll:true});
+}
+function frtCloseHistoryInteraction(){
+  if(!frtHistoryInteraction)return;
+  const {opener,panel,background}=frtHistoryInteraction;
+  frtHistoryInteraction=null;
+  background.forEach(el=>{el.inert=false;});
+  document.documentElement.classList.remove('frt-history-open');
+  const target=[opener,panel,document.getElementById('btn-global-search'),document.getElementById('frt-manual-toggle')]
+    .find(el=>el?.isConnected&&el.getClientRects().length&&!el.closest('[inert]'));
+  if(panel&&target===panel&&!panel.hasAttribute('tabindex'))panel.tabIndex=-1;
+  target?.focus({preventScroll:true});
+}
+function frtTrapHistoryTab(event){
+  if(event.key!=='Tab'||!frtHistoryInteraction)return;
+  const modal=document.getElementById('price-history-modal');
+  const stops=[...modal.querySelectorAll('button:not([disabled]),a[href],[tabindex]')]
+    .filter(el=>el.tabIndex>=0&&el.getClientRects().length);
+  const current=stops.indexOf(document.activeElement);
+  if(current===-1||event.shiftKey&&current===0||!event.shiftKey&&current===stops.length-1){
+    event.preventDefault();
+    (stops[event.shiftKey?stops.length-1:0]||modal).focus({preventScroll:true});
+  }
+}""")
+    edit(history, "storeName, orderUrl, storeAddress = '') {", "storeName, orderUrl, storeAddress = '', opener = null) {")
+    edit(history, "  modal.classList.add('flex');", "  modal.classList.add('flex');\n  frtOpenHistoryInteraction(modal,opener);")
+    edit(history, """      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      return;""", """      hidePriceHistoryModal();
+      return;""")
+    edit(history, "  modal.classList.remove('flex');", "  modal.classList.remove('flex');\n  frtCloseHistoryInteraction();")
+    edit(html, 'id="price-history-modal" role="dialog"', 'id="price-history-modal" role="dialog" tabindex="-1"')
+    edit(web/"app.js", "    if (e.key === 'Escape') hidePriceHistoryModal();",
+         "    if (e.key === 'Escape') hidePriceHistoryModal();\n    else frtTrapHistoryTab(e);")
+    edit(web/"app.js", "showPriceHistoryModal(...args);", "showPriceHistoryModal(...args,element);")
+    with (web/"style.css").open("a",encoding="utf-8") as style:
+        style.write("\nhtml.frt-history-open {overflow:hidden}\n#price-history-modal .modal-content {overscroll-behavior:contain}\n")
     # SQL serving is explicitly enabled only after hosted parity and capacity validation.
     sql_serving=CFG.get("sql_serving") or {}
     if sql_serving.get("enabled") is True:
         shutil.copy2(ROOT/"frt/sql-serving/catalog-client.js",web/"frt-sql-client.js")
         edit(web/"app.js","'./catalog-v10-client.js'","'./frt-sql-client.js'")
+        app_path=web/"app.js"
+        # The card describes the geographic overview, not one tab's filter.
+        # Its total and maximum must come from the same scoped overview response.
+        edit(app_path, """    const defaultDiscountFilter = !APP_STATE.filters.discountSearch.trim() && Number(APP_STATE.filters.discountMinPct) === 30 && Number(APP_STATE.filters.discountMinSavings) === 0;
+    if (!defaultDiscountFilter && await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;
+    if (scope !== dashboardScope()) return false;
+""", "")
+        edit(app_path, "Number(defaultDiscountFilter ? summary.deals : APP_STATE.discountsTotal)", "Number(summary.deals || 0)")
+        edit(app_path, """  const statMaxSavingsEl = document.getElementById('stat-max-savings');
+  if (statMaxSavingsEl && items.length > 0) {
+    const maxSavings = Number(APP_STATE.stats?.max_savings_twd || 0);
+    statMaxSavingsEl.textContent = maxSavings > 0 ? `現省最高 ${window.UBER_DATA_CONTRACT.unitMoney(maxSavings)}` : '暫無資料';
+  }
+
+""", "")
+        edit(app_path, "stats.max_savings_twd > 0 ? `現省最高 $${stats.max_savings_twd}`",
+             "stats.max_savings_twd > 0 ? `現省最高 ${window.UBER_DATA_CONTRACT.unitMoney(stats.max_savings_twd)}`")
+        edit(app_path, """    // All statistics are published together. Default counts are precomputed; only product details remain.
+    if (defaultDiscountFilter && await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;
+    if (scope !== dashboardScope()) return false;
+    APP_STATE.loadedTabs.add('tab-discounts');
+    return true;""", """    if(frtReadyScope===null)APP_STATE.loadedTabs.delete('tab-discounts');
+    frtReadyScope = scope;
+    return (await frtLoadShownPanel()) !== false;""")
+        edit(app_path, """      if (!APP_STATE.loadedTabs.has(target)) {
+        APP_STATE.loadedTabs.add(target);
+        const loader = ({
+          'tab-discounts': fetchDiscounts,
+          'tab-stores': fetchNewStores,
+          'tab-products': fetchNewProducts,
+          'tab-promos': fetchPromotions,
+          'tab-global-search': fetchGlobalProducts
+        })[target];
+        if (loader) {
+          Promise.resolve(loader(1)).then(result => {
+            if (result === false) APP_STATE.loadedTabs.delete(target);
+          }).catch(err => {
+            APP_STATE.loadedTabs.delete(target);
+            console.error(err);
+          });
+        }
+      }""", """      frtLoadShownPanel().catch(err => console.error(err));""")
+        for tab in ("tab-stores","tab-products"):
+            edit(app_path, f"    APP_STATE.loadedTabs.delete('{tab}');\n    switchTab('{tab}');",
+                 f"    APP_STATE.loadedTabs.delete('{tab}');\n    frtPanelLoads.delete('{tab}');\n    switchTab('{tab}');")
+        edit(app_path, """    globalInput.addEventListener('input', debounce(e => {
+      APP_STATE.filters.globalSearch = e.target.value;
+      fetchGlobalProducts(1);
+    }, 150));
+    globalInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        APP_STATE.filters.globalSearch = e.target.value;
+        fetchGlobalProducts(1);
+      }
+    });""", """    let keywordTimer,pendingKeyword,pendingSearch;
+    const search=()=>{
+      clearTimeout(keywordTimer);
+      const value=globalInput.value;
+      if(pendingSearch && pendingKeyword===value)return;
+      pendingKeyword=value;
+      APP_STATE.filters.globalSearch=value;
+      const task=fetchGlobalProducts(1);
+      pendingSearch=task;
+      task.finally(()=>{if(pendingSearch===task)pendingSearch=null;});
+    };
+    const schedule=e=>{
+      clearTimeout(keywordTimer);
+      if(!e.isComposing)keywordTimer=setTimeout(search,150);
+    };
+    globalInput.addEventListener('input',schedule);
+    globalInput.addEventListener('compositionstart',()=>clearTimeout(keywordTimer));
+    globalInput.addEventListener('compositionend',schedule);
+    globalInput.addEventListener('keydown',e=>{
+      if(e.key==='Enter' && !e.isComposing)search();
+    });""")
+        product_panels=(
+            ("discounts","tab-discounts","requestId === discountsSearchSequence","discounts-grid"),
+            ("newProducts","tab-products","requestId === newProductsSearchSequence","new-products-grid"),
+            ("promos","tab-promos","requestId === promotionsRequestSequence","promos-grid"),
+            ("global","tab-global-search","sequence === globalSearchSequence","global-products-grid"),
+        )
+        for kind,tab,sequence,grid in product_panels:
+            # Compare the input directly during the inherited debounce gap.
+            typed=" && document.getElementById('global-search-input')?.value.trim() === rawSearch" if kind=="global" else ""
+            edit(app_path, f"      kind: '{kind}',", f"      kind: '{kind}',\n      isCurrent: () => {sequence} && frtPanelIsCurrent('{tab}'){typed},")
+            err=f"return showDatabaseUnavailable(err, '{grid}');"
+            guard=f"return err?.name === 'FRTStaleProductRequest' || !frtPanelIsCurrent('{tab}') ? undefined : showDatabaseUnavailable(err, '{grid}');"
+            edit(app_path, err, guard)
+        # An input debounce can finish after the user leaves a loaded panel.
+        # Mark it dirty without clearing/rendering the hidden panel or querying it.
+        for tab,renderer in (
+            ("tab-discounts","renderDiscounts"),("tab-stores","renderNewStores"),
+            ("tab-products","renderNewProducts"),("tab-promos","renderPromotions"),
+            ("tab-global-search","renderGlobalProducts"),
+        ):
+            edit(app_path, f"  setViewLoading('{tab}');",
+                 f"  if(!frtStartPanelQuery('{tab}'))return;\n  setViewLoading('{tab}');")
+            edit(app_path, f"    {renderer}();", f"    {renderer}();\n    APP_STATE.loadedTabs.add('{tab}');")
+        edit(app_path, "    if (sequence !== storeSearchSequence) return;",
+             "    if (sequence !== storeSearchSequence || !frtPanelIsCurrent('tab-stores')) return;")
+        edit(app_path, "    if (sequence === storeSearchSequence) return showDatabaseUnavailable(err, 'new-stores-grid');",
+             "    if (sequence === storeSearchSequence && frtPanelIsCurrent('tab-stores')) return showDatabaseUnavailable(err, 'new-stores-grid');")
+        # Keep the failed panel's page/filter recoverable without a full refresh.
+        edit(app_path, "  const message = /查詢範圍過大/.test(String(error?.message || ''))",
+             "  const scopeTooWide = /查詢範圍過大/.test(String(error?.message || ''));\n  const message = scopeTooWide")
+        edit(app_path, "        row.appendChild(td);el.appendChild(row);",
+             "        if(gridId&&tab&&!scopeTooWide)frtAppendQueryRetry(td,tab);\n        row.appendChild(td);el.appendChild(row);")
+        edit(app_path, "        hint.textContent=message;el.append(hint);",
+             "        hint.textContent=message;\n        if(gridId&&tab&&!scopeTooWide)frtAppendQueryRetry(hint,tab);\n        el.append(hint);")
+        with (web/"app.js").open("a",encoding="utf-8") as app:
+            app.write(r'''
+let frtScopeRefresh=null;
+let frtPendingGeneration=null;
+let frtRetriedGeneration=null;
+let frtReadyScope=null;
+const frtPanelLoads=new Map();
+function frtPanelIsCurrent(tab){
+  return APP_STATE.currentTab===tab && frtReadyScope===dashboardScope();
+}
+function frtStartPanelQuery(tab){
+  APP_STATE.loadedTabs.delete(tab);
+  if(frtPanelIsCurrent(tab))return true;
+  frtPanelLoads.delete(tab);
+  return false;
+}
+function frtAppendQueryRetry(container,tab){
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='ml-2 px-3 py-1 min-h-11 rounded border border-emerald-700 dark:border-emerald-400 font-semibold text-emerald-800 dark:text-emerald-300';
+  button.textContent='重新查詢';
+  button.addEventListener('click',()=>{
+    if(frtPanelIsCurrent(tab))frtLoadShownPanel(true).catch(err=>console.error(err));
+  });
+  container.append(' ',button);
+}
+async function frtLoadShownPanel(retry=false){
+  const tab=APP_STATE.currentTab;
+  if(!frtPanelIsCurrent(tab) || APP_STATE.loadedTabs.has(tab))return;
+  if(frtPanelLoads.has(tab))return frtPanelLoads.get(tab);
+  const loaders={
+    'tab-discounts':fetchDiscounts,
+    'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,
+    'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts
+  };
+  if(!loaders[tab])return;
+  const pages={'tab-discounts':'discountsPage','tab-stores':'storesPage','tab-products':'productsPage',
+    'tab-promos':'promosPage','tab-global-search':'globalPage'};
+  const page=retry||tab==='tab-discounts' ? APP_STATE[pages[tab]]||1 : 1;
+  const task=loaders[tab](page);
+  frtPanelLoads.set(tab,task);
+  try{
+    return await task;
+  }finally{
+    if(frtPanelLoads.get(tab)===task)frtPanelLoads.delete(tab);
+  }
+}
+async function frtRefreshDashboardScope(){
+  if(frtScopeRefresh)return frtScopeRefresh;
+  frtScopeRefresh=(async()=>{
+    frtReadyScope=null;
+    frtPanelLoads.clear();
+    ++storeSearchSequence;++discountsSearchSequence;++newProductsSearchSequence;
+    ++promotionsRequestSequence;++globalSearchSequence;
+    if(typeof hidePriceHistoryModal==='function')hidePriceHistoryModal();
+    for(const field of ['discountsPage','storesPage','productsPage','promosPage','globalPage'])APP_STATE[field]=1;
+    for(const field of ['discounts','filteredStores','filteredProducts','filteredPromotions','globalProducts'])APP_STATE[field]=[];
+    APP_STATE.loadedTabs.clear();
+    markDashboardLoading();
+    const client=await getCatalogClient();
+    client.resetGeneration();
+    return frtRunDashboard(async()=>{
+      const ok=await loadDashboardData();
+      if(ok!==true)return false;
+      frtShowDataNotice(null);
+      return true;
+    });
+  })().finally(()=>{frtScopeRefresh=null;});
+  return frtScopeRefresh;
+}
+window.addEventListener('frt-catalog-generation-changed',event=>{
+  const generation=event.detail;
+  if(!generation||generation===frtRetriedGeneration||generation===frtPendingGeneration)return;
+  frtPendingGeneration=generation;
+  let attempts=0;
+  const refresh=async()=>{
+    if(frtPendingGeneration!==generation)return;
+    if(frtLoading||frtScopeRefresh){setTimeout(refresh,100);return;}
+    attempts++;
+    try{
+      const ok=await frtRefreshDashboardScope();
+      if(frtPendingGeneration!==generation)return;
+      if(ok===true){
+        frtRetriedGeneration=window.__FRT_SQL_RELEASE__?.generation||generation;
+        frtPendingGeneration=null;
+        return;
+      }
+    }catch(error){
+      if(frtPendingGeneration!==generation)return;
+      if(attempts>=3)showDatabaseUnavailable(error);
+    }
+    if(attempts<3){setTimeout(refresh,500*2**(attempts-1));return;}
+    frtPendingGeneration=null;
+  };
+  setTimeout(refresh,0);
+});
+''')
         with (web/"config.js").open("a",encoding="utf-8") as cfg_file:
-            cfg_file.write("\nObject.assign(window.UBER_RADAR_CONFIG,"+json.dumps({"FRT_SQL_ENABLED":True,"FRT_SQL_ENDPOINT":sql_serving["endpoint"]})+");\n")
+            cfg_file.write("\nObject.assign(window.UBER_RADAR_CONFIG,"+json.dumps({"FRT_SQL_ENABLED":True,"FRT_SQL_ENDPOINT":sql_serving["endpoint"],"FRT_SQL_ROTATION":{**sql_serving.get("rotation",{}),"enabled":bool(sql_serving.get("rotation",{}).get("enabled") or sql_serving.get("rotation",{}).get("reader_enabled"))}})+");\n")
+
+    # Mobile-only disclosure for the existing five toolbars. No result markup changes.
+    edit(html, "</body>", r"""
+<script>
+(function(){
+  for(const bar of document.querySelectorAll('.tab-content :is(.discount-filter-row,.swiss-list-filters)')){
+    const items=Array.from(bar.children);
+    const search=items.find(el=>el.querySelector('input[id$="-search-input"]'));
+    if(!search)continue;
+    const extra=items.filter(el=>el!==search);
+    if(!extra.length)continue;
+    bar.classList.add('frt-filter-bar');
+    bar.parentElement.classList.add('frt-filter-panel');
+    search.classList.add('frt-filter-search');
+    extra.forEach((el,i)=>{
+      el.classList.add('frt-filter-extra');
+      if(!el.id)el.id=bar.closest('.tab-content').id+'-filter-'+i;
+    });
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='frt-filter-toggle';
+    button.setAttribute('aria-expanded','false');
+    button.setAttribute('aria-controls',extra.map(el=>el.id).join(' '));
+    button.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/><circle cx="8" cy="6" r="2" fill="#047857"/><circle cx="15" cy="12" r="2" fill="#047857"/><circle cx="10" cy="18" r="2" fill="#047857"/></svg><span>篩選與排序</span><span aria-hidden="true">⌄</span>';
+    const summary=document.createElement('div');
+    summary.className='frt-filter-summary';
+    function update(){
+      const parts=Array.from(bar.querySelectorAll('select'),s=>s.selectedOptions[0]?.textContent.trim()).filter(Boolean);
+      const direction=bar.querySelector('[data-direction]');
+      if(direction)parts.push(direction.textContent.trim());
+      summary.textContent=parts.join(' · ');
+    }
+    button.addEventListener('click',()=>{
+      const open=bar.classList.toggle('frt-filter-open');
+      button.setAttribute('aria-expanded',String(open));
+      update();
+    });
+    bar.addEventListener('change',update);
+    const observer=new MutationObserver(update);
+    bar.querySelectorAll('select,[data-direction]').forEach(el=>observer.observe(el,{childList:true,subtree:true,attributes:true,attributeFilter:['data-direction','selected']}));
+    // After expanding, Tab moves from the toggle into the newly visible fields.
+    search.after(button,summary);
+    update();
+  }
+})();
+</script>
+"""+"</body>")
+    with (web/"style.css").open("a",encoding="utf-8") as style:
+        style.write(r"""
+/* Mobile filters only: leave desktop, location, metrics and product rows unchanged. */
+.frt-filter-toggle,.frt-filter-summary{display:none!important}
+@media(max-width:767px){
+ html .tab-content>.frt-filter-panel{padding:7px!important}
+ html .tab-content:has(.frt-filter-bar)>.swiss-table-wrap{margin-top:8px!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar{grid-template-columns:minmax(0,1fr) auto!important;gap:5px 6px!important;align-items:center;overflow:visible!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar>.frt-filter-search{grid-column:1!important;grid-row:1!important;min-width:0}
+ html .frt-filter-bar .frt-filter-search input{min-height:44px;padding-right:6px!important}
+ html .frt-filter-bar .frt-filter-search input::placeholder{font-size:14px}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar>.frt-filter-toggle{grid-column:2!important;grid-row:1!important;display:inline-flex!important;align-items:center;justify-content:center;gap:4px;min-height:44px;padding:0 8px;white-space:nowrap;font-size:13px;font-weight:700;color:#fff;background:#047857;border:1px solid #047857;border-radius:4px}
+ .frt-filter-toggle svg{width:15px;height:15px;flex:none}
+ .frt-filter-toggle[aria-expanded=true]>span:last-child{transform:rotate(180deg)}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar>.frt-filter-summary{grid-column:1/-1!important;grid-row:2!important;display:block!important;font-size:12px;line-height:1.4;color:var(--swiss-muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ html .frt-filter-bar:not(.frt-filter-open)>.frt-filter-extra{display:none!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open>.frt-filter-extra{grid-column:1/-1!important;min-width:0}
+ html .frt-filter-bar.frt-filter-open>[data-sort-control]{display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px!important}
+ html .frt-filter-bar.frt-filter-open>[data-sort-control] select{width:100%;min-width:0}
+ html .frt-filter-bar.frt-filter-open>.discount-copy-button{justify-self:end}
+}
+@media(min-width:360px) and (max-width:767px){
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open{
+   grid-template-columns:repeat(4,minmax(0,1fr)) repeat(2,minmax(55px,1fr))!important
+ }
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open>.frt-filter-search{grid-column:1/5!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open>.frt-filter-toggle{grid-column:5/-1!important}
+ html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open>.frt-filter-extra:has(>select):not([data-sort-control]){
+   grid-column:span 3!important
+ }
+}
+""")
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":

@@ -1,0 +1,17 @@
+name: FRT 04｜維持 REPO 活躍
+run-name: 'FRT 04｜維持 REPO 活躍｜#${{ github.run_number }}'
+
+on:
+  schedule:
+    # 每週一 12:17（台灣時間），各 REPO 必須有自己的排程入口。
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    name: 04｜檢查專案活躍狀態
+    # 唯一實作在 FR；使用 FRT 自己的 GitHub token 與 repository context。
+    uses: fafagoback/FoodRadar/.github/workflows/04_keepalive.yml@main

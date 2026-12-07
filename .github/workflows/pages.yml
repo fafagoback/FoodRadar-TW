@@ -1,8 +1,16 @@
 name: FRT 02｜網站部署
-run-name: 'FRT 02｜網站部署｜#${{ github.run_number }}'
+run-name: 'FRT 02｜網站部署｜#${{ github.run_number }}${{ inputs.handoff_id && format(''｜交接 {0}'', inputs.handoff_id) || '''' }}'
 on:
   workflow_dispatch:
     inputs:
+      handoff_id:
+        description: '01 交接識別碼（自動流程使用）'
+        type: string
+        required: false
+      promote_release:
+        description: '明確要求才更新 release 與驗收正式站'
+        type: boolean
+        default: false
       source_run_id:
         description: '01 正式爬蟲與 DB Run ID（留空只部署網站）'
         type: string
@@ -14,8 +22,16 @@ on:
       - 'frt/location.js'
       - 'config.json'
       - 'frt/sql-serving/catalog-client.js'
+      - 'frt/sql-serving/rotation.py'
+      - 'frt/sql-serving/pages_release.py'
+      - 'frt/sql-serving/retire_live.py'
       - '.github/workflows/pages.yml'
       - 'frt/tests/pages_live_smoke.cjs'
+      - 'frt/tests/test_state_recovery.py'
+      - 'frt/tests/catalog_client_regression.mjs'
+      - 'frt/tests/sql_reader_regression.py'
+      - 'frt/sql-serving/search.sql'
+      - 'frt/sql-serving/read-rpc.sql'
 permissions:
   contents: write
   actions: write
@@ -33,6 +49,8 @@ jobs:
     outputs:
       generation: ${{ steps.verified_release.outputs.generation }}
       sha256: ${{ steps.verified_release.outputs.sha256 }}
+      rotating: ${{ steps.sql_ready.outputs.rotating }}
+      production_verified: ${{ steps.production_smoke.outcome == 'success' }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -41,13 +59,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: 回歸測試｜State 斷點復原及 SQL 客戶端版本切換（無線上寫入）
+        run: |
+          python3 -m pip install 'huggingface_hub>=0.30,<2'
+          python3 frt/tests/test_state_recovery.py
+          node frt/tests/catalog_client_regression.mjs
+      - name: 回歸測試｜隔離 PostgreSQL 店家分頁、商品計數與歷史完整性
+        run: python3 frt/tests/sql_reader_regression.py
       - name: 取得同版 FR 網站並加入 FRT 座標篩選
         run: python3 frt/prepare_web.py
       - name: Python 3.11（只使用標準函式庫）
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - uses: actions/download-artifact@v4
+      - name: 取得前階段成果
+        uses: actions/download-artifact@v4
         if: ${{ inputs.source_run_id != '' }}
         with:
           name: frt-publish-report
@@ -114,7 +140,8 @@ jobs:
           artifact_name: frt-sql-${{ github.run_attempt }}
 
 
-      - uses: actions/setup-node@v4
+      - name: 準備 Node.js 執行環境
+        uses: actions/setup-node@v4
         if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         with:
           node-version: '22'
@@ -125,18 +152,21 @@ jobs:
           npx playwright install --with-deps chromium
       - name: 驗收測試網站確實向 SB 查詢商品與走勢
         if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        env:
+          EXPECTED_PROJECT: ${{ steps.sql_ready.outputs.project_ref }}
         run: |
           export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
-          BASE_URL=https://fafagoback.github.io/FoodRadar-TW/ SCREENSHOT_DIR=screenshots/test node frt/tests/pages_live_smoke.cjs
+          export EXPECTED_COMMIT="$GITHUB_SHA"
+          CHECK_ROUTE_FALLBACK=true BASE_URL=https://fafagoback.github.io/FoodRadar-TW/ SCREENSHOT_DIR=screenshots/test node frt/tests/pages_live_smoke.cjs
       - name: 將已部署的 main 網站發布 release
-        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        if: ${{ steps.sql_ready.outputs.ready == 'true' && inputs.promote_release == true }}
         run: |
           set -euo pipefail
           git fetch origin release
           old=$(git rev-parse origin/release)
           if [[ "$(git rev-parse "$old^{tree}")" == "$(git rev-parse "$GITHUB_SHA^{tree}")" ]]; then
-            echo "release already matches verified main"; exit 0
+            echo "正式分支與已驗收版本一致，無須重複發布。"; exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -144,20 +174,33 @@ jobs:
           git push origin "$new:refs/heads/release"
           echo "FRT_RELEASE_PROMOTED=$new"
       - name: 驗收正式網站確實向 SB 查詢商品與走勢
-        if: ${{ steps.sql_ready.outputs.ready == 'true' }}
+        id: production_smoke
+        # The existing routed production reader follows the database pointer;
+        # verifying that pointer does not require promoting static assets.
+        if: ${{ steps.sql_ready.outputs.ready == 'true' && (inputs.promote_release == true || (steps.sql_ready.outputs.rotating == 'true' && github.event_name == 'workflow_dispatch')) }}
+        env:
+          PROMOTE_RELEASE: ${{ inputs.promote_release || false }}
+          EXPECTED_ROUTED: ${{ steps.sql_ready.outputs.rotating }}
+          EXPECTED_PROJECT: ${{ steps.sql_ready.outputs.project_ref }}
         run: |
           export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
+          if [[ "$PROMOTE_RELEASE" == true ]]; then
+            export EXPECTED_COMMIT=$(git ls-remote origin refs/heads/release | cut -f1)
+          else
+            unset EXPECTED_COMMIT
+          fi
           BASE_URL=https://discount.monsterport.com/ SCREENSHOT_DIR=screenshots/production node frt/tests/pages_live_smoke.cjs
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.sql_ready.outputs.ready == 'true' }}
+      - name: 保存本階段成果
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.sql_ready.outputs.ready == 'true' }}
         with:
           name: frt-live-sql-acceptance
           path: screenshots
           retention-days: 7
           if-no-files-found: warn
 
-      - name: 記錄兩個正式網站實際使用的新版資料庫
+      - name: 記錄已驗證網站使用的新版資料庫
         id: verified_release
         if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         run: |
@@ -167,26 +210,47 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'],'a') as f:
               f.write('generation='+v['generation']+'\nsha256='+v['db_sha256']+'\n')
           PY
-
-      - name: 啟動 03 儲存空間清理
-        if: ${{ steps.sql_ready.outputs.ready == 'true' && inputs.source_run_id != '' && github.ref == 'refs/heads/main' }}
+      - name: 本階段中文成果報告
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f dry_run=false
+          REPORT_RESULT: ${{ job.status }}
+          REPORT_SQL_READY: ${{ steps.sql_ready.outputs.ready }}
+          REPORT_DEPLOY: ${{ steps.deployment.outcome }}
+          REPORT_PRODUCTION: ${{ steps.production_smoke.outcome }}
+          REPORT_PROMOTE: ${{ inputs.promote_release || false }}
+        run: python3 frt/action_report.py pages
 
   retire_old_catalog:
     name: 新版網站確認後立即清除舊資料庫
     needs: release
-    if: ${{ needs.release.result == 'success' && needs.release.outputs.generation != '' && github.ref == 'refs/heads/main' }}
+    if: ${{ needs.release.result == 'success' && needs.release.outputs.generation != '' && github.ref == 'refs/heads/main' && (inputs.source_run_id != '' || inputs.promote_release == true || (github.event_name == 'workflow_dispatch' && needs.release.outputs.rotating == 'true')) && (needs.release.outputs.rotating != 'true' || needs.release.outputs.production_verified == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    concurrency:
+      group: foodradar-database-publisher
+      cancel-in-progress: false
     permissions:
       contents: read
+      actions: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - name: 取得程式碼
+        uses: actions/checkout@v4
       - name: 刪除已退役的 FRT 商品分區
         env:
           EXPECTED_GENERATION: ${{ needs.release.outputs.generation }}
           EXPECTED_SHA256: ${{ needs.release.outputs.sha256 }}
+          PRODUCTION_VERIFIED: ${{ needs.release.outputs.production_verified }}
         run: python3 frt/sql-serving/retire_live.py
+      - name: 啟動 03 儲存空間清理
+        if: ${{ inputs.source_run_id != '' && inputs.handoff_id == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f dry_run=false
+      - name: 本階段中文成果報告
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          REPORT_RESULT: ${{ job.status }}
+        run: python3 frt/action_report.py retire

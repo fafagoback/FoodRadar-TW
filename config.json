@@ -1,5 +1,5 @@
 {
-  "fr_core_sha": "4a9aca664ff102bf7ba79b01299398d69200bf13",
+  "fr_core_sha": "8aa7e0fcece3ad9dc157f93a77c44422c01728c1",
   "scan_points_csv": "data/seeds/taiwan_scan_points_3km_land_only.csv",
   "hf_repo_id": "hub-google/Foodradar-TW",
   "hf_folder": "Raw",
@@ -14,6 +14,23 @@
     "enabled": true,
     "project_ref": "fanffwnhkxpfhttylntw",
     "endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_read_rpc",
-    "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc"
+    "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc",
+    "rotation": {
+      "enabled": true,
+      "route_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_route_rpc",
+      "projects": {
+        "fanffwnhkxpfhttylntw": {
+          "read_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_read_rpc",
+          "publish_endpoint": "https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc",
+          "publishable_key": "sb_publishable_fsrieSLUXlq-_WDpPY9K_w_eO-dN_jT"
+        },
+        "unapiwajmgqqtdkixaab": {
+          "read_endpoint": "https://unapiwajmgqqtdkixaab.supabase.co/rest/v1/rpc/frt_catalog_read_rpc",
+          "publish_endpoint": "https://unapiwajmgqqtdkixaab.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc",
+          "publishable_key": "sb_publishable_L09XC4Tekm6cZaPTTczm3g_Aap-SOSy"
+        }
+      },
+      "reader_enabled": true
+    }
   }
 }

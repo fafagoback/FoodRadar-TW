@@ -11,6 +11,7 @@ import zstandard as zstd
 from compact_web_v10 import (FORMAT,DICT_SEGMENT,PRODUCT_COLUMNS,_build_token_pools,
     _pack_v3_records,geographic_key,build_frontend_blocks,_dictionary,_packed,
     pack_uuids_122,UUID_CHUNK_SIZE,HISTORY_CHUNK_SIZE)
+from direct_state import StateCollection, load_serving_source as load_direct_source
 from fr_db.compact_web_adapter import load_serving_source
 
 COLUMNS={
@@ -45,7 +46,7 @@ def write_native(directory,tables):
     return result
 
 def build_native(collection,directory,roster):
-    source,store_rows=load_serving_source(collection)
+    source,store_rows=(load_direct_source(collection) if isinstance(collection,StateCollection) else load_serving_source(collection))
     enc=zstd.ZstdCompressor(level=22,write_content_size=True)
     pools=_build_token_pools(source)
     chunks,history,sc,hc,shared_uuids,descs,c1,c2,active=_pack_v3_records(source,pools,store_sort_key=geographic_key)

@@ -6,6 +6,7 @@ coordinate grid, the small national discovery adapter and environment values.
 No FR source files are committed to FRT.
 """
 import csv
+import hashlib
 import json
 import os
 import re
@@ -17,7 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CFG = ROOT / "config.json"
 ORIGIN = "https://github.com/fafagoback/FoodRadar.git"
-EXPECTED_POINTS = 1558
+EXPECTED_POINTS = 1694
+EXPECTED_COORDINATES_SHA256 = "b2f6fadb420dc25982b8c95b2ce4d6cd43c4028173719b5797bbf728c588158c"
+EXPECTED_COUNTIES = set("台北市 新北市 基隆市 桃園市 新竹市 新竹縣 苗栗縣 台中市 彰化縣 南投縣 雲林縣 嘉義市 嘉義縣 台南市 高雄市 屏東縣 宜蘭縣 花蓮縣 台東縣 澎湖縣 金門縣 連江縣".split())
 FRT_CURRENT_CONTRACT_DIGEST = "03188ab6f4d72fe17ff7aa556202aa4e9832aa77387d8f004c6df4010b13bdbb"
 FRT_PRIOR_CHECKPOINT_DIGESTS = (
     "2d1aa8346acc8190b8fa5b4a8fb9dca1f9a0d931f51bfe72e4e627fb5d61a174",
@@ -30,20 +33,33 @@ def points_from_ue_csv(path):
     with open(path, newline="", encoding="utf-8-sig") as stream:
         records = list(csv.DictReader(stream))
     if len(records) != EXPECTED_POINTS:
-        raise ValueError(f"Original UE scan grid must contain {EXPECTED_POINTS} rows; got {len(records)}")
+        raise ValueError(f"UE scan grid must contain {EXPECTED_POINTS} rows; got {len(records)}")
     result = []
-    ids = set()
-    for row in records:
+    coordinates = set()
+    coordinate_digest = hashlib.sha256()
+    for index, row in enumerate(records, start=100001):
         ident = str(int(row["id"]))
-        if ident in ids:
-            raise ValueError(f"Duplicate UE coordinate ID {ident}")
-        ids.add(ident)
+        if ident != str(index):
+            raise ValueError(f"Unexpected v2 UE coordinate ID {ident}")
+        lat, lon = float(row["latitude"]), float(row["longitude"])
+        if not (10 <= lat <= 27 and 114 <= lon <= 125):
+            raise ValueError(f"Invalid Taiwan coordinate {ident}")
+        if (lat, lon) in coordinates:
+            raise ValueError(f"Duplicate UE coordinate {ident}")
+        if row["radius_km"] != "3" or row["is_on_land"].upper() != "TRUE":
+            raise ValueError(f"Invalid land-only scan point {ident}")
+        coordinates.add((lat, lon))
+        coordinate_digest.update(f"{lat:.8f},{lon:.8f}\n".encode("ascii"))
         result.append({
             "id": ident,
-            "latitude": float(row["latitude"]),
-            "longitude": float(row["longitude"]),
+            "latitude": lat,
+            "longitude": lon,
             "county": row["county"],
         })
+    if coordinate_digest.hexdigest() != EXPECTED_COORDINATES_SHA256:
+        raise ValueError("UE scan grid differs from the reviewed 1,694-point coverage model")
+    if {p["county"] for p in result} != EXPECTED_COUNTIES:
+        raise ValueError("UE scan grid must include all 22 counties")
     return result
 
 
@@ -85,7 +101,7 @@ def main():
         # They are not committed to FRT or used as a second workflow implementation.
         canonical = ROOT / "frt" / ".upstream-workflows"
         canonical.mkdir(exist_ok=True)
-        for filename in ("crawl.yml", "pages.yml", "fr-retention.yml"):
+        for filename in ("crawl.yml", "pages.yml", "fr-retention.yml", "pool-worker.yml"):
             shutil.copy2(old / ".github/workflows" / filename, canonical / filename)
         # Copy the official FR runtime only; preserve FRT's 3 workflows,
         # coordinate CSV, repo settings, README and adapter.
@@ -142,37 +158,7 @@ def main():
             ),
         ])
 
-        # FRT pool traffic uses Data API SQL RPC, never Edge Functions.
-        shutil.copy2(ROOT / "frt/pool_rpc.py", ROOT / "src/frt_pool_rpc.py")
-        replace_file("src/sb_task_pool.py", [
-            ('from oidc_rpc import OIDCRpcClient', 'from oidc_rpc import OIDCRpcClient\nfrom frt_pool_rpc import ENDPOINT as FRT_POOL_RPC_ENDPOINT'),
-            ('return "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/" + endpoint, audience',
-             'return FRT_POOL_RPC_ENDPOINT, audience'),
-        ])
-        replace_file("src/db_task_pool.py", [
-            ('ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/foodradar-db-pool"',
-             'from frt_pool_rpc import ENDPOINT'),
-        ])
-        replace_file("src/oidc_rpc.py", [
-            ('payload = {"op": op, "args": args}',
-             'from frt_pool_rpc import ENDPOINT, PHASE, PUBLISHABLE_KEY\n'
-             '        payload = {"op": op, "args": args}\n'
-             '        if self.endpoint == ENDPOINT:\n'
-             '            payload["phase"] = PHASE[self.audience]'),
-            ('                    try:\n                        if self.send_json:',
-             '                    if self.endpoint == ENDPOINT:\n'
-             '                        headers["apikey"] = PUBLISHABLE_KEY\n'
-             '                    try:\n                        if self.send_json:'),
-        ])
-        replace_file("scripts/fr_clear_task_pool.py", [
-            ('ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/fr-task-pool-clear"',
-             'from frt_pool_rpc import ENDPOINT, PUBLISHABLE_KEY'),
-            ('foodradar:task-pool-clear', 'foodradar-tw:task-pool-clear'),
-            ('"Content-Type": "application/json",\n    }, b"{}")',
-             '"Content-Type": "application/json",\n'
-             '        "apikey": PUBLISHABLE_KEY,\n'
-             '    }, b\'{"phase":"clear","op":"clear","args":{}}\')'),
-        ])
+        # Shared FR runner transport is used unchanged. No project-specific remote pool adapter.
         replace_file("src/export_static_snapshots.py", [
             ("hub-google/UberEat", settings["hf_repo_id"]),
         ])
@@ -239,10 +225,17 @@ def main():
         replace_file("src/fr_db/hf_plan.py", [
             ('    live=hf_hub_download(repo,"DB/current.json",repo_type="dataset",token=token)\n'
              '    pointer=json.loads(Path(live).read_text())',
-             '    if current.get("db",{}).get("backend")=="supabase":\n'
+             '    if current.get("db",{}).get("backend")=="supabase" and json.loads((ROOT/"config.json").read_text())["sql_serving"].get("rotation",{}).get("enabled") is True:\n'
+             '        import sys\n'
+             '        sys.path.insert(0,str(ROOT/"frt/sql-serving"))\n'
+             '        from rotation import active_version\n'
+             '        pointer=active_version()\n'
+             '    elif current.get("db",{}).get("backend")=="supabase":\n'
              '        from urllib.request import Request,urlopen\n'
              '        endpoint=json.loads((ROOT/"config.json").read_text())["sql_serving"]["endpoint"]\n'
-             '        req=Request(endpoint,data=b\'{"method":"version","args":[]}\',headers={"Content-Type":"application/json"})\n'
+             '        from runpy import run_path\n'
+             '        public_key=run_path(str(ROOT/"frt/sql-serving/publish.py"))["PUBLISHABLE_KEY"]\n'
+             '        req=Request(endpoint,data=b\'{"method":"version","args":[]}\',headers={"Content-Type":"application/json","apikey":public_key})\n'
              '        with urlopen(req,timeout=30) as response: pointer=json.load(response)["data"]\n'
              '    else:\n'
              '        live=hf_hub_download(repo,"DB/current.json",repo_type="dataset",token=token)\n'
@@ -262,6 +255,7 @@ def main():
             hf_folder=settings["hf_folder"],
             discovery_scope="custom",
             discovery_points=points,
+            discovery_expected_points=len(points),
             max_pages=0,
             hf_raw_retention_days=settings["hf_raw_retention_days"],
         )

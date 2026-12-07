@@ -1,0 +1,140 @@
+"""Compare DB16 direct State to the old SQLite path without contacting SB/HF."""
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT/p) for p in ("frt/sql-serving", "src", "src/fr_db", "tests", "scripts")]
+import zstandard as zstd
+from compact_direct import open_collection
+from compact_checkpoint import binary_uuid
+from db_16 import merge_artifacts
+from db_store_result import compute_store
+from direct_db16 import merge_verified
+from direct_state import StateCollection, load_serving_source
+from fr_db.compact_web_adapter import load_serving_source as old_source
+from native import build_native
+from state_pack import encode_shop
+from test_packed_updates import document
+from verified_prices import quote_from_native_item
+
+BATCHES = ["20261124133219", "20261125133219"]
+NOW = "2026-11-25T13:32:19+08:00"
+IDS = ["ffffffff-ffff-4fff-8fff-ffffffffffff", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"]
+PID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+
+def fixture(root):
+    root.mkdir()
+    plan = {"source_run_id":"123", "stores":len(IDS), "weights":dict.fromkeys(IDS,1),
+            "batch_id":BATCHES[-1], "selected_batches":BATCHES, "previous":None,
+            "retention_at":NOW}
+    registry = []
+    for i,sid in enumerate(IDS):
+        snapshots=[]
+        for j,batch in enumerate(BATCHES):
+            doc=document(sid,[PID])
+            item=doc["hasMenu"]["hasMenuSection"][0]["hasMenuItem"][0]
+            price=100 if j==0 else 70
+            item["offers"]["price"]=price
+            item["verified_price"]=quote_from_native_item({
+                "uuid":PID,"title":item["name"],"price":price*100,
+                "catalogItemAnalyticsData":{"promoType":None}})
+            snapshots.append((batch,doc,False))
+        record=compute_store(sid,snapshots,retention_at=datetime.fromisoformat(NOW))
+        raw,frame=encode_shop(sid,record.pop("shop"))
+        record["frame"]=[0,len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]
+        line=(json.dumps(record,ensure_ascii=False,separators=(",",":"))+"\n").encode()
+        name=f"frt-db-output-123-{i:02d}"
+        path=root/name
+        path.mkdir()
+        (path/"state.frames.zst").write_bytes(frame)
+        (path/"stores.jsonl.zst").write_bytes(zstd.ZstdCompressor().compress(line))
+        registry.append({"status":"completed","store_uuid":sid,
+                         "result":{"artifact":name,"sha256":hashlib.sha256(line).hexdigest()}})
+    return plan, registry
+
+
+class DirectDB16Tests(unittest.TestCase):
+    def test_state_and_serving_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            plan,registry=fixture(root/"artifacts")
+            legacy=root/"old"/"working.sqlite"
+            old_report=merge_artifacts(root/"artifacts",registry,legacy,plan)
+            report=merge_verified(root/"artifacts",registry,root/"direct",plan,workers=2)
+            self.assertFalse(list((root/"direct").rglob("*.sqlite")))
+            for key in ("stores","products","history_prices","verified_tasks","retired_observations"):
+                self.assertEqual(old_report[key],report[key],key)
+            self.assertEqual((legacy.parent/"state"/"stores.pack.zst").read_bytes(),
+                             (root/"direct/state/stores.pack.zst").read_bytes())
+            self.assertEqual((legacy.parent/"state"/"stores.index.json.zst").read_bytes(),
+                             (root/"direct/state/stores.index.json.zst").read_bytes())
+            old=open_collection([legacy])
+            new=StateCollection(root/"direct/state",plan)
+            try:
+                a,arows=old_source(old)
+                b,brows=load_serving_source(new)
+                self.assertEqual(arows,brows)
+                self.assertEqual(a.f_shops,b.f_shops)
+                self.assertEqual(a.price_rows,b.price_rows)
+                self.assertEqual(a.dicts,b.dicts)
+                for sid in IDS:
+                    key=binary_uuid(sid)
+                    self.assertEqual(a.raw_ph[key],b.raw_ph[key])
+                    ah,ap=a.raw_stores[key];bh,bp=b.raw_stores[key]
+                    for col in a.s_idx:
+                        self.assertEqual(a.get_s(ah,col),b.get_s(bh,col),col)
+                    self.assertEqual(len(ap),len(bp))
+                    for x,y in zip(ap,bp):
+                        for col in a.p_idx:
+                            self.assertEqual(a.get_p(x,col),b.get_p(y,col),col)
+                source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
+                        "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
+                roster={"format":"delivery-roster-v1","source":source,
+                        "points":[["p",25.03,121.56,sorted(IDS)]]}
+                roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
+                                   separators=(",",":"),allow_nan=False).encode()).hexdigest()
+                aa,bb=root/"old-rows",root/"new-rows"
+                r1,r2=build_native(old,aa,roster),build_native(new,bb,roster)
+                self.assertEqual(r1["counts"],r2["counts"])
+                for path in aa.glob("*.jsonl"):
+                    other=bb/path.name
+                    if path.name=="relational_meta.jsonl":
+                        def metadata(p):
+                            return {r["key"]:r["value"] for r in map(json.loads,p.read_text().splitlines())
+                                    if r["key"]!="original_bytes"}
+                        self.assertEqual(metadata(path),metadata(other))
+                    else:
+                        self.assertEqual(path.read_bytes(),other.read_bytes(),path.name)
+            finally:
+                old.close()
+                new.close()
+
+    def test_reject_duplicate_and_corrupted_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            plan,registry=fixture(root/"artifacts")
+            with self.assertRaisesRegex(ValueError,"duplicate"):
+                merge_verified(root/"artifacts",registry+[registry[0]],root/"duplicate",plan,workers=2)
+            registry[0]["result"]["sha256"]="0"*64
+            with self.assertRaisesRegex(ValueError,"corrupted"):
+                merge_verified(root/"artifacts",registry,root/"corrupt",plan,workers=2)
+
+    def test_reject_corrupted_frame(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            plan,registry=fixture(root/"artifacts")
+            path=root/"artifacts"/registry[0]["result"]["artifact"]/"state.frames.zst"
+            data=path.read_bytes()
+            path.write_bytes(bytes([data[0]^1])+data[1:])
+            with self.assertRaisesRegex(ValueError,"Corrupted"):
+                merge_verified(root/"artifacts",registry,root/"corrupt-frame",plan,workers=2)
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -9,6 +9,7 @@ WITH opt AS NOT MATERIALIZED (
  coalesce((o->>'minSavings')::float8,0) min_savings,
  (o->>'priceLo')::bigint price_lo,(o->>'priceHi')::bigint price_hi,
  (o->>'page')::integer page,(o->>'pageSize')::integer page_size,
+ coalesce((o->>'countOnly')::boolean,false) count_only,
  (o->>'a')::float8 a,(o->>'b')::float8 b,(o->>'r')::float8 radius,
  (o->>'kind'='discounts' OR o->>'promoType'='實質降價30') drop_only,
  (jsonb_array_length(coalesce(o->'words','[]'::jsonb))>0 OR o->>'sort' IN('name_asc','product_name_asc','product_name_desc')) need_names,
@@ -80,7 +81,7 @@ WITH opt AS NOT MATERIALIZED (
  CASE WHEN x.sort IN('name_asc','product_name_asc') THEN product_rank END ASC NULLS LAST,
  CASE WHEN x.sort='product_name_desc' THEN product_rank END DESC NULLS LAST,
  rating DESC,store_id,ordinal) rn
- FROM candidates c CROSS JOIN opt x
+ FROM candidates c CROSS JOIN opt x WHERE NOT x.count_only
 ), page AS (
  SELECT n.* FROM numbered n CROSS JOIN opt x
  WHERE n.rn>(x.page-1)::bigint*x.page_size AND n.rn<=x.page::bigint*x.page_size

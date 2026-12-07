@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Only FRT addition to FR: scan the original UE points using FR Feed API.
+"""Only FRT addition to FR: scan the reviewed nationwide UE points using FR Feed API.
 
 The output is the native FR shared-feed-v1 contract. All later tasks and
 algorithms are delegated to unmodified FR modules.
@@ -55,17 +55,24 @@ def identity():
     }
 
 
-def plan(config, root=ROOT):
+def expected_points(config):
     points = get_points(config)
-    if len(points) != 1558:
-        raise ValueError("FRT must scan exactly the 1,558 original UE points")
+    count = config.get("discovery_expected_points")
+    if type(count) is not int or count < 1 or len(points) != count:
+        raise ValueError("FRT nationwide point count differs from the reviewed seed")
+    return points
+
+
+def plan(config, root=ROOT):
+    points = expected_points(config)
     data = {**identity(), "scope": "custom", "points": points, "workers": WORKERS}
     write(root / "data/national-plan.json", data)
+    print(f"【掃描計畫】全台 {len(points):,} 個掃描點，分配給 {WORKERS} 台工作機。", flush=True)
     print(f"FRT_ORIGINAL_UE_COORDINATES={len(points)}", flush=True)
     return data
 
 
-def read_plan(root):
+def read_plan(root, config):
     path = root / "data/national-plan.json"
     data = load(path)
     if (
@@ -75,8 +82,8 @@ def read_plan(root):
     ):
         raise ValueError("FRT national plan from wrong run or invalid scope")
     validate_points(data["points"])
-    if len(data["points"]) != 1558:
-        raise ValueError("Wrong number of UE points")
+    if data["points"] != expected_points(config):
+        raise ValueError("UE plan differs from the reviewed coordinates for this run")
     return data, digest(path)
 
 
@@ -91,7 +98,7 @@ def _scan(point, index, config, raw):
 def worker(config, index, root=ROOT):
     if type(index) is not int or not 0 <= index < WORKERS:
         raise ValueError("Invalid FRT discovery worker")
-    source, sha = read_plan(root)
+    source, sha = read_plan(root, config)
     points = source["points"][index::WORKERS]
     base = root / "data/national-worker"
     raw = base / "raw"
@@ -139,6 +146,7 @@ def worker(config, index, root=ROOT):
             "worker_threads": MAX_WORKER_THREADS,
         },
     )
+    print(f"【店家探索工作機 {index}】完成 {len(points):,} 個掃描點、{pages:,} 頁，找到 {len(unique):,} 家不重複店家。", flush=True)
     print(
         f"FRT_UE_SHARD={index} POINTS={len(points)} UNIQUE_STORES={len(unique)} "
         f"PAGES={pages} THREADS={MAX_WORKER_THREADS}",
@@ -147,7 +155,7 @@ def worker(config, index, root=ROOT):
 
 
 def merge(config, root=ROOT):
-    master, sha = read_plan(root)
+    master, sha = read_plan(root, config)
     points = master["points"]
     parts = root / "data/discovery-parts"
     folder = root / "data/discovery"
@@ -247,12 +255,13 @@ def merge(config, root=ROOT):
             "reports": [reports[p["id"]] for p in points],
         },
     }
-    if os.getenv("FR_QUEUE_BACKEND")=="sb":
+    if os.getenv("FR_QUEUE_BACKEND") in ("sb","runner"):
         feed["roster_source"]="sb"
     location = folder / "discovery.json"
     # The shared manifest is downloaded by all 15 crawl workers; compact
     # JSON keeps its identical content/contract with fewer transferred bytes.
     location.write_text(json.dumps(feed, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"【全台店家彙整】{len(points):,} 個掃描點、{pages:,} 頁已合併去重，合計 {len(stores):,} 家店。", flush=True)
     print(
         f"FRT_UE_UNIQUE_STORES={len(stores)} POINTS={len(points)} PAGES={pages} "
         f"FR_FORMAT=foodradar-shared-feed-v1 FEED_MANIFEST_BYTES={location.stat().st_size}",

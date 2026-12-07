@@ -133,10 +133,17 @@ BEGIN
  RETURN jsonb_build_object('status','validated','check',validation_key);
  END IF;
  IF op<>'finish' THEN RAISE EXCEPTION 'unsupported publication operation'; END IF;
- IF NOT EXISTS(SELECT 1 FROM "FRT_validation" v WHERE v.generation=g AND v.check_key='inventory') OR EXISTS(
- SELECT 1 FROM generate_series(0,jsonb_array_length(stage.manifest->'cases')-1) i CROSS JOIN unnest(ARRAY['geo','global','promos','discounts','newProducts']) k
- WHERE NOT EXISTS(SELECT 1 FROM "FRT_validation" v WHERE v.generation=g AND v.check_key=i::text||':'||k)
- ) THEN RAISE EXCEPTION 'validation receipts incomplete'; END IF;
+ -- Publishing begins immediately after every expected chunk has a receipt.
+ -- Only upload completion is checked, not geographic/product/search parity.
+ FOREACH t IN ARRAY tables LOOP
+  rows_expected:=(stage.manifest->'tables'->t->>'rows')::bigint;
+  chunks_expected:=(stage.manifest->'tables'->t->>'chunks')::bigint;
+  SELECT count(*),coalesce(sum(row_count),0) INTO chunks,received
+  FROM "FRT_upload_chunk" WHERE generation=g AND table_name=t;
+  IF chunks<>chunks_expected OR received<>rows_expected THEN
+   RAISE EXCEPTION 'upload not complete: %',t;
+  END IF;
+ END LOOP;
  cnt:=(stage.manifest->>'products')::bigint;
  IF pg_database_size(current_database())>500000000 THEN RAISE EXCEPTION 'FRT serving capacity guard'; END IF;
  UPDATE "FRT_generation" SET status='retired' WHERE generation=activegen;

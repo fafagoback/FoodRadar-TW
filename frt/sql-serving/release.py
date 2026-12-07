@@ -3,7 +3,7 @@ import argparse,io,json,os,shutil,sys,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/"src"),str(ROOT/"src/fr_db"),str(ROOT/"scripts")]
-from compact_direct import open_collection
+from direct_state import StateCollection
 from state_pack import read_index
 from hf_index import digest,upload_verified
 from price_retention import retention_cutoff
@@ -19,18 +19,18 @@ def read_pointer(api,rev):
     if not api.file_exists(REPO,STATE,repo_type="dataset",revision=rev):return None
     return json.loads(Path(hf_hub_download(REPO,STATE,repo_type="dataset",revision=rev,token=api.token)).read_text())
 def sb_version():
-    from publish import RemoteTransport,PUBLISH_RPC_ENDPOINT
-    return RemoteTransport(PUBLISH_RPC_ENDPOINT).call('version','20990101000000_0000000000000000',{})
-def release(working,plan,directory):
-    if not working.is_file():raise FileNotFoundError(working)
+    from state_recovery import active_version
+    return active_version()
+def release(verified,plan,directory):
+    if not verified.is_dir():raise FileNotFoundError(verified)
     if directory.exists() and any(directory.iterdir()):raise ValueError("Release directory already used")
     directory.mkdir(parents=True,exist_ok=True)
     sd=directory/"state";sd.mkdir()
     for n in ("stores.pack.zst","stores.index.json.zst"):
-        shutil.copyfile(working.parent/"state"/n,sd/n)
+        os.link(verified/"state"/n,sd/n)
     index=read_index((sd/"stores.index.json.zst").read_bytes())
-    worker_report=json.loads((working.parent/"report.json").read_text())
-    state=open_collection([working])
+    worker_report=json.loads((verified/"report.json").read_text())
+    state=StateCollection(verified/"state",plan)
     try:
         if state.meta.get("latest_batch")!=plan["batch_id"] or state.meta.get("price_history_cutoff")!=retention_cutoff(datetime.fromisoformat(plan["retention_at"])):
             raise ValueError("Worker retention/provenance mismatch")
@@ -54,7 +54,15 @@ def release(working,plan,directory):
                 upload_verified(api,REPO,entries[key]["path"],f)
             # Upload and verify SB before activating the new State receipt.
             import subprocess
-            subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/build_publish.py"),str(native)],check=True)
+            draft={"format":"frt-incremental-state-v1","batch_id":batch,"source_run_id":plan["source_run_id"],
+                   "metadata":packed["metadata"],"batches":packed["batches"],"state":entries,
+                   "retention_days":60,"retired_price_observations":worker_report.get("retired_observations",0),
+                   "retired_entities":{k:v for k,v in worker_report.items() if k.startswith("removed_")},
+                   "source_batches":plan["selected_batches"]}
+            draft_path=Path(tmp)/"state-draft.json"
+            draft_path.write_text(json.dumps({"prior":prior,"receipt":draft,"counts":report["counts"]},ensure_ascii=False))
+            subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/build_publish.py"),str(native)],check=True,
+                           env={**os.environ,"FRT_PENDING_STATE_DRAFT":str(draft_path)})
             publication=json.loads((ROOT/"data/frt-release/sql-publish-report.json").read_text())
             gen,sha=publication["generation"],publication["sha256"]
             actual=sb_version()
@@ -62,26 +70,18 @@ def release(working,plan,directory):
                 raise ValueError("SB active generation mismatch")
             meta={"format":"foodradar-supabase-sql-v2","backend":"supabase","batch":batch,"sha256":sha,
                   "generation":gen,"size":publication["source_bytes"],"counts":report["counts"]}
-            receipt={"format":"frt-incremental-state-v1","batch_id":batch,"source_run_id":plan["source_run_id"],
-                     "metadata":packed["metadata"],"batches":packed["batches"],"state":entries,
-                     "db":meta,"retention_days":60,"retired_price_observations":worker_report.get("retired_observations",0),
-                     "retired_entities":{k:v for k,v in worker_report.items() if k.startswith("removed_")},
-                     "source_batches":plan["selected_batches"]}
-            rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
-            current=read_pointer(api,rev)
-            if current!=prior and current!=receipt:raise ValueError("Concurrent State publication; retry DB16")
+            from state_recovery import canonical_receipt,recover
+            # batch_rows() yields tuples while the HF JSON receipt contains arrays.
+            receipt=canonical_receipt({**draft,"db":meta})
+            if recover(api,REPO,actual)!=receipt:raise ValueError("State pointer verification failed")
             body=json.dumps(receipt,ensure_ascii=False,sort_keys=True,indent=2).encode()
-            if current!=receipt:
-                api.create_commit(REPO,repo_type="dataset",revision="main",parent_commit=rev,
-                    operations=[CommitOperationAdd(path_in_repo=STATE,path_or_fileobj=io.BytesIO(body))],
-                    commit_message="Activate FRT incremental State for SB batch "+batch)
-            if read_pointer(api,api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha)!=receipt:raise ValueError("State pointer verification failed")
             (sd/"receipt.json").write_bytes(body)
             (directory/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
             (directory/"published.json").write_text(json.dumps({"db":meta,"state":entries},ensure_ascii=False,indent=2))
             print("FRT_NATIVE_SQL_ACTIVATED="+json.dumps(meta,ensure_ascii=False),flush=True)
+            print(f"【資料庫發布成果】批次 {batch}；正式 SQL 已切換，State 已核對。來源資料 {meta['size']/1048576:,.2f} MiB。",flush=True)
     finally:
         if state is not None:state.close()
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--working-db",type=Path,required=True);p.add_argument("--plan",type=Path,required=True);p.add_argument("--output",type=Path,required=True)
-    a=p.parse_args();release(a.working_db,json.loads(a.plan.read_text()),a.output)
+    p=argparse.ArgumentParser();p.add_argument("--verified-dir",type=Path,required=True);p.add_argument("--plan",type=Path,required=True);p.add_argument("--output",type=Path,required=True)
+    a=p.parse_args();release(a.verified_dir,json.loads(a.plan.read_text()),a.output)
