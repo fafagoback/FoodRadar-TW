@@ -115,6 +115,16 @@ def main():
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")
     edit(ROOT/"scripts/build_sqlite_site_version.py", "fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json")
     html=web/"index.html"
+    # The global search header button is sticky; reveal the field even from
+    # the bottom of a long result list, without forcing a phone's keyboard.
+    edit(html, "  document.getElementById('btn-global-search')?.addEventListener('click',()=>switchTab('tab-global-search'));",
+         """  document.getElementById('btn-global-search')?.addEventListener('click',event=>{
+    switchTab('tab-global-search');
+    const field=document.getElementById('global-search-input');
+    if(!field)return;
+    if(event.detail===0||matchMedia('(pointer:fine)').matches)field.focus({preventScroll:true});
+    field.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});
+  });""")
     # A future FR pin may already include its own test-site SEO. Remove only
     # our marked additions before applying FRT's host-specific metadata.
     content = html.read_text(encoding="utf-8")
@@ -352,6 +362,23 @@ function frtTrapHistoryTab(event){
     edit(web/"app.js", "showPriceHistoryModal(...args);", "showPriceHistoryModal(...args,element);")
     with (web/"style.css").open("a",encoding="utf-8") as style:
         style.write("\nhtml.frt-history-open {overflow:hidden}\n#price-history-modal .modal-content {overscroll-behavior:contain}\n")
+    # Keep the existing card layout and click handlers; pointer, keyboard, and
+    # assistive-technology activation all use the same native button click.
+    for key, label, tab, stats in (
+        ("discount", "查看 7 天低價", "discounts", "stat-big-discounts stat-max-savings"),
+        ("stores", "查看新進駐店家", "stores", "stat-new-stores stat-total-stores"),
+        ("products", "查看老店新菜", "products", "stat-new-products"),
+        ("promos", "查看折扣活動", "promos", "stat-promotions"),
+    ):
+        opening = re.search(rf'<div id="stat-card-{key}"[^\n]*>\n', html.read_text(encoding="utf-8"))
+        if opening is None:
+            raise RuntimeError(f"FR web contract changed: missing overview card {key}")
+        edit(html, opening[0], opening[0] +
+             f'        <button type="button" class="frt-overview-action" aria-label="{label}" '
+             f'aria-controls="tab-{tab}" aria-describedby="{stats}"></button>\n')
+    with (web/"style.css").open("a", encoding="utf-8") as style:
+        style.write("\n.frt-overview-action{position:absolute;inset:0;z-index:1;width:100%;height:100%;background:transparent;border:0;padding:0;cursor:pointer}\n"
+                    ".frt-overview-action:focus-visible{outline:2px solid var(--swiss-ink);outline-offset:-3px}\n")
     # SQL serving is explicitly enabled only after hosted parity and capacity validation.
     sql_serving=CFG.get("sql_serving") or {}
     if sql_serving.get("enabled") is True:
@@ -399,9 +426,9 @@ function frtTrapHistoryTab(event){
           });
         }
       }""", """      frtLoadShownPanel().catch(err => console.error(err));""")
-        for tab in ("tab-stores","tab-products"):
+        for tab,page_field in (("tab-stores","storesPage"),("tab-products","productsPage")):
             edit(app_path, f"    APP_STATE.loadedTabs.delete('{tab}');\n    switchTab('{tab}');",
-                 f"    APP_STATE.loadedTabs.delete('{tab}');\n    frtPanelLoads.delete('{tab}');\n    switchTab('{tab}');")
+                 f"    APP_STATE.{page_field}=1;\n    APP_STATE.loadedTabs.delete('{tab}');\n    frtPanelLoads.delete('{tab}');\n    switchTab('{tab}');")
         edit(app_path, """    globalInput.addEventListener('input', debounce(e => {
       APP_STATE.filters.globalSearch = e.target.value;
       fetchGlobalProducts(1);
@@ -446,14 +473,15 @@ function frtTrapHistoryTab(event){
             guard=f"return err?.name === 'FRTStaleProductRequest' || !frtPanelIsCurrent('{tab}') ? undefined : showDatabaseUnavailable(err, '{grid}');"
             edit(app_path, err, guard)
         # An input debounce can finish after the user leaves a loaded panel.
-        # Mark it dirty without clearing/rendering the hidden panel or querying it.
-        for tab,renderer in (
-            ("tab-discounts","renderDiscounts"),("tab-stores","renderNewStores"),
-            ("tab-products","renderNewProducts"),("tab-promos","renderPromotions"),
-            ("tab-global-search","renderGlobalProducts"),
+        # Record the new page intent but never render or query a hidden panel.
+        for tab,renderer,page_field in (
+            ("tab-discounts","renderDiscounts","discountsPage"),("tab-stores","renderNewStores","storesPage"),
+            ("tab-products","renderNewProducts","productsPage"),("tab-promos","renderPromotions","promosPage"),
+            ("tab-global-search","renderGlobalProducts","globalPage"),
         ):
+            edit(app_path, f"  APP_STATE.{page_field} = page;\n", "")
             edit(app_path, f"  setViewLoading('{tab}');",
-                 f"  if(!frtStartPanelQuery('{tab}'))return;\n  setViewLoading('{tab}');")
+                 f"  if(!frtStartPanelQuery('{tab}',page))return;\n  setViewLoading('{tab}');")
             edit(app_path, f"    {renderer}();", f"    {renderer}();\n    APP_STATE.loadedTabs.add('{tab}');")
         edit(app_path, "    if (sequence !== storeSearchSequence) return;",
              "    if (sequence !== storeSearchSequence || !frtPanelIsCurrent('tab-stores')) return;")
@@ -473,10 +501,13 @@ let frtPendingGeneration=null;
 let frtRetriedGeneration=null;
 let frtReadyScope=null;
 const frtPanelLoads=new Map();
+const frtPanelPages={'tab-discounts':'discountsPage','tab-stores':'storesPage','tab-products':'productsPage',
+  'tab-promos':'promosPage','tab-global-search':'globalPage'};
 function frtPanelIsCurrent(tab){
   return APP_STATE.currentTab===tab && frtReadyScope===dashboardScope();
 }
-function frtStartPanelQuery(tab){
+function frtStartPanelQuery(tab,page){
+  APP_STATE[frtPanelPages[tab]]=page;
   APP_STATE.loadedTabs.delete(tab);
   if(frtPanelIsCurrent(tab))return true;
   frtPanelLoads.delete(tab);
@@ -488,11 +519,11 @@ function frtAppendQueryRetry(container,tab){
   button.className='ml-2 px-3 py-1 min-h-11 rounded border border-emerald-700 dark:border-emerald-400 font-semibold text-emerald-800 dark:text-emerald-300';
   button.textContent='重新查詢';
   button.addEventListener('click',()=>{
-    if(frtPanelIsCurrent(tab))frtLoadShownPanel(true).catch(err=>console.error(err));
+    if(frtPanelIsCurrent(tab))frtLoadShownPanel().catch(err=>console.error(err));
   });
   container.append(' ',button);
 }
-async function frtLoadShownPanel(retry=false){
+async function frtLoadShownPanel(){
   const tab=APP_STATE.currentTab;
   if(!frtPanelIsCurrent(tab) || APP_STATE.loadedTabs.has(tab))return;
   if(frtPanelLoads.has(tab))return frtPanelLoads.get(tab);
@@ -502,9 +533,7 @@ async function frtLoadShownPanel(retry=false){
     'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts
   };
   if(!loaders[tab])return;
-  const pages={'tab-discounts':'discountsPage','tab-stores':'storesPage','tab-products':'productsPage',
-    'tab-promos':'promosPage','tab-global-search':'globalPage'};
-  const page=retry||tab==='tab-discounts' ? APP_STATE[pages[tab]]||1 : 1;
+  const page=APP_STATE[frtPanelPages[tab]]||1;
   const task=loaders[tab](page);
   frtPanelLoads.set(tab,task);
   try{
@@ -521,7 +550,7 @@ async function frtRefreshDashboardScope(){
     ++storeSearchSequence;++discountsSearchSequence;++newProductsSearchSequence;
     ++promotionsRequestSequence;++globalSearchSequence;
     if(typeof hidePriceHistoryModal==='function')hidePriceHistoryModal();
-    for(const field of ['discountsPage','storesPage','productsPage','promosPage','globalPage'])APP_STATE[field]=1;
+    for(const field of Object.values(frtPanelPages))APP_STATE[field]=1;
     for(const field of ['discounts','filteredStores','filteredProducts','filteredPromotions','globalProducts'])APP_STATE[field]=[];
     APP_STATE.loadedTabs.clear();
     markDashboardLoading();
