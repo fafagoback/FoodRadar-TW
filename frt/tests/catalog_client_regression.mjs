@@ -82,6 +82,17 @@ assert.equal(window.__FRT_SQL_RELEASE__.route_recovery,true);
 const freshClient=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64')+'#fresh');
 await freshClient.scopedOverview({});
 assert.equal(window.__FRT_SQL_RELEASE__.generation,newer);
+// The production site's static receipt may be older than the main deployment.
+window.location={href:'https://discount.monsterport.com/'};
+globalThis.fetch=async(url,opts)=>{
+ if(String(url)===routeURL)throw Error('route unavailable');
+ if(String(url)==='https://discount.monsterport.com/version.json')return new Response(JSON.stringify({storage:'supabase-sql',rotation_reader:'dual-v1',generation:b,batch:b.slice(0,14),db_sha256:b.slice(15).repeat(4),project_ref:'db2'}));
+ if(String(url)==='https://fafagoback.github.io/FoodRadar-TW/version.json')return new Response(JSON.stringify({storage:'supabase-sql',rotation_reader:'dual-v1',generation:newer,batch:newer.slice(0,14),db_sha256:newer.slice(15).repeat(4),project_ref:'db2'}));
+ return healthyFetch(url,opts);
+};
+const productionClient=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64')+'#production');
+await productionClient.scopedOverview({});
+assert.equal(window.__FRT_SQL_RELEASE__.generation,newer);
 currentGen=b;globalThis.fetch=healthyFetch;client.resetGeneration();await client.scopedOverview({});
 
 // Synthetic browser transport. Never use a real catalog endpoint.

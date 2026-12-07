@@ -52,16 +52,23 @@ async function verifiedReceiptRoute(rc,receipt){
  return valid.length===1?valid[0]:null;
 }
 async function resolvePublishedRoute(rc,cause){
- let published=null;
- try{
-   const response=await fetch(new URL("version.json",window.location.href),{cache:"no-store",signal:AbortSignal.timeout(7000)});
-   if(response.ok){
+ const urls=new Set(["https://fafagoback.github.io/FoodRadar-TW/version.json"]);
+ try{urls.add(String(new URL("version.json",window.location.href)));}catch(_){}
+ const published=await Promise.all([...urls].map(async url=>{
+   try{
+     const response=await fetch(url,{cache:"no-store",signal:AbortSignal.timeout(7000)});
+     if(!response.ok)return null;
      const v=await response.json();
      if(v.storage==="supabase-sql"&&v.rotation_reader==="dual-v1")
-       published={batch:v.batch,generation:v.generation,sha256:v.db_sha256,project_ref:v.project_ref};
-   }
- }catch(_){}
- const receipts=[lastVerifiedRoute,published].filter(Boolean).sort((a,b)=>String(b.batch).localeCompare(String(a.batch)));
+       return {batch:v.batch,generation:v.generation,sha256:v.db_sha256,project_ref:v.project_ref};
+   }catch(_){}
+   return null;
+ }));
+ const receipts=[lastVerifiedRoute,...published].filter(Boolean).sort((a,b)=>String(b.batch).localeCompare(String(a.batch)));
+ // Conflicting receipts for one batch are not a safe routing authority.
+ for(const receipt of receipts){
+   if(receipts.some(other=>other.batch===receipt.batch&&other.sha256!==receipt.sha256))throw cause;
+ }
  for(const receipt of receipts){
    const route=await verifiedReceiptRoute(rc,receipt);
    if(route)return route;
