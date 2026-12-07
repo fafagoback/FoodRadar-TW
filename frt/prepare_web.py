@@ -347,6 +347,20 @@ export async function fastSummary(location){return (await scopedOverview(locatio
             err=f"return showDatabaseUnavailable(err, '{grid}');"
             guard=f"return err?.name === 'FRTStaleProductRequest' || !frtPanelIsCurrent('{tab}') ? undefined : showDatabaseUnavailable(err, '{grid}');"
             edit(app_path, err, guard)
+        # An input debounce can finish after the user leaves a loaded panel.
+        # Mark it dirty without clearing/rendering the hidden panel or querying it.
+        for tab,renderer in (
+            ("tab-discounts","renderDiscounts"),("tab-stores","renderNewStores"),
+            ("tab-products","renderNewProducts"),("tab-promos","renderPromotions"),
+            ("tab-global-search","renderGlobalProducts"),
+        ):
+            edit(app_path, f"  setViewLoading('{tab}');",
+                 f"  if(!frtStartPanelQuery('{tab}'))return;\n  setViewLoading('{tab}');")
+            edit(app_path, f"    {renderer}();", f"    {renderer}();\n    APP_STATE.loadedTabs.add('{tab}');")
+        edit(app_path, "    if (sequence !== storeSearchSequence) return;",
+             "    if (sequence !== storeSearchSequence || !frtPanelIsCurrent('tab-stores')) return;")
+        edit(app_path, "    if (sequence === storeSearchSequence) return showDatabaseUnavailable(err, 'new-stores-grid');",
+             "    if (sequence === storeSearchSequence && frtPanelIsCurrent('tab-stores')) return showDatabaseUnavailable(err, 'new-stores-grid');")
         with (web/"app.js").open("a",encoding="utf-8") as app:
             app.write(r'''
 let frtScopeRefresh=null;
@@ -357,9 +371,14 @@ const frtPanelLoads=new Map();
 function frtPanelIsCurrent(tab){
   return APP_STATE.currentTab===tab && frtReadyScope===dashboardScope();
 }
+function frtStartPanelQuery(tab){
+  APP_STATE.loadedTabs.delete(tab);
+  if(frtPanelIsCurrent(tab))return true;
+  frtPanelLoads.delete(tab);
+  return false;
+}
 async function frtLoadShownPanel(){
   const tab=APP_STATE.currentTab;
-  const scope=frtReadyScope;
   if(!frtPanelIsCurrent(tab) || APP_STATE.loadedTabs.has(tab))return;
   if(frtPanelLoads.has(tab))return frtPanelLoads.get(tab);
   const loaders={
@@ -371,10 +390,7 @@ async function frtLoadShownPanel(){
   const task=loaders[tab](1);
   frtPanelLoads.set(tab,task);
   try{
-    const ok=await task;
-    if(ok===true && frtReadyScope===scope && frtPanelLoads.get(tab)===task)
-      APP_STATE.loadedTabs.add(tab);
-    return ok;
+    return await task;
   }finally{
     if(frtPanelLoads.get(tab)===task)frtPanelLoads.delete(tab);
   }
