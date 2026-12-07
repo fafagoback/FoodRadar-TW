@@ -156,7 +156,7 @@ jobs:
           export EXPECTED_BATCH=$(python -c 'import json; print(json.load(open("web/version.json"))["batch"])')
           export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("web/version.json"))["generation"])')
           export EXPECTED_COMMIT="$GITHUB_SHA"
-          BASE_URL=https://fafagoback.github.io/FoodRadar-TW/ SCREENSHOT_DIR=screenshots/test node frt/tests/pages_live_smoke.cjs
+          CHECK_ROUTE_FALLBACK=true BASE_URL=https://fafagoback.github.io/FoodRadar-TW/ SCREENSHOT_DIR=screenshots/test node frt/tests/pages_live_smoke.cjs
       - name: 將已部署的 main 網站發布 release
         if: ${{ steps.sql_ready.outputs.ready == 'true' && inputs.promote_release == true }}
         run: |

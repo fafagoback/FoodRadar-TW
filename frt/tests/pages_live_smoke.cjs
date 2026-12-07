@@ -82,7 +82,39 @@ async function main(){
   await page.waitForFunction(()=>document.getElementById('frt-load-status')?.textContent==='讀取完成',null,{timeout:180000});
   if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Storage-blocked search reloaded document');
   if(await page.evaluate(()=>APP_STATE.locationFilter.latitude)!==25.034)throw Error('Storage-blocked coordinates were not applied');
-  const report={status:'PASS',url:BASE,batch:EXPECTED,generation:GENERATION,version,visible_products:products,observed,hf,errors};
+  let routeFallback=null;
+  // Real deployed website and actual SB data, with only the route endpoint
+  // blocked in an isolated browser. No mocked SQL responses or database writes.
+  if(process.env.CHECK_ROUTE_FALLBACK==='true'&&version.rotation_reader==='dual-v1'){
+   const backup=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1,locale:'zh-TW'});
+   let blocked=0;
+   const realReads=[];
+   try{
+    backup.on('response',async r=>{
+     if(!r.url().includes('/rest/v1/rpc/frt_catalog_read_rpc')||r.request().method()!=='POST')return;
+     try{const q=r.request().postDataJSON(),j=await r.json();realReads.push({method:q.method,ok:r.ok(),generation:j.generation});}catch(_){}
+    });
+    await backup.route('**/rest/v1/rpc/frt_catalog_route_rpc',route=>{blocked++;return route.abort('failed');});
+    await backup.goto(BASE+'?route-fallback='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
+    await backup.locator('#frt-manual-toggle').click();
+    await backup.locator('#frt-lat').fill('25.033');
+    await backup.locator('#frt-lon').fill('121.5654');
+    await backup.locator('#frt-radius').fill('5');
+    await backup.locator('#frt-search-location').click();
+    await backup.waitForFunction(()=>window.__FRT_SQL_RELEASE__?.route_recovery===true&&document.getElementById('frt-load-status')?.textContent==='讀取完成',null,{timeout:180000});
+    await backup.locator('#btn-global-search').click();
+    await backup.locator('#global-search-input').fill('雞');
+    const result=backup.locator('#global-products-grid tr:has(button[data-action="history"])');
+    await result.first().waitFor({state:'visible',timeout:180000});
+    const release=await backup.evaluate(()=>window.__FRT_SQL_RELEASE__);
+    if(!blocked||release.generation!==GENERATION||(PROJECT&&release.project_ref!==PROJECT)||release.sha256!==version.db_sha256)throw Error('Invalid backup route receipt');
+    if(!realReads.some(r=>r.method==='searchProductsPage'&&r.ok&&r.generation===GENERATION))throw Error('No real backup SQL product response');
+    routeFallback={status:'PASS',blocked,release,visible_products:await result.count(),realReads};
+    await backup.screenshot({path:DIR+'/route-fallback.png',fullPage:true});
+   }catch(error){await backup.screenshot({path:DIR+'/route-fallback-failed.png',fullPage:true}).catch(()=>{});throw error;}
+   finally{await backup.close();}
+  }
+  const report={status:'PASS',url:BASE,batch:EXPECTED,generation:GENERATION,version,visible_products:products,observed,hf,errors,routeFallback};
   await fs.writeFile(DIR+'/report.json',JSON.stringify(report,null,2));
   console.log('FRT_REAL_PAGES_BROWSER_ACCEPTANCE='+JSON.stringify(report));
  }catch(error){await page.screenshot({path:DIR+'/failed.png',fullPage:true}).catch(()=>{});await fs.writeFile(DIR+'/report.json',JSON.stringify({status:'FAIL',url:BASE,error:String(error),observed,hf,errors},null,2));throw error;}
