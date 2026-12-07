@@ -179,7 +179,7 @@ jobs:
           export EXPECTED_COMMIT=$(git ls-remote origin refs/heads/release | cut -f1)
           BASE_URL=https://discount.monsterport.com/ SCREENSHOT_DIR=screenshots/production node frt/tests/pages_live_smoke.cjs
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.sql_ready.outputs.ready == 'true' }}
+        if: ${{ !cancelled() && steps.sql_ready.outputs.ready == 'true' }}
         with:
           name: frt-live-sql-acceptance
           path: screenshots
