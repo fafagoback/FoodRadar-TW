@@ -361,7 +361,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@f6ddb8723772e561e7e6260c4b39bc9feaa4d819
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@7cb7c74fab34c02dece552b1b4bf10e3fe22fa2d
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -451,7 +451,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@f6ddb8723772e561e7e6260c4b39bc9feaa4d819
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@7cb7c74fab34c02dece552b1b4bf10e3fe22fa2d
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -502,6 +502,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --source-run "${FR_POOL_RESUME_RUN:-$GITHUB_RUN_ID}"
+      - name: 最終核對已上傳但尚未確認的爬蟲成果
+        if: ${{ steps.original_raw.outputs.found != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: python -m runner_pool.recovery_plan --phase crawl --pool data/pool.sqlite
       - name: 串流驗證工作機 ZIP 並直接合併上傳 HF Raw
         if: ${{ steps.original_raw.outputs.found != 'true' }}
         env:
@@ -896,7 +902,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@f6ddb8723772e561e7e6260c4b39bc9feaa4d819
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@7cb7c74fab34c02dece552b1b4bf10e3fe22fa2d
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -998,7 +1004,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@f6ddb8723772e561e7e6260c4b39bc9feaa4d819
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@7cb7c74fab34c02dece552b1b4bf10e3fe22fa2d
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -1056,6 +1062,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --source-run "${{ inputs.mode == 'resume_db16' && inputs.source_run_id || github.run_id }}"
+      - name: 最終核對本 Run 已上傳但尚未確認的 DB 成果
+        if: ${{ inputs.mode != 'resume_db16' }}
+        env:
+          PYTHONPATH: src
+        run: python -m runner_pool.recovery_plan --phase db --pool data/pool.sqlite
       - name: 核對完整且持久化的店家登記（接續或有工作機失敗）
         if: ${{ inputs.mode == 'resume_db16' || needs.db_workers.result == 'failure' || needs.db_recovery_workers.result == 'failure' }}
         timeout-minutes: 5
