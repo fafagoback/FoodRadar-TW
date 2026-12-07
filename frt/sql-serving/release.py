@@ -3,7 +3,7 @@ import argparse,io,json,os,shutil,sys,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/"src"),str(ROOT/"src/fr_db"),str(ROOT/"scripts")]
-from compact_direct import open_collection
+from direct_state import StateCollection
 from state_pack import read_index
 from hf_index import digest,upload_verified
 from price_retention import retention_cutoff
@@ -21,16 +21,16 @@ def read_pointer(api,rev):
 def sb_version():
     from state_recovery import active_version
     return active_version()
-def release(working,plan,directory):
-    if not working.is_file():raise FileNotFoundError(working)
+def release(verified,plan,directory):
+    if not verified.is_dir():raise FileNotFoundError(verified)
     if directory.exists() and any(directory.iterdir()):raise ValueError("Release directory already used")
     directory.mkdir(parents=True,exist_ok=True)
     sd=directory/"state";sd.mkdir()
     for n in ("stores.pack.zst","stores.index.json.zst"):
-        shutil.copyfile(working.parent/"state"/n,sd/n)
+        os.link(verified/"state"/n,sd/n)
     index=read_index((sd/"stores.index.json.zst").read_bytes())
-    worker_report=json.loads((working.parent/"report.json").read_text())
-    state=open_collection([working])
+    worker_report=json.loads((verified/"report.json").read_text())
+    state=StateCollection(verified/"state",plan)
     try:
         if state.meta.get("latest_batch")!=plan["batch_id"] or state.meta.get("price_history_cutoff")!=retention_cutoff(datetime.fromisoformat(plan["retention_at"])):
             raise ValueError("Worker retention/provenance mismatch")
@@ -83,5 +83,5 @@ def release(working,plan,directory):
     finally:
         if state is not None:state.close()
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--working-db",type=Path,required=True);p.add_argument("--plan",type=Path,required=True);p.add_argument("--output",type=Path,required=True)
-    a=p.parse_args();release(a.working_db,json.loads(a.plan.read_text()),a.output)
+    p=argparse.ArgumentParser();p.add_argument("--verified-dir",type=Path,required=True);p.add_argument("--plan",type=Path,required=True);p.add_argument("--output",type=Path,required=True)
+    a=p.parse_args();release(a.verified_dir,json.loads(a.plan.read_text()),a.output)

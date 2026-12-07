@@ -1083,28 +1083,28 @@ jobs:
           batch=json.loads(Path("data/frt-db-plan.json").read_text())["batch_id"]
           print("FRT_DB16_EARLY_PREFLIGHT="+json.dumps(preflight_candidate_batch(batch)),flush=True)
           PYCODE
-      - name: 限流下載本 Run DB 成果（4 並行）
+      - name: 限流下載本 Run DB 成果（15 並行）
         if: ${{ inputs.mode != 'resume_db16' }}
         timeout-minutes: 100
         env:
           GH_TOKEN: ${{ github.token }}
           ALLOW_EMPTY: ${{ inputs.mode == 'resume' && '--allow-empty' || '' }}
-        run: python src/fr_db/download_db_artifacts.py --run-id "$GITHUB_RUN_ID" --output data/db-artifacts $ALLOW_EMPTY
-      - name: 限流下載舊 Run DB 成果（4 並行，退避重試）
+        run: python frt/sql-serving/download_workers.py --run-id "$GITHUB_RUN_ID" --output data/db-artifacts $ALLOW_EMPTY
+      - name: 限流下載舊 Run DB 成果（15 並行，退避重試）
         if: ${{ inputs.mode == 'resume' || inputs.mode == 'resume_db16' }}
         timeout-minutes: 100
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ inputs.source_run_id }}
-        run: python src/fr_db/download_db_artifacts.py --run-id "$SOURCE" --output data/db-artifacts
-      - name: 逐筆驗證店家、商品、歷史、SHA；不重算 Raw/價格/ABA
-        env:
-          FR_DB_COMPACT_REGISTRY: '1'
-        run: python src/fr_db/db_16.py
+        run: python frt/sql-serving/download_workers.py --run-id "$SOURCE" --output data/db-artifacts
+      - name: 平行驗證及直接合併店家 State（不重算價格、不建立 SQLite）
+        run: python frt/sql-serving/direct_db16.py
       - name: 清除已驗證且已合併的工作機本機暫存
         run: |
           set -euo pipefail
-          test -s data/db16/working.sqlite
+          test -s data/db16/state/stores.pack.zst
+          test -s data/db16/state/stores.index.json.zst
+          test -s data/db16/state/verified.json.zst
           test -s data/db16/report.json
           rm -rf -- data/db-artifacts
           df -h .
@@ -1114,10 +1114,10 @@ jobs:
           node-version: '22'
       - name: 安裝本機 PostgreSQL 容量實測驅動
         run: python -m pip install 'psycopg[binary]==3.2.9'
-      - name: DB16 全量本機容量實測後發布 SB（不建立網站 SQLite、不上傳 HF DB）
+      - name: DB16 直接從 State 建立 SQL 並實測容量後發布 SB（不建立中間 SQLite）
         run: |
           set -euo pipefail
-          python frt/sql-serving/release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
+          python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release
           cp data/db16/report.json data/frt-release/db16-report.json
       - name: 保存本階段成果
         uses: actions/upload-artifact@v4

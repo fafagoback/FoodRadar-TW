@@ -1,0 +1,280 @@
+"""DB16: validate committed store frames and build State directly, without SQLite."""
+from __future__ import annotations
+import argparse
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "src/fr_db")]
+import zstandard as zstd
+from compact_checkpoint import KINDS, OMITTED
+from db_16 import artifact_registry
+from db_task_pool import DBTaskPool
+from pool_identity import identity
+from price_retention import retention_cutoff
+from release_policy import require_failure_budget
+from state_pack import FORMAT, load_shop
+
+FIELDS = ("product_name", "category", "description")
+TW = timezone(timedelta(hours=8))
+DOWNLOAD_WORKERS = 15
+# Large-shop JSON parsing is CPU/RAM-bound; don't run fifteen decoders on four cores.
+VALIDATION_WORKERS = min(15, max(1, os.cpu_count() or 1))
+
+
+def validate_shop(sid, shop):
+    store, products, quotes = shop
+    if store["store_uuid"] != sid:
+        raise ValueError("Cross-store header")
+    ids = set()
+    sc = set(store) - {"store_uuid", "state_hash"}
+    pc = set()
+    tokens = {k: set() for k in FIELDS}
+    for product in products:
+        pid = product["product_uuid"]
+        if not pid or pid in ids or product["store_uuid"] != sid:
+            raise ValueError("Cross-store or duplicate SKU")
+        ids.add(pid)
+        columns = set(product) - OMITTED
+        if pc and pc != columns:
+            raise ValueError("Inconsistent product schema")
+        pc = columns
+        for key in FIELDS:
+            value = product.get(key)
+            if isinstance(value, str):
+                tokens[key].add(value)
+        catalog = json.loads(product.get("catalog_web") or "{}")
+        if not isinstance(catalog, dict) or "image_url" in catalog:
+            raise ValueError("Worker catalog is not normalized")
+    keys, observations = set(), set()
+    for q in quotes:
+        batch, store_id, pid, at, menu, kind, buy, free, received, original, payable, _ = q
+        if store_id != sid or pid not in ids or kind not in KINDS or menu <= 0 or received <= 0:
+            raise ValueError("Invalid store price observation")
+        if (batch, pid) in observations:
+            raise ValueError("Duplicate store price observation")
+        observations.add((batch, pid))
+        keys.add((batch, at))
+    return sc, pc, tokens, keys
+
+
+def scan_artifact(path, expected, cutoff, selected):
+    artifact = path.name
+    counts = Counter()
+    by_batch = {batch: Counter() for batch in selected}
+    seen, frames, keys = set(), [], set()
+    tokens = {k: set() for k in FIELDS}
+    sc, pc = set(), set()
+    source = path / "state.frames.zst"
+    with source.open("rb") as frame_fp, (path / "stores.jsonl.zst").open("rb") as record_fp:
+        length = source.stat().st_size
+        with zstd.ZstdDecompressor().stream_reader(record_fp) as stream:
+            with io.TextIOWrapper(stream, encoding="utf-8") as records:
+                for line in records:
+                    record = json.loads(line)
+                    sid = record["store_uuid"]
+                    if sid not in expected:
+                        # Stale/uncommitted recovery records are not published.
+                        continue
+                    if sid in seen or hashlib.sha256(line.encode("utf-8")).hexdigest() != expected[sid]:
+                        raise ValueError("Duplicate or corrupted committed record: " + sid)
+                    retention = record.get("retention") or {}
+                    if retention.get("cutoff") != cutoff or "frame" not in record or "shop" in record:
+                        raise ValueError("Missing normalized worker retention proof")
+                    counts["retired_observations"] += int(retention["removed_observations"])
+                    for k, v in retention["lifecycle"].items():
+                        counts[k] += int(v)
+                    if record["frame"] is not None:
+                        offset, size, sha, compressed_sha = record["frame"]
+                        if offset < 0 or size <= 0 or offset + size > length:
+                            raise ValueError("Invalid worker frame range")
+                        frame_fp.seek(offset)
+                        frame = frame_fp.read(size)
+                        if len(frame) != size or hashlib.sha256(frame).hexdigest() != compressed_sha:
+                            raise ValueError("Corrupted worker State frame")
+                        shop = load_shop(sid, {sid: [0, size, sha]}, lambda a, b: frame[a:a+b])
+                        s_cols, p_cols, local_tokens, local_keys = validate_shop(sid, shop)
+                        if (sc and sc != s_cols) or (pc and p_cols and pc != p_cols):
+                            raise ValueError("Inconsistent committed State schema")
+                        sc.update(s_cols)
+                        pc.update(p_cols)
+                        for k in FIELDS:
+                            tokens[k].update(local_tokens[k])
+                        keys.update(local_keys)
+                        frames.append((sid, offset, size, sha, compressed_sha))
+                        counts["stores"] += 1
+                        counts["products"] += len(shop[1])
+                        counts["history_prices"] += len(shop[2])
+                    else:
+                        counts["excluded_no_history"] += 1
+                    for batch, values in record.get("counts", {}).items():
+                        if batch not in by_batch:
+                            raise ValueError("Unknown historical batch")
+                        by_batch[batch].update(values)
+                    seen.add(sid)
+    if seen != set(expected):
+        raise ValueError("Committed artifact store roster incomplete: " + artifact)
+    return source, frames, counts, by_batch, sc, pc, tokens, keys
+
+
+def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORKERS):
+    if not 1 <= workers <= 15:
+        raise ValueError("Invalid DB16 parallelism")
+    started = time.monotonic()
+    expected, groups = set(), defaultdict(dict)
+    for row in registry:
+        sid = row["store_uuid"]
+        meta = row.get("result") or {}
+        if (row["status"] != "completed" or sid in expected or not meta.get("artifact")
+                or not meta.get("sha256") or Path(meta["artifact"]).name != meta["artifact"]
+                or not meta["artifact"].startswith("frt-db-output-")):
+            raise ValueError("Invalid or duplicate committed DB registry")
+        expected.add(sid)
+        groups[meta["artifact"]][sid] = meta["sha256"]
+    if expected != set(plan["weights"]) or len(expected) != plan["stores"]:
+        raise ValueError("Committed DB registry differs from plan")
+    cutoff = retention_cutoff(datetime.fromisoformat(plan["retention_at"]))
+    selected = plan["selected_batches"]
+    output.mkdir(parents=True, exist_ok=False)
+    sd = output / "state"
+    sd.mkdir()
+    counts, by_batch = Counter(), {batch: Counter() for batch in selected}
+    index, copy_jobs, tokens, keys = {}, [], {k: set() for k in FIELDS}, set()
+    sc, pc, cursor, verified = set(), set(), 0, 0
+
+    def scan(name):
+        return scan_artifact(directory / name, groups[name], cutoff, selected)
+
+    names = sorted(groups)
+    # Keep at most one wave of results in memory; raw JSON is released per store.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for start in range(0, len(names), workers):
+            for source, frames, local, batch_counts, s_cols, p_cols, ts, ks in pool.map(scan, names[start:start+workers]):
+                if (sc and s_cols and sc != s_cols) or (pc and p_cols and pc != p_cols):
+                    raise ValueError("Cross-worker schema mismatch")
+                sc.update(s_cols)
+                pc.update(p_cols)
+                counts.update(local)
+                for batch, counter in batch_counts.items():
+                    by_batch[batch].update(counter)
+                for key in FIELDS:
+                    tokens[key].update(ts[key])
+                keys.update(ks)
+                jobs = []
+                for sid, offset, size, sha, compressed_sha in frames:
+                    if sid in index:
+                        raise ValueError("Duplicate State across workers")
+                    index[sid] = [cursor, size, sha]
+                    jobs.append((offset, size, cursor, compressed_sha))
+                    cursor += size
+                copy_jobs.append((source, jobs))
+                verified += len(frames) + local["excluded_no_history"]
+            print(f"DB16 店家驗證：{verified:,}/{len(expected):,}；壓縮成果 {cursor/1048576:,.2f} MiB", flush=True)
+    if verified != len(expected) or len(index) != counts["stores"]:
+        raise ValueError("Verified State store inventory mismatch")
+    previous = plan.get("previous") or {}
+    metadata = dict(previous.get("metadata") or {})
+    batches = list(previous.get("batches") or [])
+    for batch in selected:
+        when = datetime.strptime(batch, "%Y%m%d%H%M%S").replace(tzinfo=TW).isoformat()
+        cnt = by_batch[batch]
+        batches.append([batch, when, cnt["stores"], cnt["products"],
+                        cnt["fallback_stores"], cnt["fallback_products"]])
+    for batch, expected_count in plan.get("batch_stores", {}).items():
+        cnt = by_batch[batch]
+        if cnt["_task"] != expected_count or cnt["_observed"] + cnt["_excluded"] != expected_count:
+            raise ValueError("Verified Raw store accounting differs")
+        require_failure_budget(cnt["_excluded"], expected_count)
+        total = cnt["_observed"]
+        if not total or (total >= 50 and cnt["_menu"] == 0):
+            raise ValueError("Unusable verified menu batch")
+        if total >= 100 and 9 <= int(batch[8:10]) <= 22 and cnt["_valid"]*20 < total and cnt["_banner"]*10 >= total*9 and cnt["_menu"]*10 < total:
+            raise ValueError("Suspected broken delivery-location capture")
+    metadata.update(latest_batch=plan["batch_id"], raw_source="Raw/",
+                    raw_snapshot_count=str(len(batches)), history_retention_days="60",
+                    price_history_cutoff=cutoff, price_history_retention_days="60")
+    pack = sd / "stores.pack.zst"
+    # Disjoint offsets permit true simultaneous writes. No recompression, no SQLite.
+    with pack.open("xb") as fp:
+        fd = fp.fileno()
+        os.ftruncate(fd, cursor)
+
+        def copy(job):
+            source, ranges = job
+            with source.open("rb") as src:
+                for offset, size, dest, sha in ranges:
+                    src.seek(offset)
+                    left, written = size, 0
+                    digest = hashlib.sha256()
+                    while left:
+                        data = src.read(min(left, 1024*1024))
+                        if not data:
+                            raise ValueError("Truncated verified frame")
+                        left -= len(data)
+                        digest.update(data)
+                        view = memoryview(data)
+                        while view:
+                            n = os.pwrite(fd, view, dest + written)
+                            if n <= 0:
+                                raise OSError("Incomplete positional State write")
+                            written += n
+                            view = view[n:]
+                    if digest.hexdigest() != sha or written != size:
+                        raise ValueError("State frame changed after verification")
+        with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+            for _ in pool.map(copy, copy_jobs):
+                pass
+    if pack.stat().st_size != cursor:
+        raise ValueError("Final State pack length mismatch")
+    encoder = zstd.ZstdCompressor(level=12)
+    def write_zst(path, value):
+        # Stream JSON so a large token dictionary never needs one extra full copy.
+        with path.open("xb") as out, encoder.stream_writer(out, closefd=False) as writer:
+            for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(value):
+                writer.write(chunk.encode("utf-8"))
+    # read_index uses one-shot decompress, so its existing content-size contract stays intact.
+    (sd/"stores.index.json.zst").write_bytes(encoder.compress(json.dumps(
+        {"format": FORMAT, "stores": index}, separators=(",", ":")).encode()))
+    report = {**dict(counts), "verified_tasks": verified, "artifacts": len(names),
+              "state_pack_bytes": cursor, "working_sqlite_bytes": 0,
+              "validation_workers": workers, "merge_workers": DOWNLOAD_WORKERS,
+              "run_seconds": round(time.monotonic()-started, 3)}
+    manifest = {"format": "frt-db16-verified-state-v1", "source_run_id": plan["source_run_id"],
+                "metadata": metadata, "batches": batches, "store_columns": sorted(sc),
+                "product_columns": sorted(pc), "tokens": {k: sorted(v) for k,v in tokens.items()},
+                "batch_keys": sorted(keys, key=lambda k: (k[1], k[0])),
+                "counts": {"stores": counts["stores"], "products": counts["products"],
+                           "observations": counts["history_prices"]}}
+    write_zst(sd/"verified.json.zst", manifest)
+    (output/"report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    print(f"DB16 完成：{verified:,} 間已驗證；{workers} 路驗證、15 路平行合併；未建立 SQLite", flush=True)
+    return report
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--plan", type=Path, default=ROOT/"data/frt-db-plan.json")
+    p.add_argument("--artifacts", type=Path, default=ROOT/"data/db-artifacts")
+    p.add_argument("--output", type=Path, default=ROOT/"data/db16")
+    a = p.parse_args()
+    plan = json.loads(a.plan.read_text())
+    if plan["source_run_id"] != identity(plan)[0]:
+        raise ValueError("DB16 source identity mismatch")
+    pool = DBTaskPool(plan=plan)
+    status = pool.status()
+    if status.get("completed") != plan["stores"] or any(v for k,v in status.items() if k != "completed"):
+        raise RuntimeError("DB16 pool not fully committed")
+    rows = artifact_registry(a.artifacts, pool, plan)
+    merge_verified(a.artifacts, rows, a.output, plan)
+
+
+if __name__ == "__main__":
+    main()
