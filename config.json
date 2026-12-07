@@ -1,5 +1,5 @@
 {
-  "fr_core_sha": "b3f9a7d093ebcea349a6c4c1e71c8751dc9b6584",
+  "fr_core_sha": "5d422818d8c68d360eab2716da079835a20d3d6b",
   "scan_points_csv": "data/seeds/taiwan_scan_points_3km_land_only.csv",
   "hf_repo_id": "hub-google/Foodradar-TW",
   "hf_folder": "Raw",

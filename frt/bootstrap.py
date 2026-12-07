@@ -142,37 +142,7 @@ def main():
             ),
         ])
 
-        # Legacy RPC adapter is retained for offline compatibility tests only.
-        shutil.copy2(ROOT / "frt/pool_rpc.py", ROOT / "src/frt_pool_rpc.py")
-        replace_file("src/sb_task_pool.py", [
-            ('from oidc_rpc import OIDCRpcClient', 'from oidc_rpc import OIDCRpcClient\nfrom frt_pool_rpc import ENDPOINT as FRT_POOL_RPC_ENDPOINT'),
-            ('return "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/" + endpoint, audience',
-             'return FRT_POOL_RPC_ENDPOINT, audience'),
-        ])
-        replace_file("src/db_task_pool.py", [
-            ('ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/foodradar-db-pool"',
-             'from frt_pool_rpc import ENDPOINT'),
-        ])
-        replace_file("src/oidc_rpc.py", [
-            ('payload = {"op": op, "args": args}',
-             'from frt_pool_rpc import ENDPOINT, PHASE, PUBLISHABLE_KEY\n'
-             '        payload = {"op": op, "args": args}\n'
-             '        if self.endpoint == ENDPOINT:\n'
-             '            payload["phase"] = PHASE[self.audience]'),
-            ('                    try:\n                        if self.send_json:',
-             '                    if self.endpoint == ENDPOINT:\n'
-             '                        headers["apikey"] = PUBLISHABLE_KEY\n'
-             '                    try:\n                        if self.send_json:'),
-        ])
-        replace_file("scripts/fr_clear_task_pool.py", [
-            ('ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/fr-task-pool-clear"',
-             'from frt_pool_rpc import ENDPOINT, PUBLISHABLE_KEY'),
-            ('foodradar:task-pool-clear', 'foodradar-tw:task-pool-clear'),
-            ('"Content-Type": "application/json",\n    }, b"{}")',
-             '"Content-Type": "application/json",\n'
-             '        "apikey": PUBLISHABLE_KEY,\n'
-             '    }, b\'{"phase":"clear","op":"clear","args":{}}\')'),
-        ])
+        # Shared FR runner transport is used unchanged. No project-specific remote pool adapter.
         replace_file("src/export_static_snapshots.py", [
             ("hub-google/UberEat", settings["hf_repo_id"]),
         ])
