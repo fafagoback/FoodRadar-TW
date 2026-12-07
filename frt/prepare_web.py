@@ -358,15 +358,22 @@ function frtTrapHistoryTab(event){
         shutil.copy2(ROOT/"frt/sql-serving/catalog-client.js",web/"frt-sql-client.js")
         edit(web/"app.js","'./catalog-v10-client.js'","'./frt-sql-client.js'")
         app_path=web/"app.js"
-        # The overview publishes counts; each product page is requested only by
-        # the active panel. Keep the exact custom discount count without cards.
-        edit(app_path, "    if (!defaultDiscountFilter && await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;", """    const exactDiscountCount = defaultDiscountFilter ? summary.deals : await client.discountCount({
-      keyword: APP_STATE.filters.discountSearch.trim(),
-      minDiscount: APP_STATE.filters.discountMinPct,
-      minSavings: APP_STATE.filters.discountMinSavings,
-      location: APP_STATE.locationFilter
-    });""")
-        edit(app_path, "Number(defaultDiscountFilter ? summary.deals : APP_STATE.discountsTotal)", "Number(exactDiscountCount)")
+        # The card describes the geographic overview, not one tab's filter.
+        # Its total and maximum must come from the same scoped overview response.
+        edit(app_path, """    const defaultDiscountFilter = !APP_STATE.filters.discountSearch.trim() && Number(APP_STATE.filters.discountMinPct) === 30 && Number(APP_STATE.filters.discountMinSavings) === 0;
+    if (!defaultDiscountFilter && await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;
+    if (scope !== dashboardScope()) return false;
+""", "")
+        edit(app_path, "Number(defaultDiscountFilter ? summary.deals : APP_STATE.discountsTotal)", "Number(summary.deals || 0)")
+        edit(app_path, """  const statMaxSavingsEl = document.getElementById('stat-max-savings');
+  if (statMaxSavingsEl && items.length > 0) {
+    const maxSavings = Number(APP_STATE.stats?.max_savings_twd || 0);
+    statMaxSavingsEl.textContent = maxSavings > 0 ? `現省最高 ${window.UBER_DATA_CONTRACT.unitMoney(maxSavings)}` : '暫無資料';
+  }
+
+""", "")
+        edit(app_path, "stats.max_savings_twd > 0 ? `現省最高 $${stats.max_savings_twd}`",
+             "stats.max_savings_twd > 0 ? `現省最高 ${window.UBER_DATA_CONTRACT.unitMoney(stats.max_savings_twd)}`")
         edit(app_path, """    // All statistics are published together. Default counts are precomputed; only product details remain.
     if (defaultDiscountFilter && await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;
     if (scope !== dashboardScope()) return false;
