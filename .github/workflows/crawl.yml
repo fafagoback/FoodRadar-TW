@@ -508,25 +508,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PYTHONPATH: src
         run: python -m runner_pool.recovery_plan --phase crawl --pool data/pool.sqlite
-      - name: 檢查兩輪工作機是否仍有未完成的爬蟲任務
-        id: crawl_recovery_request
-        if: ${{ steps.original_raw.outputs.found != 'true' && inputs.mode != 'resume' }}
-        env:
-          PYTHONPATH: src
-        run: python frt/pool_retry.py mark --phase crawl --pool data/pool.sqlite
-      - name: 保存原 Run 自動續跑憑證
-        if: ${{ steps.crawl_recovery_request.outputs.retry == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: frt-pool-retry-${{ github.run_attempt }}-crawl
-          path: data/pool-retry.json
-          retention-days: 7
-          if-no-files-found: error
-      - name: 停止本次不完整發布，交由事件式原 Run 接續
-        if: ${{ steps.crawl_recovery_request.outputs.retry == 'true' }}
-        run: |
-          echo "::error::工作池仍有未完成任務，保留原 Run 已完成成果，等待事件式接手"
-          exit 1
       - name: 串流驗證工作機 ZIP 並直接合併上傳 HF Raw
         if: ${{ steps.original_raw.outputs.found != 'true' }}
         env:
@@ -1086,25 +1067,6 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m runner_pool.recovery_plan --phase db --pool data/pool.sqlite
-      - name: 檢查兩輪工作機是否仍有未完成的 DB任務
-        id: db_recovery_request
-        if: ${{ inputs.mode != 'resume_db16' }}
-        env:
-          PYTHONPATH: src
-        run: python frt/pool_retry.py mark --phase db --pool data/pool.sqlite
-      - name: 保存原 Run 自動續跑憑證
-        if: ${{ steps.db_recovery_request.outputs.retry == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: frt-pool-retry-${{ github.run_attempt }}-db
-          path: data/pool-retry.json
-          retention-days: 7
-          if-no-files-found: error
-      - name: 停止本次不完整發布，交由事件式原 Run 接續
-        if: ${{ steps.db_recovery_request.outputs.retry == 'true' }}
-        run: |
-          echo "::error::工作池仍有未完成任務，保留原 Run 已完成成果，等待事件式接手"
-          exit 1
       - name: 核對完整且持久化的店家登記（接續或有工作機失敗）
         if: ${{ inputs.mode == 'resume_db16' || needs.db_workers.result == 'failure' || needs.db_recovery_workers.result == 'failure' }}
         timeout-minutes: 5
