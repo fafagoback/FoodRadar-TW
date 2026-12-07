@@ -6,6 +6,7 @@ coordinate grid, the small national discovery adapter and environment values.
 No FR source files are committed to FRT.
 """
 import csv
+import hashlib
 import json
 import os
 import re
@@ -17,7 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CFG = ROOT / "config.json"
 ORIGIN = "https://github.com/fafagoback/FoodRadar.git"
-EXPECTED_POINTS = 1558
+EXPECTED_POINTS = 1694
+EXPECTED_COORDINATES_SHA256 = "b2f6fadb420dc25982b8c95b2ce4d6cd43c4028173719b5797bbf728c588158c"
+EXPECTED_COUNTIES = set("台北市 新北市 基隆市 桃園市 新竹市 新竹縣 苗栗縣 台中市 彰化縣 南投縣 雲林縣 嘉義市 嘉義縣 台南市 高雄市 屏東縣 宜蘭縣 花蓮縣 台東縣 澎湖縣 金門縣 連江縣".split())
 FRT_CURRENT_CONTRACT_DIGEST = "03188ab6f4d72fe17ff7aa556202aa4e9832aa77387d8f004c6df4010b13bdbb"
 FRT_PRIOR_CHECKPOINT_DIGESTS = (
     "2d1aa8346acc8190b8fa5b4a8fb9dca1f9a0d931f51bfe72e4e627fb5d61a174",
@@ -30,20 +33,33 @@ def points_from_ue_csv(path):
     with open(path, newline="", encoding="utf-8-sig") as stream:
         records = list(csv.DictReader(stream))
     if len(records) != EXPECTED_POINTS:
-        raise ValueError(f"Original UE scan grid must contain {EXPECTED_POINTS} rows; got {len(records)}")
+        raise ValueError(f"UE scan grid must contain {EXPECTED_POINTS} rows; got {len(records)}")
     result = []
-    ids = set()
-    for row in records:
+    coordinates = set()
+    coordinate_digest = hashlib.sha256()
+    for index, row in enumerate(records, start=100001):
         ident = str(int(row["id"]))
-        if ident in ids:
-            raise ValueError(f"Duplicate UE coordinate ID {ident}")
-        ids.add(ident)
+        if ident != str(index):
+            raise ValueError(f"Unexpected v2 UE coordinate ID {ident}")
+        lat, lon = float(row["latitude"]), float(row["longitude"])
+        if not (10 <= lat <= 27 and 114 <= lon <= 125):
+            raise ValueError(f"Invalid Taiwan coordinate {ident}")
+        if (lat, lon) in coordinates:
+            raise ValueError(f"Duplicate UE coordinate {ident}")
+        if row["radius_km"] != "3" or row["is_on_land"].upper() != "TRUE":
+            raise ValueError(f"Invalid land-only scan point {ident}")
+        coordinates.add((lat, lon))
+        coordinate_digest.update(f"{lat:.8f},{lon:.8f}\n".encode("ascii"))
         result.append({
             "id": ident,
-            "latitude": float(row["latitude"]),
-            "longitude": float(row["longitude"]),
+            "latitude": lat,
+            "longitude": lon,
             "county": row["county"],
         })
+    if coordinate_digest.hexdigest() != EXPECTED_COORDINATES_SHA256:
+        raise ValueError("UE scan grid differs from the reviewed 1,694-point coverage model")
+    if {p["county"] for p in result} != EXPECTED_COUNTIES:
+        raise ValueError("UE scan grid must include all 22 counties")
     return result
 
 
@@ -239,6 +255,7 @@ def main():
             hf_folder=settings["hf_folder"],
             discovery_scope="custom",
             discovery_points=points,
+            discovery_expected_points=len(points),
             max_pages=0,
             hf_raw_retention_days=settings["hf_raw_retention_days"],
         )

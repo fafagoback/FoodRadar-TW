@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Only FRT addition to FR: scan the original UE points using FR Feed API.
+"""Only FRT addition to FR: scan the reviewed nationwide UE points using FR Feed API.
 
 The output is the native FR shared-feed-v1 contract. All later tasks and
 algorithms are delegated to unmodified FR modules.
@@ -55,10 +55,16 @@ def identity():
     }
 
 
-def plan(config, root=ROOT):
+def expected_points(config):
     points = get_points(config)
-    if len(points) != 1558:
-        raise ValueError("FRT must scan exactly the 1,558 original UE points")
+    count = config.get("discovery_expected_points")
+    if type(count) is not int or count < 1 or len(points) != count:
+        raise ValueError("FRT nationwide point count differs from the reviewed seed")
+    return points
+
+
+def plan(config, root=ROOT):
+    points = expected_points(config)
     data = {**identity(), "scope": "custom", "points": points, "workers": WORKERS}
     write(root / "data/national-plan.json", data)
     print(f"【掃描計畫】全台 {len(points):,} 個掃描點，分配給 {WORKERS} 台工作機。", flush=True)
@@ -66,7 +72,7 @@ def plan(config, root=ROOT):
     return data
 
 
-def read_plan(root):
+def read_plan(root, config):
     path = root / "data/national-plan.json"
     data = load(path)
     if (
@@ -76,8 +82,8 @@ def read_plan(root):
     ):
         raise ValueError("FRT national plan from wrong run or invalid scope")
     validate_points(data["points"])
-    if len(data["points"]) != 1558:
-        raise ValueError("Wrong number of UE points")
+    if data["points"] != expected_points(config):
+        raise ValueError("UE plan differs from the reviewed coordinates for this run")
     return data, digest(path)
 
 
@@ -92,7 +98,7 @@ def _scan(point, index, config, raw):
 def worker(config, index, root=ROOT):
     if type(index) is not int or not 0 <= index < WORKERS:
         raise ValueError("Invalid FRT discovery worker")
-    source, sha = read_plan(root)
+    source, sha = read_plan(root, config)
     points = source["points"][index::WORKERS]
     base = root / "data/national-worker"
     raw = base / "raw"
@@ -149,7 +155,7 @@ def worker(config, index, root=ROOT):
 
 
 def merge(config, root=ROOT):
-    master, sha = read_plan(root)
+    master, sha = read_plan(root, config)
     points = master["points"]
     parts = root / "data/discovery-parts"
     folder = root / "data/discovery"
