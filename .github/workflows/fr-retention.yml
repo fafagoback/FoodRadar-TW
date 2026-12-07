@@ -1,10 +1,18 @@
 name: FRT 03｜儲存空間清理
-run-name: 'FRT 03｜儲存空間清理｜#${{ github.run_number }}'
+run-name: 'FRT 03｜儲存空間清理｜#${{ github.run_number }}${{ inputs.handoff_id && format(''｜交接 {0}'', inputs.handoff_id) || '''' }}'
 on:
   schedule:
     - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
+      handoff_id:
+        description: '01 交接識別碼（自動流程使用）'
+        type: string
+        required: false
+      parent_crawl_run_id:
+        description: '正在等待 03 的 01 Run ID'
+        type: string
+        required: false
       source_run_id:
         description: '02 網站部署 Run ID（留空為獨立清理）'
         type: string
@@ -36,6 +44,8 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      FR_CLEANUP_PARENT_RUN: ${{ inputs.parent_crawl_run_id || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

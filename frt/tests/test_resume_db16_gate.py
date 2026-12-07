@@ -12,12 +12,15 @@ ROOT = Path(__file__).resolve().parents[2]
 class ResumeDB16Gate(unittest.TestCase):
     def run_gate(self, publish, crawl="false", mode="resume_db16"):
         workflow = yaml.load((ROOT / ".github/workflows/crawl.yml").read_text(), Loader=yaml.BaseLoader)
-        command = workflow["jobs"]["final_gate"]["steps"][0]["run"]
+        command = next(s["run"] for s in workflow["jobs"]["final_gate"]["steps"] if "run" in s)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             gh = root / "gh"
             gh.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$GH_CALLS"\n')
             gh.chmod(0o755)
+            python = root / "python"
+            python.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$GH_CALLS"\n')
+            python.chmod(0o755)
             calls = root / "calls"
             env = {**os.environ, "PATH": str(root) + ":" + os.environ["PATH"],
                    "RUN_MODE": mode, "PLAN": "skipped", "ACTIVE": "",
@@ -32,7 +35,7 @@ class ResumeDB16Gate(unittest.TestCase):
     def test_success_skipped_plan_deploys(self):
         code, calls = self.run_gate("success")
         self.assertEqual(code, 0)
-        self.assertEqual(calls, ["workflow run pages.yml --repo example/repo --ref main -f source_run_id=123"])
+        self.assertEqual(calls, ["frt/pipeline_handoff.py complete"])
 
     def test_success_explicit_crawl(self):
         code, calls = self.run_gate("success", "true")

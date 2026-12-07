@@ -59,6 +59,7 @@ class WorkflowParity(unittest.TestCase):
         gate=merge["if"][3:-2].strip().replace("&&"," and ").replace("||"," or ").replace("!cancelled()","not cancelled()")
         def allowed(recovery,active="true",*,cancelled=False,event="schedule",mode="",seed="success"):
             needs=SimpleNamespace(
+                publication_preflight=SimpleNamespace(result="success"),
                 db_plan=SimpleNamespace(result="success",outputs=SimpleNamespace(active="true")),
                 db_seed=SimpleNamespace(result=seed),
                 db_recovery_plan=SimpleNamespace(result="success",outputs=SimpleNamespace(active=active)),
@@ -140,7 +141,7 @@ class WorkflowParity(unittest.TestCase):
         self.assertEqual(jobs["db_merge"]["concurrency"]["group"],"foodradar-database-publisher")
         self.assertIn("rm -rf -- data/db-artifacts",str(jobs["db_merge"]))
         self.assertNotIn("bulk_input.py",str(jobs))
-        self.assertIn("gh workflow run pages.yml",str(jobs["final_gate"]))
+        self.assertIn("python frt/pipeline_handoff.py complete",str(jobs["final_gate"]))
 
     def test_01_single_store_owns_all_prices_and_aba(self):
         worker=(ROOT/"src/fr_db"/"db_worker.py").read_text(encoding="utf-8")
@@ -178,14 +179,14 @@ class WorkflowParity(unittest.TestCase):
         self.assertIn("retire_live.py",str(retirement["steps"]))
         self.assertIn("actions/deploy-pages@v4",str(jobs["release"]))
         self.assertIn("pages_live_smoke.cjs",str(jobs))
-        self.assertIn("gh workflow run fr-retention.yml",str(jobs["release"]))
+        self.assertIn("gh workflow run fr-retention.yml",str(jobs["retire_old_catalog"]))
         self.assertNotIn("src/fr_db/prepare_release.py",str(pages))
         self.assertNotIn("src/fr_db/hf_cleanup.py",str(pages))
         crawl=load("crawl.yml")
         self.assertNotIn("src/fr_db/prepare_release.py",str(crawl["jobs"]["db_merge"]))
         self.assertNotIn("src/fr_db/publish_release.py",str(crawl["jobs"]["db_merge"]))
         self.assertIn("frt/sql-serving/release.py",str(crawl["jobs"]["db_merge"]))
-        self.assertIn("gh workflow run pages.yml",str(crawl["jobs"]["final_gate"]))
+        self.assertIn("python frt/pipeline_handoff.py complete",str(crawl["jobs"]["final_gate"]))
         self.assertIn("frt/sql-serving/cleanup.py",str(load("fr-retention.yml")))
         builder=(ROOT/"src/fr_db"/"prepare_release.py").read_text(encoding="utf-8")
         self.assertNotIn("prune_price_history(state)",builder)

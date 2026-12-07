@@ -337,10 +337,10 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements-crawl.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: fr-runner-pool-crawl-a${{ github.run_attempt }}-w0-seed
-          path: data
+      - name: 取得本 Run 最新可復原工作池快照
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 0
       - name: 準備端點及備份 Artifact 傳輸
         run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 執行本機 SQLite 動態工作池
@@ -361,7 +361,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@90f9b08c1ba559d081b4e5205980ca0779105e02
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@3f135be9660d3ab59f4234d5fbf637e66591aa3a
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -519,10 +519,28 @@ jobs:
           INGEST_RESULT: ${{ needs.ingest.result }}
         run: python scripts/action_summary.py crawl
 
-  db_plan:
+  publication_preflight:
+    name: 發布前復原舊批次與退役資料庫
     needs: [ingest]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db' || inputs.mode == 'resume_db16'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'huggingface_hub>=0.30,<2' requests
+      - name: 恢復待發布資料並確認已退役 DB 清空
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python frt/pipeline_handoff.py prepare
+
+  db_plan:
+    needs: [ingest, publication_preflight]
     name: 00｜核對 HF Raw 與既有 State（不重新爬取）
-    if: ${{ !cancelled() && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
+    if: ${{ !cancelled() && needs.publication_preflight.result == 'success' && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.plan.outputs.active }}
@@ -544,7 +562,7 @@ jobs:
       - name: 恢復已發布但尚未提交的 HF State（在增量計畫之前）
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python frt/sql-serving/state_recovery.py --resume-ready
+        run: python frt/sql-serving/state_recovery.py
       - name: 核對同一次 01 已封存 HF Raw 的憑證
         if: ${{ inputs.mode != 'replay' && inputs.mode != 'rebuild_db' }}
         uses: actions/download-artifact@v4
@@ -763,10 +781,10 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements-crawl.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: fr-runner-pool-db-a${{ github.run_attempt }}-w0-seed
-          path: data
+      - name: 取得本 Run 最新可復原工作池快照
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --wave 0
       - name: 準備端點及備份 Artifact 傳輸
         run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 執行本機 SQLite 動態工作池
@@ -788,7 +806,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@90f9b08c1ba559d081b4e5205980ca0779105e02
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@3f135be9660d3ab59f4234d5fbf637e66591aa3a
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -862,10 +880,10 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements-crawl.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: fr-runner-pool-db-a${{ github.run_attempt }}-w2-seed
-          path: data
+      - name: 取得本 Run 最新可復原工作池快照
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --wave 2
       - name: 準備端點及備份 Artifact 傳輸
         run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 執行本機 SQLite 動態工作池
@@ -887,7 +905,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@90f9b08c1ba559d081b4e5205980ca0779105e02
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@3f135be9660d3ab59f4234d5fbf637e66591aa3a
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -900,8 +918,8 @@ jobs:
 
   db_merge:
     name: DB 16｜驗收、合併、直接發布 SB
-    needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
+    needs: [publication_preflight, db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
+    if: ${{ !cancelled() && needs.publication_preflight.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -1053,7 +1071,9 @@ jobs:
     needs: [discover_once, ingest, db_plan, db_workers, db_recovery_workers, db_merge]
     if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 135
     steps:
+      - uses: actions/checkout@v4
       - name: 本 Run SQL 驗證及發布成功才進行 Pages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1071,11 +1091,11 @@ jobs:
           if [[ "$RUN_MODE" == resume_db16 ]]; then
             [[ "$PUBLISH" == success ]] || { echo "::error::DB16 接續發布失敗"; exit 1; }
             [[ "$GITHUB_REF_NAME" == main ]] || exit 0
-            gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
+            python frt/pipeline_handoff.py complete
             if [[ "$CRAWL_AFTER_RECOVERY" == true ]]; then
               gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
             fi
-            echo "DB16 接續發布成功，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
+            echo "DB16 接續發布、02 網站、03 清理均完成。" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           [[ "$PLAN" == success ]] || { echo "::error::DB 計畫失敗"; exit 1; }
@@ -1093,7 +1113,7 @@ jobs:
           fi
           [[ "$PUBLISH" == success ]] || { echo "::error::DB16/SQL 發布失敗"; exit 1; }
           [[ "$GITHUB_REF_NAME" == main ]] || exit 0
-          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
-          echo "01 爬蟲+15 台 DB 工作機+DB16+正式 SQL 通過，交接 02 網站。" >> "$GITHUB_STEP_SUMMARY"
+          python frt/pipeline_handoff.py complete
+          echo "01 SQL、02 網站、03 清理均完成。" >> "$GITHUB_STEP_SUMMARY"
 
 
