@@ -261,6 +261,32 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
     edit(web/"app.js", "  initFRTLocation();\n", "  try { initFRTLocation(); } finally { if(typeof frtFinishLocationStartup==='function')frtFinishLocationStartup(); }\n")
+    # A visible submit control makes the shared pager usable on touch keyboards.
+    ui=web/"app-ui.js"
+    edit(ui, """      <div class="flex items-center gap-1 ml-1 text-slate-400">
+        <span>跳至</span>
+        <input type="number" min="1" max="${totalPages}" class="w-12 px-1 py-0.5 text-center font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs" onkeydown="if(event.key==='Enter'){const v=parseInt(this.value);if(v>=1&&v<=${totalPages})${onPageChange}(v);}" placeholder="${currentPage}">
+        <span>頁</span>
+      </div>""", """      <form data-frt-page-jump class="flex items-center gap-1 ml-1 text-slate-500 dark:text-slate-400">
+        <label for="${containerId}-jump-page">跳至</label>
+        <input id="${containerId}-jump-page" aria-label="前往頁碼" type="number" inputmode="numeric" min="1" max="${totalPages}" step="1" required class="w-20 px-1 py-1 text-center font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs" placeholder="${currentPage}">
+        <button type="submit" class="px-2.5 py-1 rounded-lg border border-emerald-700 text-emerald-800 dark:border-emerald-400 dark:text-emerald-300 font-semibold">跳頁</button>
+      </form>""")
+    edit(ui, """  html += `</div></div>`;
+  container.innerHTML = html;
+}""", """  html += `</div></div>`;
+  container.innerHTML = html;
+  const jump=container.querySelector('[data-frt-page-jump]');
+  jump?.addEventListener('submit',event=>{
+    event.preventDefault();
+    const page=jump.querySelector('input').valueAsNumber;
+    if(!Number.isSafeInteger(page)||page<1||page>totalPages||page===currentPage)return;
+    window[onPageChange]?.(page);
+  });
+}""")
+    with (web/"style.css").open("a",encoding="utf-8") as style:
+        style.write("\n@media(max-width:767px) {[data-frt-page-jump] :is(input,button) {min-height:44px}}\n")
+
     # Scope dialog interaction to FRT; fetching/parsing the price history is unchanged.
     history=web/"app-history.js"
     edit(history, "let priceHistorySequence = 0;", """let priceHistorySequence = 0;
