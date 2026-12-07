@@ -72,7 +72,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - uses: actions/download-artifact@v4
+      - name: 取得前階段成果
+        uses: actions/download-artifact@v4
         if: ${{ inputs.source_run_id != '' }}
         with:
           name: frt-publish-report
@@ -139,7 +140,8 @@ jobs:
           artifact_name: frt-sql-${{ github.run_attempt }}
 
 
-      - uses: actions/setup-node@v4
+      - name: 準備 Node.js 執行環境
+        uses: actions/setup-node@v4
         if: ${{ steps.sql_ready.outputs.ready == 'true' }}
         with:
           node-version: '22'
@@ -164,7 +166,7 @@ jobs:
           git fetch origin release
           old=$(git rev-parse origin/release)
           if [[ "$(git rev-parse "$old^{tree}")" == "$(git rev-parse "$GITHUB_SHA^{tree}")" ]]; then
-            echo "release already matches verified main"; exit 0
+            echo "正式分支與已驗收版本一致，無須重複發布。"; exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -189,7 +191,8 @@ jobs:
             unset EXPECTED_COMMIT
           fi
           BASE_URL=https://discount.monsterport.com/ SCREENSHOT_DIR=screenshots/production node frt/tests/pages_live_smoke.cjs
-      - uses: actions/upload-artifact@v4
+      - name: 保存本階段成果
+        uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.sql_ready.outputs.ready == 'true' }}
         with:
           name: frt-live-sql-acceptance
@@ -207,6 +210,16 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'],'a') as f:
               f.write('generation='+v['generation']+'\nsha256='+v['db_sha256']+'\n')
           PY
+      - name: 本階段中文成果報告
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          REPORT_RESULT: ${{ job.status }}
+          REPORT_SQL_READY: ${{ steps.sql_ready.outputs.ready }}
+          REPORT_DEPLOY: ${{ steps.deployment.outcome }}
+          REPORT_PRODUCTION: ${{ steps.production_smoke.outcome }}
+          REPORT_PROMOTE: ${{ inputs.promote_release || false }}
+        run: python3 frt/action_report.py pages
 
   retire_old_catalog:
     name: 新版網站確認後立即清除舊資料庫
@@ -222,7 +235,8 @@ jobs:
       actions: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - name: 取得程式碼
+        uses: actions/checkout@v4
       - name: 刪除已退役的 FRT 商品分區
         env:
           EXPECTED_GENERATION: ${{ needs.release.outputs.generation }}
@@ -234,3 +248,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f dry_run=false
+      - name: 本階段中文成果報告
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          REPORT_RESULT: ${{ job.status }}
+        run: python3 frt/action_report.py retire

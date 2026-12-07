@@ -61,6 +61,7 @@ def plan(config, root=ROOT):
         raise ValueError("FRT must scan exactly the 1,558 original UE points")
     data = {**identity(), "scope": "custom", "points": points, "workers": WORKERS}
     write(root / "data/national-plan.json", data)
+    print(f"【掃描計畫】全台 {len(points):,} 個掃描點，分配給 {WORKERS} 台工作機。", flush=True)
     print(f"FRT_ORIGINAL_UE_COORDINATES={len(points)}", flush=True)
     return data
 
@@ -139,6 +140,7 @@ def worker(config, index, root=ROOT):
             "worker_threads": MAX_WORKER_THREADS,
         },
     )
+    print(f"【店家探索工作機 {index}】完成 {len(points):,} 個掃描點、{pages:,} 頁，找到 {len(unique):,} 家不重複店家。", flush=True)
     print(
         f"FRT_UE_SHARD={index} POINTS={len(points)} UNIQUE_STORES={len(unique)} "
         f"PAGES={pages} THREADS={MAX_WORKER_THREADS}",
@@ -253,6 +255,7 @@ def merge(config, root=ROOT):
     # The shared manifest is downloaded by all 15 crawl workers; compact
     # JSON keeps its identical content/contract with fewer transferred bytes.
     location.write_text(json.dumps(feed, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"【全台店家彙整】{len(points):,} 個掃描點、{pages:,} 頁已合併去重，合計 {len(stores):,} 家店。", flush=True)
     print(
         f"FRT_UE_UNIQUE_STORES={len(stores)} POINTS={len(points)} PAGES={pages} "
         f"FR_FORMAT=foodradar-shared-feed-v1 FEED_MANIFEST_BYTES={location.stat().st_size}",

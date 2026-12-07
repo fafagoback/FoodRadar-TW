@@ -79,6 +79,7 @@ def release(working,plan,directory):
             (directory/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
             (directory/"published.json").write_text(json.dumps({"db":meta,"state":entries},ensure_ascii=False,indent=2))
             print("FRT_NATIVE_SQL_ACTIVATED="+json.dumps(meta,ensure_ascii=False),flush=True)
+            print(f"【資料庫發布成果】批次 {batch}；正式 SQL 已切換，State 已核對。來源資料 {meta['size']/1048576:,.2f} MiB。",flush=True)
     finally:
         if state is not None:state.close()
 if __name__=="__main__":

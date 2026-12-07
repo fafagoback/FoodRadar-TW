@@ -91,7 +91,10 @@ def cleanup(apply=False,db_only=False):
     retired_bytes=sum(int(getattr(x,"size",0) or 0) for x in api.list_repo_tree(REPO,repo_type="dataset",revision=rev,recursive=True) if getattr(x,"path","") in targets)
     print("FRT_HF_RETIRED_BYTES",retired_bytes,flush=True)
     print("FRT_SQL_HF_CLEANUP",json.dumps({"apply":apply,"targets":len(targets),"obsolete_hf_db_files":sum(p.startswith("DB/") for p in targets)}),flush=True)
-    if not apply:return
+    print(f"【HF 清理盤點】預計清理 {len(targets):,} 個檔案，約 {retired_bytes/1048576:,.2f} MiB；保護現行資料與歷史保留範圍。",flush=True)
+    if not apply:
+        print("僅預覽，沒有刪除任何資料。",flush=True)
+        return
     sys.path.insert(0,str(ROOT/"scripts"))
     from cleanup_artifacts import active_crawl,active_deploy
     for offset in range(0,len(targets),100):
@@ -109,5 +112,6 @@ def cleanup(apply=False,db_only=False):
     require_reader(state["db"])
     if any(p.startswith("DB/") for p in remaining):raise ValueError("Obsolete HF DB still exists")
     print("FRT_SQL_HF_DB_REMOVED",True,flush=True)
+    print(f"【HF 清理成果】已確認移除 {len(targets):,} 個檔案，原檔大小約 {retired_bytes/1048576:,.2f} MiB；現行資料仍受保護。",flush=True)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--apply",action="store_true");p.add_argument("--db-only",action="store_true");a=p.parse_args();cleanup(a.apply,a.db_only)
