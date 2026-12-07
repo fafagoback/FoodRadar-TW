@@ -66,12 +66,14 @@ END $test$;
 SELECT 'FRT SQL reader regression PASS';
 """)
 name="frt-reader-test-"+uuid.uuid4().hex[:12]
+connection=["-h","127.0.0.1","-U","postgres"]
 try:
     subprocess.run(["docker","run","--rm","-d","--name",name,"-e","POSTGRES_PASSWORD=local-test-only","postgres:17.6-bookworm"],check=True)
+    # The image’s init server accepts only Unix sockets; wait for the final TCP server.
     for _ in range(60):
-        if subprocess.run(["docker","exec",name,"pg_isready","-U","postgres"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
+        if subprocess.run(["docker","exec",name,"pg_isready",*connection],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
         time.sleep(1)
     else:raise RuntimeError("Isolated PostgreSQL failed to start")
-    subprocess.run(["docker","exec","-i",name,"psql","-U","postgres","-v","ON_ERROR_STOP=1"],input="\n".join(sql),text=True,check=True)
+    subprocess.run(["docker","exec","-i","-e","PGPASSWORD=local-test-only",name,"psql",*connection,"-v","ON_ERROR_STOP=1"],input="\n".join(sql),text=True,check=True)
 finally:
     subprocess.run(["docker","rm","-f",name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
