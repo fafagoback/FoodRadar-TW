@@ -47,7 +47,7 @@ def main():
     tag=version_assets(web)
     (web/"version.json").write_text(json.dumps({"asset_hash":tag,"version":version,"batch":batch,
         "commit":commit,"db_sha256":sha,"generation":gen,"data_revision":"supabase-sql-v2",
-        "storage":"supabase-sql","rotation_reader":"dual-v1" if routed_reader else "legacy","reader_formats":["foodradar-supabase-sql-v2"]},ensure_ascii=False))
+        "storage":"supabase-sql","rotation_reader":"dual-v1" if routed_reader else "legacy","project_ref":meta.get("project_ref",""),"reader_formats":["foodradar-supabase-sql-v2"]},ensure_ascii=False))
     if a.check_state:
         with open(os.environ["GITHUB_OUTPUT"],"a") as f:
             f.write("ready=true\nrotating="+str(rotating).lower()+"\nproject_ref="+str(meta.get("project_ref",""))+"\n")

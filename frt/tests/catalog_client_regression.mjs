@@ -56,6 +56,20 @@ assert.equal(window.__FRT_SQL_RELEASE__.generation,b);
 assert.equal(requests.at(-1),projects.db2.read_endpoint);
 console.log('FRT dual catalog routing regression PASS');
 
+// A failed route service may read only the last verified, still available replica.
+const healthyFetch=globalThis.fetch;
+globalThis.fetch=async(url,opts)=>{
+ if(String(url)===routeURL)throw Error("route service unavailable");
+ return healthyFetch(url,opts);
+};
+client.resetGeneration();await client.scopedOverview({});
+assert.equal(window.__FRT_SQL_RELEASE__.project_ref,'db2');
+assert.equal(window.__FRT_SQL_RELEASE__.route_recovery,true);
+currentGen=a;client.resetGeneration();
+await assert.rejects(client.scopedOverview({}),/route service unavailable/);
+currentGen=b;globalThis.fetch=healthyFetch;client.resetGeneration();
+await client.scopedOverview({});
+
 // Synthetic browser transport. Never use a real catalog endpoint.
 const seen=[],running=new Map(),counts=[];
 let activePanel='global',latestIntent=0,together=0,maxTogether=0;

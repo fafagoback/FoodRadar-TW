@@ -544,7 +544,7 @@ jobs:
       - name: 恢復已發布但尚未提交的 HF State（在增量計畫之前）
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python frt/sql-serving/state_recovery.py
+        run: python frt/sql-serving/state_recovery.py --resume-ready
       - name: 核對同一次 01 已封存 HF Raw 的憑證
         if: ${{ inputs.mode != 'replay' && inputs.mode != 'rebuild_db' }}
         uses: actions/download-artifact@v4

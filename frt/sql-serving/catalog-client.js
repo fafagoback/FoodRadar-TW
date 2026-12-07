@@ -2,6 +2,7 @@
  * No HF reads; a document is pinned to the selected SQL generation.
  */
 let selected;
+let lastVerifiedRoute;
 let epoch=0;
 export function resetGeneration(){
  epoch++;
@@ -17,7 +18,10 @@ async function resolveRoute(){
  if(!rc||!/^https:\/\/[a-z0-9]+\.supabase\.co\/rest\/v1\/rpc\/frt_catalog_route_rpc$/.test(url||""))throw Error("FRT SQL route not configured");
  const host=new URL(url).hostname.split(".")[0],key=rc.projects?.[host]?.publishable_key;
  if(!key)throw Error("FRT SQL route key unavailable");
- const res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json","apikey":key},body:"{}",cache:"no-store",signal:AbortSignal.timeout(7000)});
+ let res;
+ try{res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json","apikey":key},body:"{}",cache:"no-store",signal:AbortSignal.timeout(7000)});}
+ catch(error){return resolvePublishedRoute(rc,error);}
+ if(res.status===429||res.status>=500)return resolvePublishedRoute(rc,Error("Route service unavailable: "+res.status));
  const route=await res.json();
  const target=rc.projects?.[route?.project_ref];
  if(!res.ok||!target||!validReadEndpoint(target.read_endpoint,route.project_ref)||!target.publishable_key||
@@ -26,6 +30,37 @@ async function resolveRoute(){
     route.generation!==route.batch+"_"+route.sha256.slice(0,16)||route.reader_format!=="native-indexed-v2")
    throw Error("Invalid FRT SQL route");
  return {...route,endpoint:target.read_endpoint,key:target.publishable_key};
+}
+// Availability fallback: require an exact deployed receipt or last verified
+// route. Never guess the newest replica or expose staged data.
+async function resolvePublishedRoute(rc,cause){
+ let receipt=lastVerifiedRoute;
+ if(!receipt){
+   try{
+     const response=await fetch(new URL("version.json",window.location.href),{cache:"no-store",signal:AbortSignal.timeout(7000)});
+     if(!response.ok)throw Error("No published receipt");
+     const v=await response.json();
+     if(v.storage!=="supabase-sql"||v.rotation_reader!=="dual-v1")throw Error("Wrong receipt format");
+     receipt={batch:v.batch,generation:v.generation,sha256:v.db_sha256,project_ref:v.project_ref};
+   }catch(_){throw cause;}
+ }
+ if(!/^\d{14}$/.test(receipt.batch||"")||!(/^[a-f0-9]{64}$/).test(receipt.sha256||"")||
+    receipt.generation!==receipt.batch+"_"+receipt.sha256.slice(0,16))throw cause;
+ const refs=receipt.project_ref?[receipt.project_ref]:Object.keys(rc.projects||{});
+ const checked=await Promise.all(refs.map(async ref=>{
+   const p=rc.projects?.[ref];
+   if(!p||!validReadEndpoint(p.read_endpoint,ref)||!p.publishable_key)return null;
+   try{
+     const v=await request(p.read_endpoint,"version",[],null,p.publishable_key);
+     if(v.generation!==receipt.generation||v.batch!==receipt.batch||v.data?.sha256!==receipt.sha256||
+        v.data?.reader_format!=="native-indexed-v2")return null;
+     return {mode:"dual-v1",generation:receipt.generation,batch:receipt.batch,sha256:receipt.sha256,
+       reader_format:"native-indexed-v2",project_ref:ref,endpoint:p.read_endpoint,key:p.publishable_key,backup:true};
+   }catch(_){return null;}
+ }));
+ const valid=checked.filter(Boolean);
+ if(valid.length!==1)throw cause;
+ return valid[0];
 }
 const request=async(endpoint,method,args,generation=null,key=null)=>{
  const url=new URL(endpoint);
@@ -51,7 +86,8 @@ async function get(){
        if(!/^\d{14}_[a-f0-9]{16}$/.test(generation||""))throw Error("SQL generation unavailable");
        if(version.data.reader_format!=="native-indexed-v2")throw Error("Unexpected SQL reader format");
        if(current!==epoch)throw Error("Obsolete SQL request");
-       window.__FRT_SQL_RELEASE__={generation,batch:version.batch,sha256:version.data.sha256,reader_format:version.data.reader_format,...(route?{project_ref:route.project_ref}:{})};
+       if(route)lastVerifiedRoute={generation,batch:version.batch,sha256:version.data.sha256,project_ref:route.project_ref};
+       window.__FRT_SQL_RELEASE__={generation,batch:version.batch,sha256:version.data.sha256,reader_format:version.data.reader_format,...(route?{project_ref:route.project_ref,route_recovery:route.backup===true}:{})};
        window.__FR_SQLITE_RELEASE__={batch:version.batch};
        window.__FR_SQLITE_POINTER_META__={batch:version.batch,sha256:version.data.sha256,generation,backend:"supabase"};
        return {kind:"sql",call:async(method,...args)=>{

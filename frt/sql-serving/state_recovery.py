@@ -1,5 +1,5 @@
 """Durable HF State journal, written and verified before activating SB."""
-import io,json,os
+import argparse,io,json,os
 from pathlib import Path
 from urllib.request import Request,urlopen
 from huggingface_hub import HfApi,CommitOperationAdd,CommitOperationDelete,hf_hub_download
@@ -78,11 +78,48 @@ def stage(draft_path,generation,manifest):
     previous_pending=read(api,repo,PENDING,rev)
     if previous_pending==pending:return
     if previous_pending is not None and CFG.get("sql_serving",{}).get("rotation",{}).get("enabled") is True:
-        raise ValueError("An unfinished publication exists; resume its exact State journal before a new publication")
+        # Replace only abandoned STAGING data; never overwrite an activated candidate.
+        from rotation import config,read_route,choose_target,read_replica
+        settings=config();route=read_route(settings)
+        old=previous_pending.get("receipt") or {}
+        if (previous_pending.get("prior")!=current or not matches(current,route)
+                or not current["batch_id"]<old.get("batch_id","")<receipt["batch_id"]):
+            raise ValueError("Unfinished journal cannot be safely superseded")
+        other=read_replica(choose_target(route,settings),settings)
+        if other.get("error")!="catalog_not_ready" or read_route(settings)!=route:
+            raise ValueError("Candidate already active or route changed; recover exact pending publication")
+        # begin RPC removes only non-active staging generations.
     write(api,repo,PENDING,pending,rev)
     if read(api,repo,PENDING,head(api,repo))!=pending:raise ValueError("Pending State receipt verification failed")
 
+def recover_ready_candidate(api,repo):
+    from rotation import config,read_route,choose_target,read_replica,verify_replica,switch_after_upload
+    from publish import RemoteTransport
+    settings=config();route=read_route(settings);current=recover(api,repo,route)
+    rev=head(api,repo);pending=read(api,repo,PENDING,rev)
+    if pending is None:return current
+    receipt=pending.get("receipt") or {};meta=receipt.get("db") or {}
+    if pending.get("prior")!=current or not matches(receipt,meta) or not matches(current,route) or receipt["batch_id"]<=current["batch_id"]:
+        raise ValueError("Invalid pending publication identity")
+    target=choose_target(route,settings)
+    candidate=read_replica(target,settings)
+    if candidate.get("error")=="catalog_not_ready":return current
+    actual=candidate.get("data") or {}
+    if not matches(receipt,actual):
+        if actual.get("batch","")<current["batch_id"] and actual.get("generation"):return current
+        raise ValueError("Inactive candidate does not match pending State")
+    for item in receipt["state"].values():
+        if not api.file_exists(repo,item["path"],repo_type="dataset",revision=rev):
+            raise ValueError("Pending State file missing: "+item["path"])
+    verify_replica(target,meta["generation"],meta["batch"],meta["sha256"],settings)
+    if head(api,repo)!=rev or read_route(settings)!=route:
+        raise ValueError("Publication changed during pending recovery")
+    transport=RemoteTransport(settings["projects"][target]["publish_endpoint"])
+    switched=switch_after_upload(route,settings,target,meta["generation"],meta["sha256"],transport.get_token())
+    return recover(api,repo,switched)
+
 if __name__=="__main__":
+    p=argparse.ArgumentParser();p.add_argument("--resume-ready",action="store_true");a=p.parse_args()
     api=HfApi(token=os.environ["HF_TOKEN"])
-    result=recover(api,CFG["hf_repo_id"],active_version())
+    result=recover_ready_candidate(api,CFG["hf_repo_id"]) if a.resume_ready and CFG.get("sql_serving",{}).get("rotation",{}).get("enabled") is True else recover(api,CFG["hf_repo_id"],active_version())
     print("FRT_STATE_CONSISTENT="+result["batch_id"],flush=True)
