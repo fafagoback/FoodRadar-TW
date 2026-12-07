@@ -261,6 +261,55 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
     edit(web/"app.js", "  initFRTLocation();\n", "  try { initFRTLocation(); } finally { if(typeof frtFinishLocationStartup==='function')frtFinishLocationStartup(); }\n")
+    # Scope dialog interaction to FRT; fetching/parsing the price history is unchanged.
+    history=web/"app-history.js"
+    edit(history, "let priceHistorySequence = 0;", """let priceHistorySequence = 0;
+let frtHistoryInteraction=null;
+function frtOpenHistoryInteraction(modal,opener){
+  if(!frtHistoryInteraction){
+    const background=[...document.querySelectorAll('body > :is(header,main,footer)')].filter(el=>!el.inert);
+    opener=opener||document.activeElement;
+    frtHistoryInteraction={opener,panel:opener?.closest('.tab-content'),background};
+    background.forEach(el=>{el.inert=true;});
+    document.documentElement.classList.add('frt-history-open');
+  }
+  (modal.querySelector('#modal-close-btn')||modal).focus({preventScroll:true});
+}
+function frtCloseHistoryInteraction(){
+  if(!frtHistoryInteraction)return;
+  const {opener,panel,background}=frtHistoryInteraction;
+  frtHistoryInteraction=null;
+  background.forEach(el=>{el.inert=false;});
+  document.documentElement.classList.remove('frt-history-open');
+  const target=[opener,panel,document.getElementById('btn-global-search'),document.getElementById('frt-manual-toggle')]
+    .find(el=>el?.isConnected&&el.getClientRects().length&&!el.closest('[inert]'));
+  if(panel&&target===panel&&!panel.hasAttribute('tabindex'))panel.tabIndex=-1;
+  target?.focus({preventScroll:true});
+}
+function frtTrapHistoryTab(event){
+  if(event.key!=='Tab'||!frtHistoryInteraction)return;
+  const modal=document.getElementById('price-history-modal');
+  const stops=[...modal.querySelectorAll('button:not([disabled]),a[href],[tabindex]')]
+    .filter(el=>el.tabIndex>=0&&el.getClientRects().length);
+  const current=stops.indexOf(document.activeElement);
+  if(current===-1||event.shiftKey&&current===0||!event.shiftKey&&current===stops.length-1){
+    event.preventDefault();
+    (stops[event.shiftKey?stops.length-1:0]||modal).focus({preventScroll:true});
+  }
+}""")
+    edit(history, "storeName, orderUrl, storeAddress = '') {", "storeName, orderUrl, storeAddress = '', opener = null) {")
+    edit(history, "  modal.classList.add('flex');", "  modal.classList.add('flex');\n  frtOpenHistoryInteraction(modal,opener);")
+    edit(history, """      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      return;""", """      hidePriceHistoryModal();
+      return;""")
+    edit(history, "  modal.classList.remove('flex');", "  modal.classList.remove('flex');\n  frtCloseHistoryInteraction();")
+    edit(html, 'id="price-history-modal" role="dialog"', 'id="price-history-modal" role="dialog" tabindex="-1"')
+    edit(web/"app.js", "    if (e.key === 'Escape') hidePriceHistoryModal();",
+         "    if (e.key === 'Escape') hidePriceHistoryModal();\n    else frtTrapHistoryTab(e);")
+    edit(web/"app.js", "showPriceHistoryModal(...args);", "showPriceHistoryModal(...args,element);")
+    with (web/"style.css").open("a",encoding="utf-8") as style:
+        style.write("\nhtml.frt-history-open {overflow:hidden}\n#price-history-modal .modal-content {overscroll-behavior:contain}\n")
     # SQL serving is explicitly enabled only after hosted parity and capacity validation.
     sql_serving=CFG.get("sql_serving") or {}
     if sql_serving.get("enabled") is True:
