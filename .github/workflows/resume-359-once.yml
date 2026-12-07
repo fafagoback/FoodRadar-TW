@@ -1,0 +1,57 @@
+name: FRT｜一次性接續 #359
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/resume-359-once.yml']
+permissions:
+  contents: write
+  actions: write
+jobs:
+  resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 驗證成果定位規則
+        run: |
+          python3 -m py_compile frt/sql-serving/download_workers.py
+          python3 - <<'PY'
+          import ast, re
+          from collections import defaultdict
+          from pathlib import Path
+          tree=ast.parse(Path("frt/sql-serving/download_workers.py").read_text())
+          fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="committed_sources")
+          env={"re":re,"defaultdict":defaultdict}
+          exec(compile(ast.Module(body=[fn],type_ignores=[]),"<test>","exec"),env)
+          f=env["committed_sources"]
+          groups=[{"artifact":f"frt-db-output-47764416645-{i:02d}-r47818100689-a1-w0-g1-b0001","count":1,"sha256":"a"*64} for i in range(1,16)]
+          proof={"mode":"artifact_digest_v1","groups":groups}
+          assert set(f(proof,"47764416645","47818100689",15))=={"47818100689"}
+          mixed=[*groups,{"artifact":"frt-db-output-47764416645-01","count":1,"sha256":"b"*64}]
+          assert set(f({"mode":"artifact_digest_v1","groups":mixed},"47764416645","47818100689",16))=={"47764416645","47818100689"}
+          try:
+              f(proof,"47764416645","47818100689",16)
+          except ValueError:
+              pass
+          else:
+              raise AssertionError("Incomplete registry accepted")
+          PY
+      - name: 接續 #359 已完成的 15 台 DB 成果
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=resume_db16 -f source_run_id=47818100689
+      - name: 移除一次性接續流程
+        if: ${{ !cancelled() }}
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+            if [ ! -f .github/workflows/resume-359-once.yml ]; then exit 0; fi
+            git rm .github/workflows/resume-359-once.yml
+            git commit -m '清除 #359 一次性接續流程'
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 2
+          done
+          exit 1

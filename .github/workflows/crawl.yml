@@ -1035,6 +1035,26 @@ jobs:
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
           path: data
+      - name: 接續時區分原始工作池與成果所在 Run
+        if: ${{ inputs.mode == 'resume_db16' }}
+        env:
+          SOURCE: ${{ inputs.source_run_id }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          plan=json.loads(Path("data/frt-db-plan.json").read_text())
+          origin=plan.get("pool_run_id")
+          source=os.environ["SOURCE"]
+          if (not isinstance(origin,str) or not origin.isdecimal() or not source.isdecimal()
+                  or not 0 < int(origin) <= int(source) < int(os.environ["GITHUB_RUN_ID"])
+                  or plan.get("source_run_id")!=origin
+                  or type(plan.get("pool_attempt")) is not int or plan["pool_attempt"]<1):
+              raise SystemExit("Invalid recovery pool identity")
+          with open(os.environ["GITHUB_ENV"],"a") as out:
+              out.write("FR_POOL_RESUME_RUN="+origin+"\n")
+          print(f"接續成果 Run {source}；原始工作池 {origin}")
+          PY
       - name: 取得 DB 工作池持久化名冊
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1083,19 +1103,11 @@ jobs:
           batch=json.loads(Path("data/frt-db-plan.json").read_text())["batch_id"]
           print("FRT_DB16_EARLY_PREFLIGHT="+json.dumps(preflight_candidate_batch(batch)),flush=True)
           PYCODE
-      - name: 限流下載本 Run DB 成果（15 並行）
-        if: ${{ inputs.mode != 'resume_db16' }}
+      - name: 依已提交工作池名冊下載實際成果（15 並行）
         timeout-minutes: 100
         env:
           GH_TOKEN: ${{ github.token }}
-          ALLOW_EMPTY: ${{ inputs.mode == 'resume' && '--allow-empty' || '' }}
-        run: python frt/sql-serving/download_workers.py --run-id "$GITHUB_RUN_ID" --output data/db-artifacts $ALLOW_EMPTY
-      - name: 限流下載舊 Run DB 成果（15 並行，退避重試）
-        if: ${{ inputs.mode == 'resume' || inputs.mode == 'resume_db16' }}
-        timeout-minutes: 100
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE: ${{ inputs.source_run_id }}
+          SOURCE: ${{ inputs.mode == 'resume_db16' && inputs.source_run_id || github.run_id }}
         run: python frt/sql-serving/download_workers.py --run-id "$SOURCE" --output data/db-artifacts
       - name: 平行驗證及直接合併店家 State（不重算價格、不建立 SQLite）
         run: python frt/sql-serving/direct_db16.py
