@@ -1,8 +1,28 @@
 /* FRT-only coordinate control; all rendering and querying remains FR core. */
+function frtValidLocation(a,b,r){
+  return [a,b,r].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&r>=0.1&&r<=5;
+}
 function frtHasLocation(){
   const f=APP_STATE.locationFilter;
-  return Boolean(f?.enabled && [f.latitude,f.longitude,f.radiusKm].every(Number.isFinite)
-    && Math.abs(f.latitude)<=90 && Math.abs(f.longitude)<=180 && f.radiusKm>=0.1 && f.radiusKm<=5);
+  return Boolean(f?.enabled&&frtValidLocation(f.latitude,f.longitude,f.radiusKm));
+}
+// Read before first paint; bootstrap uses this same snapshot, never old results.
+function frtReadStoredLocation(prefix){
+  function read(storage,key){
+    try{
+      const f=JSON.parse(window[storage].getItem(key)||'null');
+      if(f&&Number.isFinite(f.radiusKm)&&f.radiusKm>5)f.radiusKm=5;
+      return f?.enabled&&frtValidLocation(f.latitude,f.longitude,f.radiusKm)?f:null;
+    }catch{return null;}
+  }
+  const saved=read('localStorage',prefix+'-location-v1');
+  const tab=read('sessionStorage',prefix+'-location-tab-v1');
+  return {saved,location:tab||saved};
+}
+const frtStartupLocation=frtReadStoredLocation('frt');
+if(frtStartupLocation.location)document.documentElement.classList.add('frt-location-restoring');
+function frtFinishLocationStartup(){
+  document.documentElement.classList.remove('frt-location-restoring');
 }
 function frtShowDataNotice(kind,error){
   const box=document.getElementById('frt-data-notice');
@@ -79,7 +99,6 @@ function initFRTLocation(){
   }
   toggle.addEventListener('click',()=>setManual(manual.hidden));
   initDashboardLoading();
-  const valid=(a,b,r)=>[a,b,r].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&r>=0.1&&r<=5;
   function sync(){
     const f=APP_STATE.locationFilter;
     lat.value=f.enabled?f.latitude:'';
@@ -89,14 +108,9 @@ function initFRTLocation(){
     status.textContent='';
     setManual(false);
   }
-  try{
-    const capSaved=f=>f&&Number.isFinite(f.radiusKm)&&f.radiusKm>5?{...f,radiusKm:5}:f;
-    const saved=capSaved(JSON.parse(localStorage.getItem(key)||'null'));
-    const tab=capSaved(JSON.parse(sessionStorage.getItem(tabKey)||'null'));
-    remember.checked=Boolean(saved?.enabled&&valid(saved.latitude,saved.longitude,saved.radiusKm));
-    const f=tab?.enabled&&valid(tab.latitude,tab.longitude,tab.radiusKm)?tab:saved;
-    if(f?.enabled&&valid(f.latitude,f.longitude,f.radiusKm))APP_STATE.locationFilter=f;
-  }catch{}
+  const {saved,location}=prefix==='frt'?frtStartupLocation:frtReadStoredLocation(prefix);
+  remember.checked=Boolean(saved);
+  if(location)APP_STATE.locationFilter=location;
   function saveLocation(f){
     try{sessionStorage.setItem(tabKey,JSON.stringify(f));}catch{}
     try{
@@ -119,7 +133,7 @@ function initFRTLocation(){
   }
   let changing=false;
   async function apply(next){
-    if(changing||frtLoading||frtScopeRefresh||!next.enabled||!valid(next.latitude,next.longitude,next.radiusKm))return;
+    if(changing||frtLoading||frtScopeRefresh||!next.enabled||!frtValidLocation(next.latitude,next.longitude,next.radiusKm))return;
     changing=true;
     feedback('');
     APP_STATE.locationFilter=next;
@@ -132,7 +146,7 @@ function initFRTLocation(){
   form.addEventListener('submit',e=>{
     e.preventDefault();
     const a=lat.valueAsNumber,b=lon.valueAsNumber,r=radius.valueAsNumber;
-    if(!valid(a,b,r)){feedback('請輸入有效經緯度及 0.1–5 公里範圍。');setManual(true);return;}
+    if(!frtValidLocation(a,b,r)){feedback('請輸入有效經緯度及 0.1–5 公里範圍。');setManual(true);return;}
     apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
   });
   locate.addEventListener('click',()=>{
@@ -146,7 +160,7 @@ function initFRTLocation(){
       const b=Number(position.coords.longitude.toFixed(6));
       const r=radius.valueAsNumber;
       if(changing||frtLoading)return;
-      if(!valid(a,b,r)){feedback('請輸入有效的搜尋半徑（0.1–5 公里）。');return;}
+      if(!frtValidLocation(a,b,r)){feedback('請輸入有效的搜尋半徑（0.1–5 公里）。');return;}
       lat.value=a;lon.value=b;
       apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
     },error=>{

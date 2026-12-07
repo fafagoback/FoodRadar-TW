@@ -163,12 +163,19 @@ def main():
     </section>
     '''
     edit(html, marker, notice+marker)
-    edit(html, "</head>", """<style>
+    edit(html, '<section id="frt-location-panel" aria-label="位置設定">', """<section id="frt-location-panel" aria-label="位置設定">
+      <p id="frt-location-startup" class="frt-loading-text" role="status">讀取中…</p>""")
+    edit(html, '  <script src="frt-location.js"></script>\n', "")
+    edit(html, '<script src="app.js"></script>', '<script src="app.js" onerror="if(typeof frtFinishLocationStartup===\'function\')frtFinishLocationStartup()"></script>')
+    edit(html, "</head>", """<script src="frt-location.js"></script><style>
       html:not(.frt-location-ready) main > :not(#frt-location-panel):not(#frt-data-notice),
       html:not(.frt-location-ready) #btn-global-search,
       html:not(.frt-location-ready) #btn-refresh,
       html:not(.frt-location-ready) #batch-time-text {display:none!important}
       #frt-data-notice.hidden {display:none!important}
+      #frt-location-startup {display:none}
+      html.frt-location-restoring #frt-location-panel>:not(#frt-location-startup) {display:none!important}
+      html.frt-location-restoring #frt-location-startup {display:block}
       @keyframes frt-loading-pulse {0%,100% {opacity:1} 50% {opacity:.42}}
       @keyframes frt-refresh-spin {to {transform:rotate(360deg)}}
       .frt-loading-text {animation:frt-loading-pulse 1.5s ease-in-out infinite}
@@ -253,6 +260,7 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     sys.path.insert(0,str(ROOT/"scripts"))
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
+    edit(web/"app.js", "  initFRTLocation();\n", "  try { initFRTLocation(); } finally { if(typeof frtFinishLocationStartup==='function')frtFinishLocationStartup(); }\n")
     # SQL serving is explicitly enabled only after hosted parity and capacity validation.
     sql_serving=CFG.get("sql_serving") or {}
     if sql_serving.get("enabled") is True:
