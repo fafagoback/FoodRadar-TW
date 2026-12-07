@@ -247,7 +247,7 @@ def merge(config, root=ROOT):
             "reports": [reports[p["id"]] for p in points],
         },
     }
-    if os.getenv("FR_QUEUE_BACKEND")=="sb":
+    if os.getenv("FR_QUEUE_BACKEND") in ("sb","runner"):
         feed["roster_source"]="sb"
     location = folder / "discovery.json"
     # The shared manifest is downloaded by all 15 crawl workers; compact

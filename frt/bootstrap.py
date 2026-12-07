@@ -142,7 +142,7 @@ def main():
             ),
         ])
 
-        # FRT pool traffic uses Data API SQL RPC, never Edge Functions.
+        # Legacy RPC adapter is retained for offline compatibility tests only.
         shutil.copy2(ROOT / "frt/pool_rpc.py", ROOT / "src/frt_pool_rpc.py")
         replace_file("src/sb_task_pool.py", [
             ('from oidc_rpc import OIDCRpcClient', 'from oidc_rpc import OIDCRpcClient\nfrom frt_pool_rpc import ENDPOINT as FRT_POOL_RPC_ENDPOINT'),
