@@ -4,7 +4,7 @@ The route is not inferred from the newest replica. Never change it before
 candidate validation, or enable rotation before both readers and retirement
 RPCs have been provisioned and verified.
 """
-import json,re
+import json,re,subprocess,time
 from pathlib import Path
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError
@@ -69,11 +69,28 @@ def read_json(url,body=None,key=None,token=None):
     req=Request(url,data=None if body is None else json.dumps(body).encode(),headers=headers)
     with urlopen(req,timeout=30) as response:return json.load(response)
 
+def read_website_version(origin):
+    if origin not in ORIGINS:
+        raise ValueError("Unknown website origin")
+    # Use the same HTTP transport as the existing live acceptance and cleanup.
+    js="""(async()=>{const r=await fetch(process.argv[1]+'version.json?check='+Date.now(),
+      {headers:{'Cache-Control':'no-cache'},signal:AbortSignal.timeout(15000)});
+      if(!r.ok)throw Error('HTTP '+r.status);
+      console.log(JSON.stringify(await r.json()));
+    })().catch(e=>{console.error(e.message);process.exitCode=1})"""
+    for attempt in range(3):
+        result=subprocess.run(["node","-e",js,origin],capture_output=True,text=True,timeout=25)
+        if result.returncode==0:
+            return json.loads(result.stdout)
+        print("FRT_WEBSITE_VERSION_RETRY",origin,result.stderr.strip()[:200],flush=True)
+        if attempt<2:time.sleep(2)
+    raise RuntimeError("Cannot verify website version: "+origin)
+
 def require_origins(settings=None):
     # Static deployment and data publication are separate. No automatic release
     # branch promotion: both origins must already have the compatible reader.
     for origin in ORIGINS:
-        version=read_json(origin+"version.json")
+        version=read_website_version(origin)
         if version.get("storage")!="supabase-sql" or version.get("rotation_reader")!="dual-v1":
             raise ValueError("Rotation reader not deployed: "+origin)
 

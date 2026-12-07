@@ -1,0 +1,37 @@
+name: FRT｜一次性接續
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/resume-358-once.yml']
+permissions:
+  contents: write
+  actions: write
+jobs:
+  resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 驗證網站版本讀取
+        run: |
+          python3 frt/tests/test_rotation.py
+          PYTHONPATH=frt/sql-serving python3 -c 'from rotation import require_origins; require_origins()'
+      - name: 接續已封存 Raw，不重新爬取
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=resume -f source_run_id=47764416645 -f db_mode=auto
+      - name: 移除一次性接續流程
+        if: ${{ !cancelled() }}
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+            if [ ! -f .github/workflows/resume-358-once.yml ]; then exit 0; fi
+            git rm .github/workflows/resume-358-once.yml
+            git commit -m '清除 #358 一次性接續流程'
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 2
+          done
+          exit 1
