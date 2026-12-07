@@ -1,0 +1,61 @@
+name: FRT｜一次性接續 #358
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/resume-358-once.yml']
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: frt-resume-358-once
+  cancel-in-progress: false
+jobs:
+  resume:
+    if: github.event.head_commit.message == '一次性接續 #358，正式站輪替讀取就緒後啟動'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: 確認兩個網站已支援資料庫輪替
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request
+          urls=['https://discount.monsterport.com/version.json','https://fafagoback.github.io/FoodRadar-TW/version.json']
+          deadline=time.monotonic()+1100
+          while time.monotonic()<deadline:
+              ready=True
+              for url in urls:
+                  try:
+                      req=urllib.request.Request(url+'?recovery='+str(time.time_ns()),headers={'Cache-Control':'no-cache'})
+                      with urllib.request.urlopen(req,timeout=15) as r: v=json.load(r)
+                      ok=v.get('storage')=='supabase-sql' and v.get('data_revision')=='supabase-sql-v2' and v.get('rotation_reader')=='dual-v1'
+                      print(url,v.get('rotation_reader'),v.get('batch'),flush=True)
+                      ready=ready and ok
+                  except Exception as exc:
+                      print(url,str(exc),flush=True);ready=False
+              if ready:break
+              time.sleep(10)
+          else:raise SystemExit('正式站輪替讀取尚未就緒，不清除舊庫、不啟動接續')
+          PY
+      - name: 接續已封存的 Raw，不重新爬取
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=resume -f source_run_id=47764416645 -f db_mode=auto
+      - name: 移除一次性接續流程
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+            if [ ! -f .github/workflows/resume-358-once.yml ]; then exit 0; fi
+            git rm .github/workflows/resume-358-once.yml
+            git commit -m '清除 #358 一次性接續流程'
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 2
+          done
+          exit 1
