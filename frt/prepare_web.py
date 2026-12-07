@@ -452,6 +452,13 @@ function frtTrapHistoryTab(event){
              "    if (sequence !== storeSearchSequence || !frtPanelIsCurrent('tab-stores')) return;")
         edit(app_path, "    if (sequence === storeSearchSequence) return showDatabaseUnavailable(err, 'new-stores-grid');",
              "    if (sequence === storeSearchSequence && frtPanelIsCurrent('tab-stores')) return showDatabaseUnavailable(err, 'new-stores-grid');")
+        # Keep the failed panel's page/filter recoverable without a full refresh.
+        edit(app_path, "  const message = /查詢範圍過大/.test(String(error?.message || ''))",
+             "  const scopeTooWide = /查詢範圍過大/.test(String(error?.message || ''));\n  const message = scopeTooWide")
+        edit(app_path, "        row.appendChild(td);el.appendChild(row);",
+             "        if(gridId&&tab&&!scopeTooWide)frtAppendQueryRetry(td,tab);\n        row.appendChild(td);el.appendChild(row);")
+        edit(app_path, "        hint.textContent=message;el.append(hint);",
+             "        hint.textContent=message;\n        if(gridId&&tab&&!scopeTooWide)frtAppendQueryRetry(hint,tab);\n        el.append(hint);")
         with (web/"app.js").open("a",encoding="utf-8") as app:
             app.write(r'''
 let frtScopeRefresh=null;
@@ -468,17 +475,30 @@ function frtStartPanelQuery(tab){
   frtPanelLoads.delete(tab);
   return false;
 }
-async function frtLoadShownPanel(){
+function frtAppendQueryRetry(container,tab){
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='ml-2 px-3 py-1 min-h-11 rounded border border-emerald-700 dark:border-emerald-400 font-semibold text-emerald-800 dark:text-emerald-300';
+  button.textContent='重新查詢';
+  button.addEventListener('click',()=>{
+    if(frtPanelIsCurrent(tab))frtLoadShownPanel(true).catch(err=>console.error(err));
+  });
+  container.append(' ',button);
+}
+async function frtLoadShownPanel(retry=false){
   const tab=APP_STATE.currentTab;
   if(!frtPanelIsCurrent(tab) || APP_STATE.loadedTabs.has(tab))return;
   if(frtPanelLoads.has(tab))return frtPanelLoads.get(tab);
   const loaders={
-    'tab-discounts':()=>fetchDiscounts(APP_STATE.discountsPage||1),
+    'tab-discounts':fetchDiscounts,
     'tab-stores':fetchNewStores,'tab-products':fetchNewProducts,
     'tab-promos':fetchPromotions,'tab-global-search':fetchGlobalProducts
   };
   if(!loaders[tab])return;
-  const task=loaders[tab](1);
+  const pages={'tab-discounts':'discountsPage','tab-stores':'storesPage','tab-products':'productsPage',
+    'tab-promos':'promosPage','tab-global-search':'globalPage'};
+  const page=retry||tab==='tab-discounts' ? APP_STATE[pages[tab]]||1 : 1;
+  const task=loaders[tab](page);
   frtPanelLoads.set(tab,task);
   try{
     return await task;
