@@ -3,6 +3,7 @@ import sys,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"sql-serving"))
 from rotation import choose_target,capacity_preflight,validate_route,publication_target,require_candidate,switch_verified,retirement_plan,require_retirement_rpcs
+from preflight_candidate import preflight_candidate_batch
 from unittest.mock import patch
 from urllib.error import HTTPError
 from io import BytesIO
@@ -34,6 +35,33 @@ class RotationTests(unittest.TestCase):
             require_candidate(r,settings(),gen,"b"*64,{"active_generation":"other"})
         with self.assertRaisesRegex(ValueError,"older"):
             publication_target(r,settings(),"20261204183000_"+"b"*16,"b"*64)
+
+    def test_preflight_rejects_protected_old_target_but_not_same_batch_retry(self):
+        cfg=dict(settings(),enabled=True)
+        live=route("db2")
+        old=dict(route("db1"),batch="20261203000000",generation="20261203000000_"+"a"*16)
+        with patch("preflight_candidate.read_route",return_value=live),patch("preflight_candidate.read_replica",return_value={"data":old}) as read:
+            with self.assertRaisesRegex(ValueError,"unretired generation"):
+                preflight_candidate_batch("20261207075743",cfg)
+            read.assert_called_once_with("db1",cfg)
+            self.assertEqual(preflight_candidate_batch(live["batch"],cfg)["status"],"defer_exact_retry_check")
+            self.assertEqual(read.call_count,1)
+            with self.assertRaisesRegex(ValueError,"older publication"):
+                preflight_candidate_batch("20261201000000",cfg)
+        with patch("preflight_candidate.read_route",return_value=live),patch("preflight_candidate.read_replica",return_value={"error":"catalog_not_ready"}):
+            self.assertEqual(preflight_candidate_batch("20261207075743",cfg)["status"],"no_visible_active_catalog")
+        new=dict(route("db1"),batch="20261207075743",generation="20261207075743_"+"a"*16)
+        with patch("preflight_candidate.read_route",return_value=live),patch("preflight_candidate.read_replica",return_value={"data":new}):
+            self.assertEqual(preflight_candidate_batch("20261207075743",cfg)["status"],"defer_exact_retry_check")
+            with self.assertRaisesRegex(ValueError,"unretired"):
+                require_candidate(live,cfg,"20261207075743_"+"b"*16,"b"*64,{"active_generation":new["generation"]})
+
+    def test_preflight_transport_error_leaves_authoritative_checks_in_place(self):
+        cfg=dict(settings(),enabled=True)
+        with patch("preflight_candidate.read_route",side_effect=TimeoutError("fixture")):
+            self.assertEqual(preflight_candidate_batch("20261207075743",cfg)["status"],"defer_unavailable_check")
+        with patch("preflight_candidate.read_route",side_effect=AssertionError("rotation disabled")):
+            self.assertEqual(preflight_candidate_batch("20261207075743",dict(cfg,enabled=False))["status"],"disabled")
 
     def test_switch_immediate_without_extra_reads(self):
         r=route("db1")

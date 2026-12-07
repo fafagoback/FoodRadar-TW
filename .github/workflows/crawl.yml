@@ -974,6 +974,16 @@ jobs:
                   or sum(status.values())!=expected):
               raise SystemExit("Pool is not fully committed; refusing partial publication")
           PY
+      - name: 合併前確認 SQL 目標沒有待退役資料（唯讀）
+        timeout-minutes: 2
+        run: |
+          PYTHONPATH=frt/sql-serving python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          from preflight_candidate import preflight_candidate_batch
+          batch=json.loads(Path("data/frt-db-plan.json").read_text())["batch_id"]
+          print("FRT_DB16_EARLY_PREFLIGHT="+json.dumps(preflight_candidate_batch(batch)),flush=True)
+          PYCODE
       - name: 限流下載本 Run DB 成果（4 並行）
         if: ${{ inputs.mode != 'resume_db16' }}
         timeout-minutes: 100
