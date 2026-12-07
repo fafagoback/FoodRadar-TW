@@ -261,6 +261,22 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
     edit(web/"app.js", "  initFRTLocation();\n", "  try { initFRTLocation(); } finally { if(typeof frtFinishLocationStartup==='function')frtFinishLocationStartup(); }\n")
+    # Copy the rendered table, never the prior in-memory discount result.
+    app_path=web/"app.js"
+    app_source=app_path.read_text(encoding="utf-8")
+    start=app_source.index("async function copyDiscountTable(){")
+    end=app_source.index("async function copyListTable(", start)
+    app_path.write_text(app_source[:start]+app_source[end:], encoding="utf-8")
+    edit(html, "()=>copyDiscountTable()", "()=>copyListTable('discounts-grid')")
+    edit(app_path, """  const table = body?.closest('table');
+  const rows = [...(body?.rows || [])].filter(row=>row.cells.length>1);
+  if (!table || !rows.length) {showToast('沒有可複製的資料','請先完成搜尋。','info',2000);return;}""", """  if (body?.getAttribute('aria-busy')==='true') {showToast('資料讀取中','請等目前搜尋完成後再複製。','info',2000);return;}
+  const header=body?.closest('table')?.tHead?.rows[0];
+  const rows=header&&body.getClientRects().length
+    ? Array.from(body.rows).filter(row=>row.cells.length===header.cells.length) : [];
+  if (!rows.length) {showToast('沒有可複製的資料','請先完成搜尋。','info',2000);return;}""")
+    edit(app_path, "cells(table.tHead.rows[0])", "cells(header)")
+
     # A visible submit control makes the shared pager usable on touch keyboards.
     ui=web/"app-ui.js"
     edit(ui, """      <div class="flex items-center gap-1 ml-1 text-slate-400">
