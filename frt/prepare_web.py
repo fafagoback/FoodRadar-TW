@@ -497,11 +497,25 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
   const generation=event.detail;
   if(!generation||generation===frtRetriedGeneration||generation===frtPendingGeneration)return;
   frtPendingGeneration=generation;
-  const refresh=()=>{
+  let attempts=0;
+  const refresh=async()=>{
+    if(frtPendingGeneration!==generation)return;
     if(frtLoading||frtScopeRefresh){setTimeout(refresh,100);return;}
+    attempts++;
+    try{
+      const ok=await frtRefreshDashboardScope();
+      if(frtPendingGeneration!==generation)return;
+      if(ok===true){
+        frtRetriedGeneration=window.__FRT_SQL_RELEASE__?.generation||generation;
+        frtPendingGeneration=null;
+        return;
+      }
+    }catch(error){
+      if(frtPendingGeneration!==generation)return;
+      if(attempts>=3)showDatabaseUnavailable(error);
+    }
+    if(attempts<3){setTimeout(refresh,500*2**(attempts-1));return;}
     frtPendingGeneration=null;
-    frtRetriedGeneration=generation;
-    frtRefreshDashboardScope().catch(error=>showDatabaseUnavailable(error));
   };
   setTimeout(refresh,0);
 });

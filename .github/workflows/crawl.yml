@@ -361,7 +361,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@2d12961d9fb646a94a697d7584085951153683dd
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@90f9b08c1ba559d081b4e5205980ca0779105e02
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -788,7 +788,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@2d12961d9fb646a94a697d7584085951153683dd
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@90f9b08c1ba559d081b4e5205980ca0779105e02
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -887,7 +887,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@2d12961d9fb646a94a697d7584085951153683dd
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@90f9b08c1ba559d081b4e5205980ca0779105e02
     with:
       phase: db
       index: ${{ matrix.index }}

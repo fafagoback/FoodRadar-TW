@@ -27,6 +27,8 @@ def main():
         else:
             state=json.loads(Path(hf_hub_download(settings["hf_repo_id"],"State/current/receipt.json",repo_type="dataset",token=os.environ["HF_TOKEN"])).read_text())
         if state.get("db",{}).get("backend")!="supabase":
+            if os.environ.get("FR_PUBLICATION_SOURCE"):
+                raise ValueError("01 supplied a publication but SQL State is not ready")
             print("FRT_SQL_CUTOVER_PENDING: keep existing website until 01 publishes native SQL",flush=True)
             with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("ready=false\n")
             return

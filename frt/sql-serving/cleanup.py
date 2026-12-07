@@ -81,10 +81,9 @@ def cleanup(apply=False,db_only=False):
     state=read(rev);pending=read(rev,PENDING);paths=set(api.list_repo_files(REPO,repo_type="dataset",revision=rev))
     if state.get("db",{}).get("backend")!="supabase":
         raise ValueError("SQL State not ready; do not delete the HF serving DB")
-    # The exact legacy V10 source was already verified against SB and deployed.
-    # The user authorizes deleting only the obsolete website DB. State and Raw
-    # are independent of DB/ once the receipt points to Supabase.
-    db_only=db_only or bool(state["db"].get("legacy_source_sha256"))
+    # An explicit db_only invocation limits cleanup; a historical migration
+    # receipt must not permanently disable the normal 60-day retention policy.
+    # The active/pending State and live reader checks below remain mandatory.
     protected=protected_state_paths(paths,state,pending)
     targets=selection(paths,state,pending=pending)
     if db_only:targets=[p for p in targets if p.startswith("DB/")]
