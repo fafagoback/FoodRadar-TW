@@ -26,3 +26,15 @@ FR 為共用爬蟲、價格、ABA 與資料編碼核心；FRT 以 config.json �
 ## 驗收
 
 完整資料筆數、區塊 SHA、六地理範圍、商品 API 結果及更新冪等性須驗證；feature 分支的 validation workflow 只供切換前測試，不屬於正式排程。不可在驗證失敗或 SB 空間不足時切換正式資料來源。
+
+## DB16 SQL 暫存編碼（2026-12-08）
+
+- FRT 正式 DB16 共用 FR 已驗證的商品去重、價格、排序與索引計算，但不再將暫存網站 payload 以 ZSTD-22 壓縮後再解壓。暫存 MessagePack 直接寫入二進位 sidecar，JSONL 只保存資料列與 offset/length；最終 SQL `native-indexed-v2` 仍維持原有編碼、容量測量、SHA 驗證與發布流程。
+- Node 搜尋投影和 Python SQL 轉換均能讀取未壓縮暫存格式，也保留舊壓縮格式供離線回歸測試。最終 `frontend_index_bytes` 統計實際發布的索引，而非舊版暫存 V10 壓縮區塊。HF Raw/State、FR、單次 Artifact 及 SQL 待發布 Artifact 不變。
+- 以 `frt/tests/test_direct_db16.py` 比對舊壓縮與新暫存格式輸出的 SQL 資料；設 `FRT_TEST_READER_DIR` 指向釘選 FR Reader（含 Node 依賴）時同時比對搜尋投影。正式全量耗時待獨立測試，不宣稱已驗證加速幅度。
+
+- 商品明細、歷史價格及共用 UUID 區塊直接生成最終 SQL 二進位格式，不再經過暫存 MessagePack。商品名稱、分類及共用描述直接保留 Unicode 文字，避免先壓成舊版 CJK 字典再解碼。搜尋欄位仍使用 FR 已驗證的共用 V10 計算邏輯和 Node 中文排序規則；後續已改為直接 SQL 商品列，保留 Node 原生中文排序。
+
+- FRT 專用搜尋輸出直接消費共用核心的商品列（每店依 ordinal 輸出 SQL 搜尋欄），不再生成 V10 商品分組壓縮欄再展開；優惠卡同次計算直接編碼。Node 保留原生中文排序／正規化及地理範圍驗證，不再轉換整份商品索引。DB 工作機完成每店時直接壓縮 State frame，結果摘要留在記憶體，最後仍只上傳一份 Artifact。SQL 最終 JSONL 的不變資料列直接拼接 generation，容量測試直接把已驗證 JSON 陣列傳入 PostgreSQL；正式 RPC 保留 rows_json 原文 SHA 驗證，未更改線上權限或資料庫合約。FR 上游倉庫保持不變，FRT bootstrap 僅對固定版本套用明確的相容性介面。
+
+- DB16 建立 SQL 期間，首次讀取 State 即建立私有、可回收的緊湊列／歷史索引快取；後續商品明細、字典及搜尋索引共用，不重複解壓 ZSTD、解析原始店家 JSON 或重組歷史。快取使用本機二進位暫存（非新 DB，不發布），保留 2 GiB 磁碟安全空間，若空間不足則未快取店家沿用原本讀取路徑；Log 報告店家快取覆蓋率、暫存 bytes、原始 frame 解碼次數及 fallback 次數。獨立 State 驗證仍保留，不取消資料完整性檢查。

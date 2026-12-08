@@ -54,6 +54,7 @@ def disposable_postgres(settings):
 def measure(gen,manifest,spool,settings,publish,*,inline=False):
     from psycopg.types.json import Jsonb
     import hashlib,tempfile
+    from publish import raw_chunk_payload
     with tempfile.TemporaryDirectory(prefix='frt-measured-') as tmp:
         out=Path(tmp)
         if inline:
@@ -75,10 +76,15 @@ def measure(gen,manifest,spool,settings,publish,*,inline=False):
                         raw=payload.pop('rows_json')
                         if hashlib.sha256(raw.encode()).hexdigest()!=payload['sha256']:raise ValueError('Measurement chunk hash mismatch')
                         p=out/'rows'/payload['table']/f"{payload['chunk']:05}.json"
-                        payload['rows']=json.loads(raw if inline else p.read_text())
-                        if len(payload['rows'])!=len(json.loads(raw)):raise ValueError('Measurement row count mismatch')
+                        if inline:
+                            arg=Jsonb(raw_chunk_payload(payload,raw),dumps=lambda value:value)
+                        else:
+                            payload['rows']=json.loads(p.read_text())
+                            if len(payload['rows'])!=len(json.loads(raw)):raise ValueError('Measurement row count mismatch')
+                            arg=Jsonb(payload)
+                    else:arg=Jsonb(payload)
                     result=pg.execute('SELECT frt_catalog.ingest(%s,%s,%s,%s,%s) AS result',
-                                      (op,g,'1',1,Jsonb(payload))).fetchone()['result']
+                                      (op,g,'1',1,arg)).fetchone()['result']
                     peak=max(peak,size())
                     return result
             result=publish(MeasurementTransport(),gen,manifest,spool)

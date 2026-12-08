@@ -284,7 +284,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8aa7e0fcece3ad9dc157f93a77c44422c01728c1
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@7afde03105eb180456258a2a1ad062793aaa276c
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -382,7 +382,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8aa7e0fcece3ad9dc157f93a77c44422c01728c1
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@7afde03105eb180456258a2a1ad062793aaa276c
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -526,7 +526,7 @@ jobs:
 
   report:
     name: 彙整本次繁體中文爬蟲報告
-    needs: [discover_once, crawl_shard, ingest]
+    needs: [discover_once, crawl_shard, crawl_recovery_workers, ingest]
     if: ${{ !cancelled() && needs.ingest.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -544,7 +544,8 @@ jobs:
       - name: 產生繁體中文抓取與更新報告
         env:
           DISCOVER_RESULT: ${{ needs.discover_once.result }}
-          SHARD_RESULT: ${{ needs.crawl_shard.result }}
+          SHARD_RESULT: ${{ needs.crawl_recovery_workers.result == 'failure' && 'failure' || needs.crawl_shard.result }}
+          GH_TOKEN: ${{ github.token }}
           INGEST_RESULT: ${{ needs.ingest.result }}
         run: python scripts/action_summary.py crawl
 
@@ -864,7 +865,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8aa7e0fcece3ad9dc157f93a77c44422c01728c1
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@7afde03105eb180456258a2a1ad062793aaa276c
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -975,7 +976,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8aa7e0fcece3ad9dc157f93a77c44422c01728c1
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@7afde03105eb180456258a2a1ad062793aaa276c
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -1035,6 +1036,26 @@ jobs:
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
           path: data
+      - name: 接續時區分原始工作池與成果所在 Run
+        if: ${{ inputs.mode == 'resume_db16' }}
+        env:
+          SOURCE: ${{ inputs.source_run_id }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          plan=json.loads(Path("data/frt-db-plan.json").read_text())
+          origin=plan.get("pool_run_id")
+          source=os.environ["SOURCE"]
+          if (not isinstance(origin,str) or not origin.isdecimal() or not source.isdecimal()
+                  or not 0 < int(origin) <= int(source) < int(os.environ["GITHUB_RUN_ID"])
+                  or plan.get("source_run_id")!=origin
+                  or type(plan.get("pool_attempt")) is not int or plan["pool_attempt"]<1):
+              raise SystemExit("Invalid recovery pool identity")
+          with open(os.environ["GITHUB_ENV"],"a") as out:
+              out.write("FR_POOL_RESUME_RUN="+origin+"\n")
+          print(f"接續成果 Run {source}；原始工作池 {origin}")
+          PY
       - name: 取得 DB 工作池持久化名冊
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1083,19 +1104,11 @@ jobs:
           batch=json.loads(Path("data/frt-db-plan.json").read_text())["batch_id"]
           print("FRT_DB16_EARLY_PREFLIGHT="+json.dumps(preflight_candidate_batch(batch)),flush=True)
           PYCODE
-      - name: 限流下載本 Run DB 成果（15 並行）
-        if: ${{ inputs.mode != 'resume_db16' }}
+      - name: 依已提交工作池名冊下載實際成果（15 並行）
         timeout-minutes: 100
         env:
           GH_TOKEN: ${{ github.token }}
-          ALLOW_EMPTY: ${{ inputs.mode == 'resume' && '--allow-empty' || '' }}
-        run: python frt/sql-serving/download_workers.py --run-id "$GITHUB_RUN_ID" --output data/db-artifacts $ALLOW_EMPTY
-      - name: 限流下載舊 Run DB 成果（15 並行，退避重試）
-        if: ${{ inputs.mode == 'resume' || inputs.mode == 'resume_db16' }}
-        timeout-minutes: 100
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE: ${{ inputs.source_run_id }}
+          SOURCE: ${{ inputs.mode == 'resume_db16' && inputs.source_run_id || github.run_id }}
         run: python frt/sql-serving/download_workers.py --run-id "$SOURCE" --output data/db-artifacts
       - name: 平行驗證及直接合併店家 State（不重算價格、不建立 SQLite）
         run: python frt/sql-serving/direct_db16.py
@@ -1114,11 +1127,22 @@ jobs:
           node-version: '22'
       - name: 安裝本機 PostgreSQL 容量實測驅動
         run: python -m pip install 'psycopg[binary]==3.2.9'
-      - name: DB16 直接從 State 建立 SQL 並實測容量後發布 SB（不建立中間 SQLite）
+      - name: DB16 建立待上傳 SB 的完整 SQL 資料（不建立中間 SQLite）
+        env:
+          FRT_SQL_STAGING_DIR: data/frt-sql-staging
         run: |
           set -euo pipefail
-          python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release
-          cp data/db16/report.json data/frt-release/db16-report.json
+          python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release --prepare-only
+      - name: 先保存完整 SQL 資料為單一 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-sql-staging
+          overwrite: true
+          path: data/frt-sql-staging
+          retention-days: 7
+          if-no-files-found: error
+      - name: Artifact 成功後才實測容量及上傳 SB
+        run: python frt/sql-serving/release.py --publish-staging data/frt-sql-staging --output data/frt-release
       - name: 保存本階段成果
         uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -1158,7 +1182,7 @@ jobs:
         run: python3 frt/action_report.py db16
 
   final_gate:
-    name: 01｜SB 正式 SQL 完成後才啟動網站 02
+    name: 最終驗收｜01 SQL、02 網站及 03 清理實際結果
     needs: [discover_once, ingest, db_plan, db_workers, db_recovery_workers, db_merge]
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
@@ -1207,5 +1231,26 @@ jobs:
           [[ "$GITHUB_REF_NAME" == main ]] || exit 0
           python frt/pipeline_handoff.py complete
           echo "01 SQL、02 網站、03 清理均完成。" >> "$GITHUB_STEP_SUMMARY"
+      - name: 獨立流程驗收結果（不以個別工作機紅叉判定）
+        if: ${{ !cancelled() }}
+        env:
+          FINAL_RESULT: ${{ job.status }}
+          PUBLISH: ${{ needs.db_merge.result }}
+          DB_ACTIVE: ${{ needs.db_plan.outputs.active }}
+          RUN_MODE: ${{ inputs.mode || 'crawl' }}
+        run: |
+          if [[ "$FINAL_RESULT" != success ]]; then
+            echo '## 整套流程失敗：資料、SQL、網站或清理驗收未通過' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$GITHUB_REF_NAME" == main && "$PUBLISH" == success && ( "$DB_ACTIVE" == true || "$RUN_MODE" == resume_db16 ) ]]; then
+            echo '## 整套流程成功：01 SQL 發布、02 網站及 03 清理均通過' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$DB_ACTIVE" == false ]]; then
+            echo '## 本次無新資料：維持既有 SQL 與網站，未重新部署' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$GITHUB_REF_NAME" != main ]]; then
+            echo '## 非 MAIN：未執行正式網站發布，不判定整套流程成功' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '## 尚未確認整套流程成功' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo '個別失敗工作機保留紅叉；以上以實際驗收為準。' >> "$GITHUB_STEP_SUMMARY"
 
 

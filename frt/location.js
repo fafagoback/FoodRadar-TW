@@ -1,6 +1,7 @@
 /* FRT-only coordinate control; all rendering and querying remains FR core. */
+function frtValidRadius(r){return Number.isFinite(r)&&r>=0.1&&r<=5;}
 function frtValidLocation(a,b,r){
-  return [a,b,r].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&r>=0.1&&r<=5;
+  return [a,b].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&frtValidRadius(r);
 }
 function frtHasLocation(){
   const f=APP_STATE.locationFilter;
@@ -132,9 +133,18 @@ function initFRTLocation(){
     if(header)header.textContent=message;
   }
   let changing=false;
+  let pendingGeolocate=null;
+  function finishGeolocate(request){
+    if(pendingGeolocate!==request)return false;
+    pendingGeolocate=null;
+    locate.disabled=false;
+    return true;
+  }
   async function apply(next){
     if(changing||frtLoading||frtScopeRefresh||!next.enabled||!frtValidLocation(next.latitude,next.longitude,next.radiusKm))return;
     changing=true;
+    // A valid manual search takes priority over a still-pending browser location.
+    if(pendingGeolocate)finishGeolocate(pendingGeolocate);
     feedback('');
     APP_STATE.locationFilter=next;
     saveLocation(next);
@@ -149,23 +159,31 @@ function initFRTLocation(){
     if(!frtValidLocation(a,b,r)){feedback('請輸入有效經緯度及 0.1–5 公里範圍。');setManual(true);return;}
     apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
   });
+  function canLocateWithRadius(){
+    if(frtValidRadius(radius.valueAsNumber))return true;
+    feedback('請輸入有效的搜尋半徑（0.1–5 公里）。');
+    radius.focus();
+    return false;
+  }
   locate.addEventListener('click',()=>{
-    if(changing||frtLoading)return;
+    if(changing||frtLoading||!canLocateWithRadius())return;
     if(!navigator.geolocation){feedback('此瀏覽器不支援定位，請手動輸入經緯度。');setManual(true);return;}
+    const request=Symbol();
+    pendingGeolocate=request;
     locate.disabled=true;
     feedback('正在取得目前位置…');
     navigator.geolocation.getCurrentPosition(position=>{
-      locate.disabled=false;
+      if(!finishGeolocate(request))return;
       const a=Number(position.coords.latitude.toFixed(6));
       const b=Number(position.coords.longitude.toFixed(6));
       const r=radius.valueAsNumber;
       if(changing||frtLoading)return;
-      if(!frtValidLocation(a,b,r)){feedback('請輸入有效的搜尋半徑（0.1–5 公里）。');return;}
+      if(!canLocateWithRadius())return;
+      if(!frtValidLocation(a,b,r)){feedback('無法取得有效位置，請重試或手動輸入。');setManual(true);return;}
       lat.value=a;lon.value=b;
       apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
     },error=>{
-      locate.disabled=false;
-      if(changing)return;
+      if(!finishGeolocate(request)||changing)return;
       feedback(error.code===1?'未取得定位權限，請允許瀏覽器存取位置或手動輸入。':'無法取得目前位置，請重試或手動輸入。');
       setManual(true);
     },{enableHighAccuracy:false,timeout:15000,maximumAge:0});
