@@ -1,0 +1,19 @@
+name: FRT 60-day retention regression (temporary branch only)
+on:
+  push:
+    branches: [test/frt-60-day-expiry]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python frt/bootstrap.py
+      - run: pip install -r requirements-crawl.txt
+      - run: python frt/tests/test_entity_retention.py
+      - run: python src/fr_db/tests/test_db_store_result.py
