@@ -54,6 +54,10 @@ DO $test$ DECLARE v jsonb; q jsonb:={j(O)}; BEGIN
  IF (v->>'total')::int<>2 OR jsonb_array_length(v->'selected')<>1 THEN RAISE EXCEPTION 'normal search mismatch %',v; END IF;
  v:=frt_catalog.search_products('{G}',q||'{{"sort":"product_name_asc","words":["商品a"],"category":"分類"}}');
  IF (v->>'total')::int<>1 OR (v->'selected'->0->>0)::int<>1 THEN RAISE EXCEPTION 'normalized search text mismatch %',v; END IF;
+ v:=frt_catalog.search_products('{G}',q||'{{"words":["a分類"]}}');
+ IF (v->>'total')::int<>0 THEN RAISE EXCEPTION 'cross-field false positive %',v; END IF;
+ v:=frt_catalog.search_products('{G}',q||'{{"words":["商品a","分類"]}}');
+ IF (v->>'total')::int<>1 THEN RAISE EXCEPTION 'separate search terms must match independently %',v; END IF;
  v:=frt_catalog.search_products('{G}',q||'{{"sort":"count_only","countOnly":true}}');
  IF (v->>'total')::int<>2 OR jsonb_array_length(v->'selected')<>0 THEN RAISE EXCEPTION 'count-only mismatch %',v; END IF;
  v:=frt_catalog.native_overview('{G}',q,'{B}')->'meta';
