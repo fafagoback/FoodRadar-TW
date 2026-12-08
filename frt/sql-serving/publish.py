@@ -52,7 +52,7 @@ def rows_for(src,out,*,serialized=False):
             if db is not None and [r[1] for r in db.execute(f'PRAGMA table_info({t})')]!=cols:
                 raise ValueError('Source schema changed: '+t)
             def source(t=t,cols=cols):
-                if serialized and direct and t!='relational_stores':
+                if serialized and direct and t!='relational_stores' and cols==sorted(cols):
                     # Final native rows are canonical JSON; add generation without
                     # decoding/encoding large bytea payloads a second time.
                     with (src/(t+'.jsonl')).open(encoding='utf-8') as f:

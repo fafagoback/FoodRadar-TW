@@ -17,6 +17,7 @@ from direct_state import StateCollection, load_serving_source as load_direct_sou
 from fr_db.compact_web_adapter import load_serving_source
 from sql_native_layout import shop_chunk,history_chunk
 from sql_native_codec import encode
+from compact_web_v2_codecs import num_dec
 
 
 class SqlStoreWriter:
@@ -30,7 +31,8 @@ class SqlStoreWriter:
         if self.sid!=sid:
             self.flush();self.sid=sid
         if ordinal!=len(self.rows):raise ValueError('Noncontiguous SQL product ordinal')
-        self.rows.append([*row[2:8],row[10],*row[8:10]])
+        self.rows.append([*row[2:6],num_dec(row[6]) or 0,num_dec(row[7]) or 0,
+                          num_dec(row[10]) or 0,*row[8:10]])
         if row[5]&2:
             if row[12] is None:raise ValueError('Missing deal card')
             self.deals.append([ordinal,row[11],row[12]])

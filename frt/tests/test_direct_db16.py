@@ -168,8 +168,8 @@ class DirectDB16Tests(unittest.TestCase):
             writer.add('normal',[3,0,31,32,33,1,34,35,36,37,38,None,None])
             writer.finish()
             self.assertEqual(list(map(json.loads,path.read_text().splitlines())),
-                             [[2,[11,21],[12,22],[13,23],[1,3],[14,24],[15,25],[18,28],[16,26],[17,27]],
-                              [3,[31],[32],[33],[1],[34],[35],[38],[36],[37]]])
+                             [[2,[11,21],[12,22],[13,23],[1,3],[.14,.24],[.15,.25],[.18,.28],[16,26],[17,27]],
+                              [3,[31],[32],[33],[1],[.34],[.35],[.38],[36],[37]]])
             self.assertEqual(decode(writer.payloads['sql-deal:2']),[[1,'date',['card']]])
             self.assertEqual((writer.products,writer.deal_count),(3,1))
 
