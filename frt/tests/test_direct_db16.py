@@ -20,7 +20,7 @@ from db_store_result import compute_store
 from direct_db16 import merge_verified
 from direct_state import StateCollection, load_serving_source
 from fr_db.compact_web_adapter import load_serving_source as old_source
-from native import build_native, TRANSIENT_FORMAT
+from native import build_native, TRANSIENT_FORMAT, SqlStoreWriter
 from sql_native_layout import transform
 from publish import prepare,rows_for
 from state_pack import encode_shop
@@ -158,6 +158,56 @@ class DirectDB16Tests(unittest.TestCase):
                 old.close()
                 new.close()
 
+    def test_direct_store_writer_columns_and_deals(self):
+        from sql_native_codec import decode
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'search.jsonl'
+            writer=SqlStoreWriter(path)
+            writer.add('normal',[2,0,11,12,13,1,14,15,16,17,18,None,None])
+            writer.add('deal',[2,1,21,22,23,3,24,25,26,27,28,'date',['card']])
+            writer.add('normal',[3,0,31,32,33,1,34,35,36,37,38,None,None])
+            writer.finish()
+            self.assertEqual(list(map(json.loads,path.read_text().splitlines())),
+                             [[2,[11,21],[12,22],[13,23],[1,3],[14,24],[15,25],[18,28],[16,26],[17,27]],
+                              [3,[31],[32],[33],[1],[34],[35],[38],[36],[37]]])
+            self.assertEqual(decode(writer.payloads['sql-deal:2']),[[1,'date',['card']]])
+            self.assertEqual((writer.products,writer.deal_count),(3,1))
+
+    def test_worker_writes_exact_frame_without_uncompressed_files(self):
+        from unittest.mock import patch,MagicMock
+        import live_db_worker as worker
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);sid=IDS[0]
+            plan={'source_run_id':'123','stores':1,'weights':{sid:1},
+                  'selected_batches':BATCHES,'retention_at':NOW}
+            lease={'sid':sid,'store_uuid':sid,'lease_token':'test-token'}
+            shop=[{'store_uuid':sid},[{'product_uuid':PID}],[]]
+            raw,frame=encode_shop(sid,shop)
+            result={'store_uuid':sid,'shop':shop}
+            captured={}
+            def artifact(_,name,folder):
+                captured['frame']=(folder/'state.frames.zst').read_bytes()
+                captured['row']=json.loads(zstd.ZstdDecompressor().decompress(
+                    (folder/'stores.jsonl.zst').read_bytes(),max_output_size=1000000))
+                captured['finalize']=json.loads((folder/'finalize.json').read_text())
+                return {'id':7}
+            def execute(**kw):
+                path,summary=kw['process'](lease)
+                self.assertEqual({x.name for x in path.iterdir()},{'shop.frame.zst'})
+                self.assertEqual((path/'shop.frame.zst').read_bytes(),frame)
+                self.assertEqual(kw['publish'](1,[(lease,(path,summary))]),1)
+                self.assertFalse(path.exists())
+                return {'committed':1}
+            pool=MagicMock()
+            with patch.multiple(worker,ROOT=root,identity=MagicMock(return_value=('123',1)),
+                    DBTaskPool=MagicMock(return_value=pool),load_inputs=MagicMock(return_value=({},{})),
+                    StoreInput=MagicMock(),compute_task=MagicMock(return_value=result),artifact=artifact,
+                    execute=execute,diagnostic=MagicMock()),patch.dict(os.environ,{'GITHUB_RUN_ID':'123'}):
+                self.assertEqual(worker.run(1,plan),{'committed':1})
+            self.assertEqual(captured['frame'],frame)
+            self.assertEqual(captured['row']['frame'],[0,len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()])
+            pool.finalize_batch.assert_called_once()
+
     def test_shared_uuid_across_shop_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -180,6 +230,14 @@ class DirectDB16Tests(unittest.TestCase):
                 transform(old,root/'old-sql');transform(new,root/'new-sql')
                 for path in (root/'old-sql').glob('*.jsonl'):
                     self.assertEqual(path.read_bytes(),(root/'new-sql'/path.name).read_bytes(),path.name)
+                reader=os.environ.get('FRT_TEST_READER_DIR')
+                if reader:
+                    for src,dest in ((old,root/'old-proj'),(new,root/'new-proj')):
+                        dest.mkdir()
+                        subprocess.run(['node',str(ROOT/'frt/sql-serving/project.mjs'),str(src),reader,str(dest)],check=True)
+                    for name in ('search.jsonl','expected.json','search-text.jsonl','store-search.jsonl'):
+                        self.assertEqual([json.loads(x) for x in (root/'old-proj'/name).read_text().splitlines()],
+                                         [json.loads(x) for x in (root/'new-proj'/name).read_text().splitlines()],name)
             finally:
                 state.close()
 

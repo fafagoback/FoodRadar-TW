@@ -95,6 +95,7 @@ const searchFile=path.join(src,'search.jsonl');
 const inputHash=directSearch?createHash('sha256'):null;
 const input=directSearch?readline.createInterface({input:fs.createReadStream(searchFile),crlfDelay:Infinity})[Symbol.asyncIterator]():null;
 let nextSearch=directSearch?await input.next():null;
+let parsedSearch=directSearch&&!nextSearch.done?JSON.parse(nextSearch.value):null;
 let searchBytes=0;
 let stores=0,products=0;const seen=new Set();
 for(const [headerKey,members] of manifest.headers){
@@ -117,13 +118,13 @@ for(const [headerKey,members] of manifest.headers){
     if(directSearch){
       rows=[];
       if(!nextSearch.done){
-        const value=JSON.parse(nextSearch.value);
+        const value=parsedSearch;
         if(value[0]===id){
           const [_,...cols]=value;
           if(cols.length!==9||cols.some(c=>!Array.isArray(c)||c.length!==h[10])||!h[10])throw Error('Invalid direct search row '+id);
           rows=Array.from({length:h[10]},(_,i)=>[i,...cols.map(c=>c[i])]);
           const rawLine=nextSearch.value+'\n';inputHash.update(rawLine,'utf8');searchBytes+=Buffer.byteLength(rawLine);
-          nextSearch=await input.next();
+          nextSearch=await input.next();parsedSearch=nextSearch.done?null:JSON.parse(nextSearch.value);
         }
       }
     }else rows=byId.get(id).sort((a,b)=>a[0]-b[0]);
@@ -152,7 +153,7 @@ for(const [headerKey,members] of manifest.headers){
 if(directSearch){
   const spec=sourceManifest.search_rows;
   if(!nextSearch.done||searchBytes!==spec.bytes||inputHash.digest('hex')!==spec.sha256||products!==spec.products)throw Error('Direct search identity mismatch');
-  fs.linkSync(searchFile,path.join(out,'search.jsonl'));
+  try{fs.linkSync(searchFile,path.join(out,'search.jsonl'));}catch(e){if(e.code!=='EXDEV')throw e;fs.copyFileSync(searchFile,path.join(out,'search.jsonl'));}
 }else fs.closeSync(fd);
 fs.closeSync(sf);
 if(stores!==meta.counts.stores||products!==meta.counts.searchable_links)throw Error('V10 inventory mismatch: '+JSON.stringify({stores,products,source:meta.counts}));
