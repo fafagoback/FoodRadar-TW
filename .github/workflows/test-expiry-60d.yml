@@ -14,6 +14,6 @@ jobs:
         with:
           python-version: '3.11'
       - run: python frt/bootstrap.py
-      - run: pip install -r requirements-crawl.txt
+      - run: pip install -r requirements-crawl.txt msgpack zstandard
       - run: python frt/tests/test_entity_retention.py
       - run: python src/fr_db/tests/test_db_store_result.py
