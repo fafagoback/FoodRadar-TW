@@ -22,6 +22,7 @@ from direct_state import StateCollection, load_serving_source
 from fr_db.compact_web_adapter import load_serving_source as old_source
 from native import build_native, TRANSIENT_FORMAT
 from sql_native_layout import transform
+from publish import prepare,rows_for
 from state_pack import encode_shop
 from test_packed_updates import document
 from verified_prices import quote_from_native_item
@@ -108,6 +109,8 @@ class DirectDB16Tests(unittest.TestCase):
                 self.assertEqual(r2['format'],TRANSIENT_FORMAT)
                 self.assertEqual(r2['detail_codec'],'native-indexed-v2')
                 self.assertEqual(r2['dictionary_codec'],'plain-text-msgpack-v1')
+                self.assertEqual(r2['search_codec'],'sql-store-columns-v1')
+                self.assertEqual((aa/'search.jsonl').read_bytes(),(bb/'search.jsonl').read_bytes())
                 self.assertEqual(r1["counts"],r2["counts"])
                 for path in aa.glob("*.jsonl"):
                     other=bb/path.name
@@ -137,7 +140,16 @@ class DirectDB16Tests(unittest.TestCase):
                             a_geo,b_geo=json.loads(path.read_text()),json.loads(other.read_text())
                             a_geo.pop('routes');b_geo.pop('routes')
                             self.assertEqual(a_geo,b_geo)
+                        elif path.name=='search.jsonl':
+                            self.assertEqual(list(map(json.loads,path.read_text().splitlines())),list(map(json.loads,other.read_text().splitlines())))
                         else:self.assertEqual(path.read_bytes(),other.read_bytes(),path.name)
+                    for sql,projection in ((old_sql,root/'legacy-projection'),(new_sql,root/'raw-projection')):
+                        spool=projection/'spool';spool.mkdir()
+                        gen,manifest=prepare(sql,projection,spool)
+                        for table,rows in rows_for(sql,projection):
+                            expected=[{'generation':gen,**row} for row in rows]
+                            actual=[row for path in sorted((spool/table).glob('*.json')) for row in json.loads(path.read_text())]
+                            self.assertEqual(expected,actual,table)
                 bad=bb/'dictionary.bin'
                 blob=bad.read_bytes();bad.write_bytes(bytes([blob[0]^1])+blob[1:])
                 with self.assertRaisesRegex(ValueError,'Binary payload identity mismatch'):

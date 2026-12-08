@@ -18,6 +18,33 @@ from fr_db.compact_web_adapter import load_serving_source
 from sql_native_layout import shop_chunk,history_chunk
 from sql_native_codec import encode
 
+
+class SqlStoreWriter:
+    """Consume canonical product rows once, in store/ordinal order."""
+    def __init__(self, path):
+        self.payloads={};self.directory=[];self.sid=None;self.rows=[];self.deals=[]
+        self.products=0;self.deal_count=0;self.out=path.open('wb')
+        self.hash=hashlib.sha256();self.bytes=0
+    def add(self,group,row):
+        sid,ordinal=row[:2]
+        if self.sid!=sid:
+            self.flush();self.sid=sid
+        if ordinal!=len(self.rows):raise ValueError('Noncontiguous SQL product ordinal')
+        self.rows.append([*row[2:8],row[10],*row[8:10]])
+        if row[5]&2:
+            if row[12] is None:raise ValueError('Missing deal card')
+            self.deals.append([ordinal,row[11],row[12]])
+    def flush(self):
+        if not self.rows:return
+        data=(json.dumps([self.sid,*map(list,zip(*self.rows))],ensure_ascii=False,separators=(',',':'),allow_nan=False)+'\n').encode()
+        self.out.write(data);self.hash.update(data);self.bytes+=len(data)
+        self.products+=len(self.rows);self.rows.clear()
+        if self.deals:
+            self.payloads['sql-deal:'+str(self.sid)]=encode(self.deals)
+            self.deal_count+=len(self.deals);self.deals.clear()
+    def finish(self):
+        self.flush();self.out.close()
+
 COLUMNS={
  "relational_meta":("key","value"),
  "relational_stores":("id","uuid","name","city","locality","lat","lon","rating","review_count","active"),
@@ -33,8 +60,9 @@ class RawMessagePack:
         return data
 
 
-def write_native(directory,tables,*,raw_payloads=False,native_details=False):
-    directory=Path(directory);directory.mkdir(parents=True,exist_ok=False)
+def write_native(directory,tables,*,raw_payloads=False,native_details=False,search_writer=None):
+    directory=Path(directory)
+    if search_writer is None:directory.mkdir(parents=True,exist_ok=False)
     inventory={};identity=hashlib.sha256();logical_bytes=0
     if set(tables)!=set(COLUMNS):raise ValueError("Invalid native table inventory")
     for name,cols in sorted(COLUMNS.items()):
@@ -68,6 +96,9 @@ def write_native(directory,tables,*,raw_payloads=False,native_details=False):
     if native_details:
         result['detail_codec']='native-indexed-v2'
         result['dictionary_codec']='plain-text-msgpack-v1'
+    if search_writer is not None:
+        result['search_codec']='sql-store-columns-v1'
+        result['search_rows']={'bytes':search_writer.bytes,'sha256':search_writer.hash.hexdigest(),'products':search_writer.products,'deals':search_writer.deal_count}
     (directory/"manifest.json").write_text(json.dumps(result,sort_keys=True))
     return result
 
@@ -99,7 +130,18 @@ def build_native(collection,directory,roster,*,legacy_compressed=False):
     enc=zstd.ZstdCompressor(level=22,write_content_size=True) if legacy_compressed else RawMessagePack()
     pools=_build_token_pools(source)
     chunks,history,sc,hc,shared_uuids,descs,c1,c2,active=_pack_v3_records(source,pools,store_sort_key=geographic_key)
-    indexes,searchable=build_frontend_blocks(source,pools,active,sc,hc,enc,roster,roster["source"])
+    search_writer=None
+    if legacy_compressed:
+        indexes,searchable=build_frontend_blocks(source,pools,active,sc,hc,enc,roster,roster["source"])
+    else:
+        directory=Path(directory);directory.mkdir(parents=True,exist_ok=False)
+        search_writer=SqlStoreWriter(directory/'search.jsonl')
+        try:
+            indexes,searchable=build_frontend_blocks(source,pools,active,sc,hc,enc,roster,roster["source"],
+                                                     writer_factory=lambda _:search_writer)
+        finally:
+            search_writer.out.close()
+        if search_writer.products!=searchable:raise ValueError('Direct search count mismatch')
     if legacy_compressed:
         dictionaries=_dictionary(enc,pools,c1,c2,descs,source)
         uuids=[_packed(enc,pack_uuids_122(shared_uuids[i:i+UUID_CHUNK_SIZE])) for i in range(0,len(shared_uuids),UUID_CHUNK_SIZE)]
@@ -123,7 +165,7 @@ def build_native(collection,directory,roster,*,legacy_compressed=False):
         "relational_prices":((new,*source.price_rows[old]) for old,new in sorted(pools.pid_remap.items(),key=lambda kv:kv[1])),
         "relational_frontend_index":sorted(indexes.items()),"dictionary":sorted(dictionaries.items()),
         "uuid_chunks":enumerate(uuids,1),"shop_chunks":enumerate(shops,1),"history_chunks":enumerate(histories,1)}
-    result=write_native(directory,tables,raw_payloads=not legacy_compressed,native_details=not legacy_compressed)
+    result=write_native(directory,tables,raw_payloads=not legacy_compressed,native_details=not legacy_compressed,search_writer=search_writer)
     for table,key in (("relational_stores","stores"),("relational_prices","prices"),("uuid_chunks","uuid_chunks"),("shop_chunks","shop_chunks"),("history_chunks","history_chunks")):
         if result["tables"][table]["rows"]!=counts[key]:raise ValueError("Native source count mismatch "+table)
     return {**result,"batch":meta["batch"],"counts":counts}

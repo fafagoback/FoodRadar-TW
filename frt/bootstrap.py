@@ -131,6 +131,19 @@ def main():
             else:
                 shutil.copy2(source, destination)
         shutil.copy2(ROOT / "frt/national_discovery.py", ROOT / "src/national_discovery.py")
+        # FRT-only adapters: preserve upstream computation, bypass temporary formats.
+        replace_file("src/compact_web_v10.py", [
+            ("                          delivery_roster, delivery_identity):", "                          delivery_roster, delivery_identity, *, writer_factory=BlockWriter):"),
+            ("    writer = BlockWriter(encoder)", "    writer = writer_factory(encoder)"),
+        ])
+        replace_file("src/fr_db/live_db_worker.py", [
+            ("from pool_identity import identity", "from pool_identity import identity\nfrom state_pack import encode_shop"),
+            ("                raw=json.dumps({\"store_uuid\":sid,\"shop\":shop},ensure_ascii=False,separators=(\",\",\":\")).encode()\n                (folder/\"shop.json\").write_bytes(raw)\n                result[\"frame\"]=True", "                raw,frame=encode_shop(sid,shop)\n                (folder/\"shop.frame.zst\").write_bytes(frame)\n                result[\"frame\"]=[len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]"),
+            ("            (folder/\"result.json\").write_text(json.dumps(result,ensure_ascii=False,separators=(\",\",\":\")))\n            return folder", "            return folder,result"),
+            ("for _,folder in rows:shutil.rmtree(folder)", "for _,(folder,_) in rows:shutil.rmtree(folder)"),
+            ("        compressor=zstd.ZstdCompressor(level=9)\n", ""),
+            ("                for lease,folder in rows:\n                    result=json.loads((folder/\"result.json\").read_text())\n                    if result[\"frame\"]:\n                        raw=(folder/\"shop.json\").read_bytes()\n                        frame=compressor.compress(raw)\n                        result[\"frame\"]=[frames.tell(),len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]\n                        frames.write(frame)", "                for lease,(folder,original) in rows:\n                    result=dict(original)\n                    if result[\"frame\"]:\n                        size,raw_sha,frame_sha=result[\"frame\"]\n                        frame=(folder/\"shop.frame.zst\").read_bytes()\n                        if len(frame)!=size or hashlib.sha256(frame).hexdigest()!=frame_sha:raise ValueError(\"Local State frame checksum mismatch\")\n                        result[\"frame\"]=[frames.tell(),size,raw_sha,frame_sha]\n                        frames.write(frame)"),
+        ])
         # The shared crawler and HF utilities now read the project config.
 
         # Register the reviewed FRT compact-contract successor so FRT's

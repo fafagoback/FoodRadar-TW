@@ -2,6 +2,8 @@
 // Build only compact SQL search projections. Original payloads are preserved untouched.
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
+import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
 const [src,core,out]=process.argv.slice(2);
@@ -85,9 +87,15 @@ const masterById=new Map(master.map(s=>[s.id,s]));
 const storeRanks=ranks(master.map(s=>s.name));
 const sf=fs.openSync(path.join(out,'store-search.jsonl'),'w');
 fs.writeFileSync(path.join(out,'timestamps.json'),JSON.stringify(tokens.ts.map(t=>{const v=P.observedTime(t);return Number.isFinite(v)?v:null;})));
+const directSearch=raw&&sourceManifest.search_codec==='sql-store-columns-v1';
 const byKey=new Map();
 for(const [key,ids] of manifest.products)for(const id of ids){if(!byKey.has(id))byKey.set(id,[]);byKey.get(id).push(key);}
-const fd=fs.openSync(path.join(out,'search.jsonl'),'w');
+const fd=directSearch?null:fs.openSync(path.join(out,'search.jsonl'),'w');
+const searchFile=path.join(src,'search.jsonl');
+const inputHash=directSearch?createHash('sha256'):null;
+const input=directSearch?readline.createInterface({input:fs.createReadStream(searchFile),crlfDelay:Infinity})[Symbol.asyncIterator]():null;
+let nextSearch=directSearch?await input.next():null;
+let searchBytes=0;
 let stores=0,products=0;const seen=new Set();
 for(const [headerKey,members] of manifest.headers){
   const headers=idx(headerKey),wanted=new Set(members),byId=new Map(members.map(id=>[id,[]]));
@@ -105,12 +113,25 @@ for(const [headerKey,members] of manifest.headers){
     const id=h[0];if(seen.has(id)||!wanted.has(id))throw Error('Duplicate/unknown store header');seen.add(id);
     const m=masterById.get(id);if(!m)throw Error("Missing store master "+id);
     fs.writeSync(sf,JSON.stringify({id,name_rank:storeRanks.get(String(m.name??"")),search_norm:P.norm([m.name,m.locality,h[4]].join(" "))})+'\n');
-    const rows=byId.get(id).sort((a,b)=>a[0]-b[0]);
+    let rows;
+    if(directSearch){
+      rows=[];
+      if(!nextSearch.done){
+        const value=JSON.parse(nextSearch.value);
+        if(value[0]===id){
+          const [_,...cols]=value;
+          if(cols.length!==9||cols.some(c=>!Array.isArray(c)||c.length!==h[10])||!h[10])throw Error('Invalid direct search row '+id);
+          rows=Array.from({length:h[10]},(_,i)=>[i,...cols.map(c=>c[i])]);
+          const rawLine=nextSearch.value+'\n';inputHash.update(rawLine,'utf8');searchBytes+=Buffer.byteLength(rawLine);
+          nextSearch=await input.next();
+        }
+      }
+    }else rows=byId.get(id).sort((a,b)=>a[0]-b[0]);
     if(rows.length!==h[10]||rows.some((r,i)=>r[0]!==i))throw Error('Product ordinal mismatch '+id);
-    const cols=Array.from({length:9},(_,i)=>rows.map(r=>r[i+1]));
+    const cols=directSearch?null:Array.from({length:9},(_,i)=>rows.map(r=>r[i+1]));
     if(rows.some(r=>!prices.has(r[3])))throw Error('Unknown price ID');
     if(rows.some(r=>!Number.isSafeInteger(r[3])||r[3]<0||r[3]>2147483647||r[4]<0||r[4]>255))throw Error('Invalid SQL projection integer');
-    if(rows.length)fs.writeSync(fd,JSON.stringify([id,...cols])+'\n');
+    if(!directSearch&&rows.length)fs.writeSync(fd,JSON.stringify([id,...cols])+'\n');
     stores++;products+=rows.length;
     for(const test of cases){
       if(!test.ids.has(id))continue;
@@ -128,7 +149,12 @@ for(const [headerKey,members] of manifest.headers){
   }
   if(stores%1000<headers.length)console.log('Projected',stores,'stores',products,'products');
 }
-fs.closeSync(fd);fs.closeSync(sf);
+if(directSearch){
+  const spec=sourceManifest.search_rows;
+  if(!nextSearch.done||searchBytes!==spec.bytes||inputHash.digest('hex')!==spec.sha256||products!==spec.products)throw Error('Direct search identity mismatch');
+  fs.linkSync(searchFile,path.join(out,'search.jsonl'));
+}else fs.closeSync(fd);
+fs.closeSync(sf);
 if(stores!==meta.counts.stores||products!==meta.counts.searchable_links)throw Error('V10 inventory mismatch: '+JSON.stringify({stores,products,source:meta.counts}));
 for(const test of cases){
   test.priceTop.sort((a,b)=>(a[2]===null)-(b[2]===null)||(a[2]??0)-(b[2]??0)||b[3]-a[3]||a[0]-b[0]||a[1]-b[1]);

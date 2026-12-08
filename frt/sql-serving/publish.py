@@ -13,6 +13,11 @@ def hashbytes(x):return hashlib.sha256(x).hexdigest()
 def hexbyte(v):return '\\x'+bytes(v).hex()
 def filehash(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def raw_chunk_payload(payload,raw):
+    """Insert already verified JSON array directly into local PostgreSQL JSONB input."""
+    if not raw.startswith('[') or not raw.endswith(']'):raise ValueError('Invalid raw chunk array')
+    return dump(payload)[:-1]+',\"rows\":'+raw+'}'
+
 def jsonlines(path):
     with path.open(encoding='utf-8') as f:
         for line in f:yield json.loads(line)
@@ -32,7 +37,7 @@ def native_identity(src):
         h.update(t.encode()+b'\0'+bytes.fromhex(actual))
     if h.hexdigest()!=m['sha256']:raise ValueError('Native source identity mismatch')
     return m
-def rows_for(src,out):
+def rows_for(src,out,*,serialized=False):
     direct=src.is_dir()
     db=None if direct else sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True)
     try:
@@ -47,6 +52,15 @@ def rows_for(src,out):
             if db is not None and [r[1] for r in db.execute(f'PRAGMA table_info({t})')]!=cols:
                 raise ValueError('Source schema changed: '+t)
             def source(t=t,cols=cols):
+                if serialized and direct and t!='relational_stores':
+                    # Final native rows are canonical JSON; add generation without
+                    # decoding/encoding large bytea payloads a second time.
+                    with (src/(t+'.jsonl')).open(encoding='utf-8') as f:
+                        for line in f:
+                            row=line.rstrip('\n')
+                            if not row.startswith('{') or not row.endswith('}'):raise ValueError('Invalid canonical SQL row')
+                            yield row
+                    return
                 rows=jsonlines(src/(t+'.jsonl')) if direct else db.execute(f"SELECT * FROM {t} ORDER BY {cols[0]}")
                 for row in rows:
                     if set(row.keys())!=set(cols):raise ValueError('Native columns changed '+t)
@@ -83,7 +97,7 @@ def prepare(src,out,spool):
     assert expected['stores']==meta['counts']['stores'] and expected['products']==meta['counts']['searchable_links']
     manifest=dict(batch=batch,sha256=sha,source_bytes=identity['source_bytes'],
                   stores=expected['stores'],products=expected['products'],cases=expected['cases'],tables={})
-    for table,rows in rows_for(src,out):
+    for table,rows in rows_for(src,out,serialized=True):
         folder=spool/table;folder.mkdir()
         chunk=0;count=0;parts=[];nbytes=2
         def flush():
@@ -93,8 +107,9 @@ def prepare(src,out,spool):
             (folder/f'{chunk:05}.json').write_text(value,encoding='utf-8')
             chunk+=1;parts=[];nbytes=2
         for row in rows:
-            row={'generation':gen,**row}
-            text=dump(row);size=len(text.encode('utf-8'))+1
+            if isinstance(row,str):text='{\"generation\":'+dump(gen)+','+row[1:]
+            else:text=dump({'generation':gen,**row})
+            size=len(text.encode('utf-8'))+1
             if size>4_000_000:raise ValueError(f'Oversized independent row in {table}: {size}')
             if parts and (nbytes+size>1_250_000 or len(parts)>=1500):flush()
             parts.append(text);nbytes+=size;count+=1
@@ -136,9 +151,10 @@ class LocalTransport:
         if op=='chunk':
             raw=payload.pop('rows_json')
             assert hashbytes(raw.encode())==payload['sha256']
-            payload['rows']=json.loads(raw)
+            arg=Jsonb(raw_chunk_payload(payload,raw),dumps=lambda value:value)
+        else:arg=Jsonb(payload)
         return self.pg.execute('SELECT frt_catalog.ingest(%s,%s,%s,%s,%s)',
-             (op,gen,self.runid,self.attempt,Jsonb(payload))).fetchone()[0]
+             (op,gen,self.runid,self.attempt,arg)).fetchone()[0]
 
 # Publishable key grants no catalog access without a valid GitHub OIDC token.
 PUBLISH_RPC_ENDPOINT="https://fanffwnhkxpfhttylntw.supabase.co/rest/v1/rpc/frt_catalog_publish_rpc"

@@ -152,6 +152,7 @@ def transform(src,dst):
     manifest=json.loads((src/'manifest.json').read_text()) if src.is_dir() else {}
     raw=manifest.get('format')=='frt-native-transient-msgpack-v1'
     native_details=raw and manifest.get('detail_codec')=='native-indexed-v2'
+    direct_search=raw and manifest.get('search_codec')=='sql-store-columns-v1'
     plain_dictionary=raw and manifest.get('dictionary_codec')=='plain-text-msgpack-v1'
     if native_details!=plain_dictionary:raise ValueError('Inconsistent transient SQL codecs')
     decode_payload=unpack_raw if raw else unpack
@@ -162,7 +163,7 @@ def transform(src,dst):
     cjk=None if plain_dictionary else dictionary['__cjk']
     index=tables['relational_frontend_index']
     stores={r['id']:r for r in tables['relational_stores']}
-    headers={};deals={};n_products=0;n_deals=0
+    headers={};deals={};direct_deals={};n_products=0;n_deals=0
     mf=next(decode_payload(r['payload']) for r in index if r['key']=='geo_manifest')
     header_keys={x[0] for x in mf['headers']}
     product_keys={x[0] for x in mf['products']}
@@ -173,6 +174,10 @@ def transform(src,dst):
                 h=list(h);id0=h[0];st=stores[id0];h[5]=url(h[5],st['name'],st['uuid'])
                 assert id0 not in headers
                 headers[id0]=h
+        elif direct_search and k.startswith('sql-deal:'):
+            sid=int(k.split(':')[1])
+            if sid in direct_deals or sid not in stores:raise ValueError('Invalid direct deal store')
+            direct_deals[sid]=row['payload']
         elif k in product_keys:
             # The search projection already contains every searchable column.
             # Only the historical-deal date and card are absent from that projection.
@@ -184,6 +189,9 @@ def transform(src,dst):
                 if f&2:
                     assert card is not None
                     deals.setdefault(id0,[]).append([ord0,date,card]);n_deals+=1
+    if direct_search:
+        if product_keys:raise ValueError('Unexpected legacy search blocks')
+        n_products=manifest['search_rows']['products'];n_deals=manifest['search_rows']['deals']
     assert len(headers)==len(stores)==meta['counts']['stores']
     assert n_products==meta['counts']['searchable_links']
     newindex=[]
@@ -194,6 +202,8 @@ def transform(src,dst):
         rows.sort(key=lambda r:r[0])
         assert len({r[0] for r in rows})==len(rows)
         newindex.append({'key':'d:'+str(id0),'payload':encode(rows)})
+    if direct_search:
+        newindex.extend({'key':'d:'+str(sid),'payload':payload} for sid,payload in sorted(direct_deals.items()))
     tables['relational_frontend_index']=newindex
     # The old compressed V10 index is never published. Report the final index size.
     meta['counts']['frontend_index_bytes']=sum(len(r['payload']) for r in newindex)

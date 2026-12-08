@@ -34,3 +34,5 @@ FR 為共用爬蟲、價格、ABA 與資料編碼核心；FRT 以 config.json �
 - 以 `frt/tests/test_direct_db16.py` 比對舊壓縮與新暫存格式輸出的 SQL 資料；設 `FRT_TEST_READER_DIR` 指向釘選 FR Reader（含 Node 依賴）時同時比對搜尋投影。正式全量耗時待獨立測試，不宣稱已驗證加速幅度。
 
 - 商品明細、歷史價格及共用 UUID 區塊直接生成最終 SQL 二進位格式，不再經過暫存 MessagePack。商品名稱、分類及共用描述直接保留 Unicode 文字，避免先壓成舊版 CJK 字典再解碼。搜尋欄位仍使用 FR 已驗證的共用 V10 計算邏輯和 Node 中文排序規則；此部分尚未整合成單一編碼器。
+
+- FRT 專用搜尋輸出直接消費共用核心的商品列（每店依 ordinal 輸出 SQL 搜尋欄），不再生成 V10 商品分組壓縮欄再展開；優惠卡同次計算直接編碼。Node 保留原生中文排序／正規化及地理範圍驗證，不再轉換整份商品索引。DB 工作機完成每店時直接壓縮 State frame，結果摘要留在記憶體，最後仍只上傳一份 Artifact。SQL 最終 JSONL 的不變資料列直接拼接 generation，容量測試直接把已驗證 JSON 陣列傳入 PostgreSQL；正式 RPC 保留 rows_json 原文 SHA 驗證，未更改線上權限或資料庫合約。FR 上游倉庫保持不變，FRT bootstrap 僅對固定版本套用明確的相容性介面。
