@@ -21,9 +21,14 @@ CREATE TABLE IF NOT EXISTS frt_catalog."FRT_relational_meta"(
 CREATE TABLE IF NOT EXISTS frt_catalog."FRT_relational_stores"(
  generation text NOT NULL,id integer NOT NULL,uuid bytea NOT NULL,name text,city text,locality text,
  lat double precision,lon double precision,rating double precision,review_count integer,active integer NOT NULL,
- name_rank integer NOT NULL,search_norm text NOT NULL,PRIMARY KEY(generation,id),UNIQUE(generation,uuid))
+ name_rank integer NOT NULL,search_norm text COMPRESSION lz4 NOT NULL,
+ products integer NOT NULL,current_count integer NOT NULL,ref_count integer NOT NULL,promos integer NOT NULL,
+ new_stores integer NOT NULL,new_products integer NOT NULL,deals integer NOT NULL,max_savings double precision NOT NULL,
+ geo_override boolean NOT NULL,geo_lat double precision,geo_lon double precision,geo_active boolean,geo_rating double precision,
+ CHECK((geo_override AND geo_active IS NOT NULL) OR (NOT geo_override AND geo_lat IS NULL AND geo_lon IS NULL AND geo_active IS NULL AND geo_rating IS NULL)),
+ PRIMARY KEY(generation,id),UNIQUE(generation,uuid))
  PARTITION BY LIST(generation);
-CREATE INDEX IF NOT EXISTS "FRT_relational_stores_lat_idx" ON frt_catalog."FRT_relational_stores"(generation,lat);
+CREATE INDEX IF NOT EXISTS "FRT_stores_v3_geo_idx" ON frt_catalog."FRT_relational_stores"(generation,(CASE WHEN geo_override THEN geo_lat ELSE lat END)) WHERE (CASE WHEN geo_override THEN geo_active ELSE active<>0 END);
 CREATE TABLE IF NOT EXISTS frt_catalog."FRT_relational_prices"(
  generation text NOT NULL,id integer NOT NULL,original_cents bigint NOT NULL,effective_cents bigint NOT NULL,
  quantity integer NOT NULL,promotion text NOT NULL,PRIMARY KEY(generation,id))
@@ -43,24 +48,18 @@ CREATE TABLE IF NOT EXISTS frt_catalog."FRT_shop_chunks"(
 CREATE TABLE IF NOT EXISTS frt_catalog."FRT_history_chunks"(
  generation text NOT NULL,id integer NOT NULL,payload bytea NOT NULL,PRIMARY KEY(generation,id))
  PARTITION BY LIST(generation);
-CREATE TABLE IF NOT EXISTS frt_catalog."FRT_geo_scope"(
- generation text NOT NULL,id integer NOT NULL,lat double precision,lon double precision,active boolean NOT NULL,
- products integer NOT NULL,current_count integer NOT NULL,ref_count integer NOT NULL,promos integer NOT NULL,
- new_stores integer NOT NULL,new_products integer NOT NULL,deals integer NOT NULL,max_savings double precision NOT NULL,
- rating double precision,PRIMARY KEY(generation,id)) PARTITION BY LIST(generation);
-CREATE INDEX IF NOT EXISTS "FRT_geo_scope_lat_idx" ON frt_catalog."FRT_geo_scope"(generation,lat) WHERE active;
 CREATE TABLE IF NOT EXISTS frt_catalog."FRT_delivery_scope"(
  generation text NOT NULL,id integer NOT NULL,lat double precision NOT NULL,lon double precision NOT NULL,
  store_ids integer[] NOT NULL,PRIMARY KEY(generation,id)) PARTITION BY LIST(generation);
 CREATE TABLE IF NOT EXISTS frt_catalog."FRT_search_store"(
- generation text NOT NULL,store_id integer NOT NULL,name_ids integer[] NOT NULL,category_ids integer[] NOT NULL,
- price_ids integer[] NOT NULL,flags smallint[] NOT NULL,discount_pct double precision[] NOT NULL,
- savings double precision[] NOT NULL,verified_pct double precision[] NOT NULL,seen_ids integer[] NOT NULL,
- first_ids integer[] NOT NULL,PRIMARY KEY(generation,store_id)) PARTITION BY LIST(generation);
+ generation text NOT NULL,store_id integer NOT NULL,name_ids integer[] COMPRESSION pglz NOT NULL,category_ids integer[] COMPRESSION pglz NOT NULL,
+ price_ids integer[] COMPRESSION pglz NOT NULL,flags smallint[] COMPRESSION pglz NOT NULL,discount_pct double precision[] COMPRESSION pglz NOT NULL,
+ savings double precision[] COMPRESSION pglz NOT NULL,verified_pct double precision[] COMPRESSION pglz NOT NULL,seen_ids integer[] COMPRESSION pglz NOT NULL,
+ first_ids integer[] COMPRESSION pglz NOT NULL,PRIMARY KEY(generation,store_id)) PARTITION BY LIST(generation);
 -- A dictionary segment is one row, instead of 350,000 separate SQL tuples.
 CREATE TABLE IF NOT EXISTS frt_catalog."FRT_search_text"(
  generation text NOT NULL,kind smallint NOT NULL,segment integer NOT NULL,
- vals text[] NOT NULL,norms text[] NOT NULL,ranks integer[] NOT NULL,
+ vals text[] COMPRESSION pglz NOT NULL,norms text[] COMPRESSION pglz NOT NULL,ranks integer[] COMPRESSION pglz NOT NULL,
  PRIMARY KEY(generation,kind,segment)) PARTITION BY LIST(generation);
 CREATE TABLE IF NOT EXISTS frt_catalog."FRT_search_time"(
  generation text NOT NULL,id integer NOT NULL,epoch_ms bigint,PRIMARY KEY(generation,id)) PARTITION BY LIST(generation);
@@ -91,15 +90,15 @@ CREATE OR REPLACE FUNCTION frt_catalog.search_scope(g text,a double precision,b 
 RETURNS TABLE(store_id integer,outside_radius boolean)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,frt_catalog AS $$
 WITH nearby AS (
- SELECT id FROM frt_catalog."FRT_geo_scope" WHERE generation=g AND active
- AND r BETWEEN 0.1 AND 5 AND lat BETWEEN a-r/110.0 AND a+r/110.0
- AND km_distance(a,b,lat,lon)<=r
+ SELECT id FROM frt_catalog."FRT_relational_stores" WHERE generation=g AND (CASE WHEN geo_override THEN geo_active ELSE active<>0 END)
+ AND r BETWEEN 0.1 AND 5 AND (CASE WHEN geo_override THEN geo_lat ELSE lat END) BETWEEN a-r/110.0 AND a+r/110.0
+ AND km_distance(a,b,CASE WHEN geo_override THEN geo_lat ELSE lat END,CASE WHEN geo_override THEN geo_lon ELSE lon END)<=r
 ), observed AS (
  SELECT DISTINCT unnest(store_ids) AS id FROM frt_catalog."FRT_delivery_scope"
  WHERE generation=g AND r BETWEEN 0.1 AND 5 AND lat BETWEEN a-r/110.0 AND a+r/110.0 AND km_distance(a,b,lat,lon)<=r
 )
 SELECT id,false FROM nearby UNION ALL
-SELECT o.id,true FROM observed o JOIN frt_catalog."FRT_geo_scope" s ON s.generation=g AND s.id=o.id AND s.active
+SELECT o.id,true FROM observed o JOIN frt_catalog."FRT_relational_stores" s ON s.generation=g AND s.id=o.id AND (CASE WHEN s.geo_override THEN s.geo_active ELSE s.active<>0 END)
 WHERE NOT EXISTS(SELECT 1 FROM nearby n WHERE n.id=o.id)
 $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA frt_catalog FROM PUBLIC,anon,authenticated;

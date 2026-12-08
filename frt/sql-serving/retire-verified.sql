@@ -26,7 +26,7 @@ BEGIN
        JOIN pg_namespace pn ON pn.oid=par.relnamespace
        WHERE cn.nspname='frt_catalog' AND pn.nspname='frt_catalog' AND child.relname=par.relname||'_'||old.generation
        AND par.relname=ANY(ARRAY['FRT_relational_meta','FRT_relational_stores','FRT_relational_prices','FRT_dictionary','FRT_relational_frontend_index',
- 'FRT_uuid_chunks','FRT_shop_chunks','FRT_history_chunks','FRT_geo_scope','FRT_delivery_scope','FRT_search_store','FRT_search_text','FRT_search_time'])
+ 'FRT_uuid_chunks','FRT_shop_chunks','FRT_history_chunks','FRT_delivery_scope','FRT_search_store','FRT_search_text','FRT_search_time'])
   LOOP EXECUTE format('DROP TABLE frt_catalog.%I',part.relname);END LOOP;
   DELETE FROM frt_catalog."FRT_upload_chunk" WHERE generation=old.generation;
   DELETE FROM frt_catalog."FRT_generation" WHERE generation=old.generation AND status='retired';

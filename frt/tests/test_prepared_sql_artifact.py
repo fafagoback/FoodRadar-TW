@@ -13,7 +13,7 @@ class PreparedSpoolTest(unittest.TestCase):
     def test_roundtrip_and_tamper(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);spool=root/"spool";spool.mkdir()
-            names={"FRT_"+t for t in SOURCE_COLUMNS}|{"FRT_geo_scope","FRT_delivery_scope","FRT_search_store","FRT_search_text","FRT_search_time"}
+            names={"FRT_"+t for t in SOURCE_COLUMNS}|{"FRT_delivery_scope","FRT_search_store","FRT_search_text","FRT_search_time"}
             tables={name:{"chunks":0,"rows":0,"sha256":[]} for name in names}
             table="FRT_relational_stores";folder=spool/table;folder.mkdir()
             data=b'[{"id":1}]';chunk=folder/"00000.json";chunk.write_bytes(data)

@@ -10,7 +10,7 @@ CREATE OR REPLACE FUNCTION frt_catalog.ingest(op text,g text,runid text,attempt 
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,frt_catalog AS $$
 DECLARE
  tables text[]:=ARRAY['FRT_relational_meta','FRT_relational_stores','FRT_relational_prices','FRT_dictionary','FRT_relational_frontend_index',
- 'FRT_uuid_chunks','FRT_shop_chunks','FRT_history_chunks','FRT_geo_scope','FRT_delivery_scope','FRT_search_store','FRT_search_text','FRT_search_time'];
+ 'FRT_uuid_chunks','FRT_shop_chunks','FRT_history_chunks','FRT_delivery_scope','FRT_search_store','FRT_search_text','FRT_search_time'];
  t text; oldgen text; activegen text; activebatch text; stage record; rec record; part text; batchid text; h text;
  n integer; cnt bigint; chunks bigint; rows_expected bigint; chunks_expected bigint; received bigint;
  sample jsonb; opts jsonb; result jsonb; expected_ids jsonb; actual_ids jsonb;
@@ -55,6 +55,9 @@ BEGIN
    part:=t||'_'||g;
    EXECUTE format('CREATE TABLE frt_catalog.%I PARTITION OF frt_catalog.%I FOR VALUES IN (%L)',part,t,g);
    EXECUTE format('ALTER TABLE frt_catalog.%I ENABLE ROW LEVEL SECURITY',part);
+   IF t IN ('FRT_search_store','FRT_search_text','FRT_relational_stores') THEN
+    EXECUTE format('ALTER TABLE frt_catalog.%I SET (toast_tuple_target=512)',part);
+   END IF;
   END LOOP;
   RETURN jsonb_build_object('status','staging','generation',g,'db_bytes',dbsize);
  END IF;

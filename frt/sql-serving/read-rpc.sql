@@ -9,7 +9,7 @@ BEGIN
  coalesce(sum(s.new_products),0)::int new_products,coalesce(sum(s.deals),0)::int deals,
  coalesce(max(s.max_savings),0) max_savings,count(*) FILTER(WHERE sc.outside_radius)::int remote
  INTO c FROM frt_catalog.search_scope(g,(o->>'a')::float8,(o->>'b')::float8,(o->>'r')::float8) sc
- JOIN frt_catalog."FRT_geo_scope" s ON s.generation=g AND s.id=sc.store_id;
+ JOIN frt_catalog."FRT_relational_stores" s ON s.generation=g AND s.id=sc.store_id;
  SELECT coalesce(jsonb_object_agg(x->>0,x->1),'{}'::jsonb) INTO m FROM jsonb_array_elements(frt_native_codec.j(frt_catalog.native_dict(g,'__metadata'))) x;
  times:=frt_native_codec.j(frt_catalog.native_dict(g,'__crawl_batches'));
  SELECT max((x->>1) COLLATE "C"),min((x->>1) COLLATE "C") INTO latest,baseline FROM jsonb_array_elements(times) x WHERE coalesce(x->>1,'')<>'';
@@ -30,9 +30,8 @@ BEGIN
  SELECT s.id,s.name_rank,coalesce(s.rating,0) rating,coalesce(s.review_count,0) reviews,sc.outside_radius,
  CASE WHEN sort0 IN ('new_asc','new_desc','items_asc','items_desc') THEN frt_catalog.native_header(g,s.id) END header
  FROM frt_catalog.search_scope(g,(o->>'a')::float8,(o->>'b')::float8,(o->>'r')::float8) sc
- JOIN frt_catalog."FRT_geo_scope" gs ON gs.generation=g AND gs.id=sc.store_id
  JOIN frt_catalog."FRT_relational_stores" s ON s.generation=g AND s.id=sc.store_id
- WHERE (NOT coalesce((o->>'newOnly')::boolean,true) OR gs.new_stores>0) AND coalesce(s.name,'')<>''
+ WHERE (NOT coalesce((o->>'newOnly')::boolean,true) OR s.new_stores>0) AND coalesce(s.name,'')<>''
  AND (coalesce(o->>'city','') IN ('','全部') OR strpos(coalesce(s.city,''),o->>'city')>0)
  AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(o->'words') w WHERE strpos(s.search_norm,w)=0)
  ), numbered AS (

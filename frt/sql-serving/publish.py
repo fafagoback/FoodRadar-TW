@@ -48,6 +48,16 @@ def rows_for(src,out,*,serialized=False):
             inventory={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if inventory!=set(SOURCE_COLUMNS):raise ValueError(f'Unexpected source inventory {inventory}')
         master={r['id']:r for r in jsonlines(out/'store-search.jsonl')}
+        geo=json.loads((out/'geo.json').read_text())
+        geo_cols=['id','lat','lon','active','products','current_count','ref_count','promos','new_stores','new_products','deals','max_savings','rating']
+        geo_by_id={}
+        for raw in geo['geo']:
+            if len(raw)!=len(geo_cols):raise ValueError('Geo projection width')
+            v=dict(zip(geo_cols,raw));v['active']=bool(v['active'])
+            if v['id'] in geo_by_id:raise ValueError('Duplicate geo ID')
+            geo_by_id[v['id']]=v
+        if set(geo_by_id)!=set(master):raise ValueError('Store and geo ID mismatch')
+        seen_stores=set()
         for t,cols in SOURCE_COLUMNS.items():
             if db is not None and [r[1] for r in db.execute(f'PRAGMA table_info({t})')]!=cols:
                 raise ValueError('Source schema changed: '+t)
@@ -67,14 +77,15 @@ def rows_for(src,out,*,serialized=False):
                     d={k:hexbyte(row[k]) if isinstance(row[k],bytes) else row[k] for k in cols}
                     if t=='relational_stores':
                         s=master[d['id']];d.update(name_rank=s['name_rank'],search_norm=s['search_norm'])
+                        if d['id'] in seen_stores:raise ValueError('Duplicate store ID')
+                        seen_stores.add(d['id'])
+                        q=geo_by_id[d['id']]
+                        override=any(d[k]!=q[k] for k in ('lat','lon','rating')) or bool(d['active'])!=q['active']
+                        d.update({k:q[k] for k in ('products','current_count','ref_count','promos','new_stores','new_products','deals','max_savings')})
+                        d.update(geo_override=override,**{'geo_'+k:q[k] if override else None for k in ('lat','lon','active','rating')})
                     yield d
             yield 'FRT_'+t,source()
-        geo=json.loads((out/'geo.json').read_text())
-        geo_cols=['id','lat','lon','active','products','current_count','ref_count','promos','new_stores','new_products','deals','max_savings','rating']
-        def geos():
-            for g in geo['geo']:
-                d=dict(zip(geo_cols,g));d['active']=bool(d['active']);yield d
-        yield 'FRT_geo_scope',geos()
+        if seen_stores!=set(geo_by_id):raise ValueError('Store/geo row inventory mismatch')
         yield 'FRT_delivery_scope',(dict(zip(['id','lat','lon','store_ids'],r)) for r in geo['points'])
         cols=['store_id','name_ids','category_ids','price_ids','flags','discount_pct','savings','verified_pct','seen_ids','first_ids']
         yield 'FRT_search_store',(dict(zip(cols,r)) for r in jsonlines(out/'search.jsonl'))
@@ -92,7 +103,7 @@ def prepare(src,out,spool):
             meta={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM relational_meta')}
         identity={'sha256':filehash(src),'source_bytes':src.stat().st_size}
     expected=json.loads((out/'expected.json').read_text())
-    batch=meta['batch'];sha=identity['sha256'];gen=batch+'_'+sha[:16]
+    batch=meta['batch'];sha=hashlib.sha256(b'frt-store-v3\\0'+bytes.fromhex(identity['sha256'])).hexdigest();gen=batch+'_'+sha[:16]
     assert meta['format']=='foodradar-relational-overlay-v10' and re.fullmatch(r'\d{14}',batch)
     assert expected['stores']==meta['counts']['stores'] and expected['products']==meta['counts']['searchable_links']
     manifest=dict(batch=batch,sha256=sha,source_bytes=identity['source_bytes'],
@@ -117,7 +128,6 @@ def prepare(src,out,spool):
         manifest['tables'][table]={'rows':count,'chunks':chunk,'sha256':[filehash(folder/f'{i:05}.json') for i in range(chunk)]}
         print('FRT_EXPORT',table,count,chunk,flush=True)
     assert manifest['tables']['FRT_relational_stores']['rows']==expected['stores']
-    assert manifest['tables']['FRT_geo_scope']['rows']==expected['stores']
     return gen,manifest
 
 def load_prepared(spool):
@@ -126,7 +136,7 @@ def load_prepared(spool):
     batch=manifest['batch'];sha=manifest['sha256']
     if not re.fullmatch(r'\d{14}',batch) or not re.fullmatch(r'[0-9a-f]{64}',sha):
         raise ValueError('Invalid prepared SQL identity')
-    tables={'FRT_'+t for t in SOURCE_COLUMNS}|{'FRT_geo_scope','FRT_delivery_scope','FRT_search_store','FRT_search_text','FRT_search_time'}
+    tables={'FRT_'+t for t in SOURCE_COLUMNS}|{'FRT_delivery_scope','FRT_search_store','FRT_search_text','FRT_search_time'}
     if set(manifest['tables'])!=tables:raise ValueError('Prepared SQL table inventory mismatch')
     for table,spec in manifest['tables'].items():
         count=spec['chunks']; hashes=spec['sha256']
