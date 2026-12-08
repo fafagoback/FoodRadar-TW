@@ -107,7 +107,7 @@ def prepare(src,out,spool):
 
 def load_prepared(spool):
     """Validate the exact immutable upload chunks saved in the Artifact."""
-    manifest=json.loads((spool/'manifest.json').read_text())
+    manifest=json.loads((spool.parent/'manifest.json').read_text())
     batch=manifest['batch'];sha=manifest['sha256']
     if not re.fullmatch(r'\d{14}',batch) or not re.fullmatch(r'[0-9a-f]{64}',sha):
         raise ValueError('Invalid prepared SQL identity')
@@ -118,6 +118,7 @@ def load_prepared(spool):
         if type(count) is not int or count<0 or len(hashes)!=count:
             raise ValueError('Invalid prepared SQL chunk inventory '+table)
         folder=spool/table
+        if count==0 and not folder.exists():folder.mkdir()
         if {p.name for p in folder.iterdir()}!={f'{i:05}.json' for i in range(count)}:
             raise ValueError('Prepared SQL chunk inventory mismatch '+table)
         for i,expected in enumerate(hashes):
@@ -226,7 +227,7 @@ def main():
     if a.prepare_spool:
         a.prepare_spool.mkdir(parents=True,exist_ok=False)
         gen,manifest=prepare(a.source,a.projection,a.prepare_spool)
-        (a.prepare_spool/'manifest.json').write_text(dump(manifest),encoding='utf-8')
+        (a.prepare_spool.parent/'manifest.json').write_text(dump(manifest),encoding='utf-8')
         print('FRT_SQL_PREPARED='+gen,flush=True)
         return
     context=nullcontext(a.prepared_spool) if a.prepared_spool else tempfile.TemporaryDirectory(prefix='frt-sql-')
