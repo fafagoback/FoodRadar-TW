@@ -32,6 +32,11 @@ on:
       - 'frt/tests/sql_reader_regression.py'
       - 'frt/sql-serving/search.sql'
       - 'frt/sql-serving/read-rpc.sql'
+      - 'frt/sql-serving/schema.sql'
+      - 'frt/sql-serving/sql-native-codec.sql'
+      - 'frt/sql-serving/sql-native-reader.sql'
+      - 'frt/sql-serving/sql_native_codec.py'
+      - 'frt/sql-serving/sql_native_adaptive.py'
 permissions:
   contents: write
   actions: write
