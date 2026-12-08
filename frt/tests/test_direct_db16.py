@@ -1,6 +1,8 @@
 """Compare DB16 direct State to the old SQLite path without contacting SB/HF."""
 import hashlib
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,7 +19,8 @@ from db_store_result import compute_store
 from direct_db16 import merge_verified
 from direct_state import StateCollection, load_serving_source
 from fr_db.compact_web_adapter import load_serving_source as old_source
-from native import build_native
+from native import build_native, TRANSIENT_FORMAT
+from sql_native_layout import transform
 from state_pack import encode_shop
 from test_packed_updates import document
 from verified_prices import quote_from_native_item
@@ -101,6 +104,7 @@ class DirectDB16Tests(unittest.TestCase):
                                    separators=(",",":"),allow_nan=False).encode()).hexdigest()
                 aa,bb=root/"old-rows",root/"new-rows"
                 r1,r2=build_native(old,aa,roster),build_native(new,bb,roster)
+                self.assertEqual(r2['format'],TRANSIENT_FORMAT)
                 self.assertEqual(r1["counts"],r2["counts"])
                 for path in aa.glob("*.jsonl"):
                     other=bb/path.name
@@ -111,6 +115,30 @@ class DirectDB16Tests(unittest.TestCase):
                         self.assertEqual(metadata(path),metadata(other))
                     else:
                         self.assertEqual(path.read_bytes(),other.read_bytes(),path.name)
+                for path in aa.glob('*.bin'):
+                    self.assertEqual(path.read_bytes(),(bb/path.name).read_bytes(),path.name)
+                compressed=root/'legacy-compressed'
+                build_native(new,compressed,roster,legacy_compressed=True)
+                old_sql,new_sql=root/'legacy-sql',root/'raw-sql'
+                transform(compressed,old_sql);transform(bb,new_sql)
+                for path in old_sql.glob('*.jsonl'):
+                    self.assertEqual(path.read_bytes(),(new_sql/path.name).read_bytes(),path.name)
+                reader=os.environ.get('FRT_TEST_READER_DIR')
+                if reader:
+                    for source,dest in ((compressed,root/'legacy-projection'),(bb,root/'raw-projection')):
+                        dest.mkdir()
+                        subprocess.run(['node',str(ROOT/'frt/sql-serving/project.mjs'),str(source),reader,str(dest)],check=True)
+                    for path in (root/'legacy-projection').iterdir():
+                        other=root/'raw-projection'/path.name
+                        if path.name=='geo.json':
+                            a_geo,b_geo=json.loads(path.read_text()),json.loads(other.read_text())
+                            a_geo.pop('routes');b_geo.pop('routes')
+                            self.assertEqual(a_geo,b_geo)
+                        else:self.assertEqual(path.read_bytes(),other.read_bytes(),path.name)
+                bad=bb/'dictionary.bin'
+                blob=bad.read_bytes();bad.write_bytes(bytes([blob[0]^1])+blob[1:])
+                with self.assertRaisesRegex(ValueError,'Binary payload identity mismatch'):
+                    transform(bb,root/'corrupt-sql')
             finally:
                 old.close()
                 new.close()

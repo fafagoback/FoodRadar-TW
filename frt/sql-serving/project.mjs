@@ -8,14 +8,33 @@ const [src,core,out]=process.argv.slice(2);
 // SQLite is supported only as a historical benchmark fixture. Production
 // receives direct native table rows from the DB16 encoder.
 const direct=fs.statSync(src).isDirectory();
+const sourceManifest=direct?JSON.parse(fs.readFileSync(path.join(src,'manifest.json'),'utf8')):null;
+const raw=sourceManifest?.format==='frt-native-transient-msgpack-v1';
+if(direct&&!raw&&sourceManifest.format!=='frt-native-rows-v1')throw Error('Unknown source row format');
 const sql=direct?null:new DatabaseSync(src,{readOnly:true});
 const lines=table=>fs.readFileSync(path.join(src,table+'.jsonl'),'utf8').split('\n').filter(Boolean).map(JSON.parse);
 const table=direct?Object.fromEntries(['relational_meta','relational_prices','relational_stores','dictionary','relational_frontend_index'].map(t=>[t,lines(t)])):null;
-const indexed=direct?Object.fromEntries(['dictionary','relational_frontend_index'].map(t=>[t,new Map(table[t].map(r=>[r.key,Buffer.from(r.payload.slice(2),'hex')]))])):null;
+const indexed=direct?Object.fromEntries(['dictionary','relational_frontend_index'].map(t=>[t,new Map(table[t].map(r=>[r.key,raw?r.payload:Buffer.from(r.payload.slice(2),'hex')]))])):null;
 const meta=Object.fromEntries((direct?table.relational_meta:sql.prepare('SELECT key,value FROM relational_meta').all()).map(x=>[x.key,JSON.parse(x.value)]));
 const {v10Primitives:P}=await import(pathToFileURL(path.join(core,'web','sqlite-catalog.js')));
 const {decodeV10Block,resolveScope}=await import(pathToFileURL(path.join(core,'web','catalog-v10-engine.js')));
-const payload=(table,key)=>{const row=direct?{payload:indexed[table].get(key)}:sql.prepare('SELECT payload FROM '+table+' WHERE key=?').get(key);if(!row?.payload)throw Error('Missing '+key);return P.unpack(row.payload);};
+const {decode:decodeMessagePack}=await import(pathToFileURL(path.join(core,'web','vendor','catalog-codecs.mjs')));
+const binaryFiles=raw?Object.fromEntries(['dictionary','relational_frontend_index'].map(t=>{
+  const file=path.join(src,t+'.bin'),size=fs.statSync(file).size;
+  if(size!==sourceManifest.tables[t].payload_bytes)throw Error('Binary payload length mismatch '+t);
+  return [t,{fd:fs.openSync(file,'r'),size}];
+})):null;
+const readPayload=(t,value)=>{
+  if(!raw)return P.unpack(value);
+  if(!Array.isArray(value)||value.length!==2)throw Error('Missing binary payload pointer '+t);
+  const [offset,size]=value,{fd,size:total}=binaryFiles[t];
+  if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<=0||offset+size>total)throw Error('Invalid binary payload range '+t);
+  const b=Buffer.allocUnsafe(size);
+  let done=0;
+  while(done<size){const n=fs.readSync(fd,b,done,size-done,offset+done);if(!n)throw Error('Truncated binary payload '+t);done+=n;}
+  return decodeMessagePack(b);
+};
+const payload=(table,key)=>{const row=direct?{payload:indexed[table].get(key)}:sql.prepare('SELECT payload FROM '+table+' WHERE key=?').get(key);if(!row?.payload)throw Error('Missing '+key);return readPayload(table,row.payload);};
 const idx=k=>payload('relational_frontend_index',k);
 const geo=idx('geo_stores'),manifest=idx('geo_manifest'),delivery=idx('delivery_points');
 const geos=new Map(geo.map(g=>[g[0],g]));
@@ -48,7 +67,7 @@ function ranks(values){
 }
 const segments=[];
 for(const {key,payload:bytes} of (direct?table.dictionary.filter(r=>/^(product_name|category):/.test(r.key)).map(r=>({...r,payload:indexed.dictionary.get(r.key)})):sql.prepare("SELECT key,payload FROM dictionary WHERE key LIKE 'product_name:%' OR key LIKE 'category:%' ORDER BY key").iterate())){
-  const [kind,seg]=key.split(':');const vals=P.unpackStringDict(P.unpack(bytes),cjk).map(v=>String(v??""));
+  const [kind,seg]=key.split(':');const vals=P.unpackStringDict(readPayload('dictionary',bytes),cjk).map(v=>String(v??""));
   segments.push([kind==="product_name"?0:1,Number(seg),vals]);
 }
 const nameRanks=ranks(segments.filter(x=>x[0]===0).flatMap(x=>x[2]));
@@ -114,4 +133,5 @@ for(const test of cases){
   test.priceTop=test.priceTop.slice(0,50).map(x=>x.slice(0,3));delete test.ids;
 }
 fs.writeFileSync(path.join(out,'expected.json'),JSON.stringify({stores,products,cases}));
+if(binaryFiles)for(const {fd} of Object.values(binaryFiles))fs.closeSync(fd);
 console.log('Projection verified',stores,products);

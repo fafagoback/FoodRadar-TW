@@ -4,11 +4,13 @@ No network or database writes.
 """
 import base64,hashlib,json,sqlite3,sys,urllib.parse
 from pathlib import Path
+from contextlib import nullcontext
 import msgpack,zstandard
 from sql_native_codec import encode,decode
 from publish import SOURCE_COLUMNS,dump,hexbyte
 D=zstandard.ZstdDecompressor()
 def unpack(b):return msgpack.unpackb(D.decompress(b),raw=False,strict_map_key=False)
+def unpack_raw(b):return msgpack.unpackb(b,raw=False,strict_map_key=False)
 def leb(b):
     out=[];x=s=0
     for v in b:
@@ -115,44 +117,62 @@ def url(rem,name,uuid):
         v=rem[0]
         return None if v is None else '' if v=='' else v[1:] if v.startswith('!') else prefix+v
     return prefix+urllib.parse.quote((name or '') if rem is None else rem,safe="~!*'()")+'/'+base64.urlsafe_b64encode(uuid).decode().rstrip('=')
-def read_source(src):
+def read_source(src,*,raw=False):
     if src.is_dir():
+        manifest=json.loads((src/'manifest.json').read_text()) if raw else None
         for t,cols in SOURCE_COLUMNS.items():
-            with (src/(t+'.jsonl')).open() as f:
+            binary=raw and 'payload' in cols
+            h=hashlib.sha256();offset=0
+            with (src/(t+'.jsonl')).open() as f, (
+                (src/(t+'.bin')).open('rb') if binary else nullcontext()
+            ) as blob:
                 rows=[]
                 for line in f:
                     d=json.loads(line)
                     for k in ('uuid','payload'):
-                        if k in d:d[k]=bytes.fromhex(d[k][2:])
+                        if k not in d:continue
+                        if binary and k=='payload':
+                            start,size=d[k]
+                            if type(start) is not int or type(size) is not int or start!=offset or size<=0:
+                                raise ValueError('Invalid binary payload range '+t)
+                            value=blob.read(size)
+                            if len(value)!=size:raise ValueError('Truncated binary payload '+t)
+                            offset+=size;h.update(value);d[k]=value
+                        else:d[k]=bytes.fromhex(d[k][2:])
                     rows.append(d)
+                if binary and (blob.read(1) or offset!=manifest['tables'][t]['payload_bytes']
+                               or h.hexdigest()!=manifest['tables'][t]['payload_sha256']):
+                    raise ValueError('Binary payload identity mismatch '+t)
             yield t,rows
     else:
         with sqlite3.connect(src.resolve().as_uri()+'?mode=ro',uri=True) as db:
             db.row_factory=sqlite3.Row
             for t,cols in SOURCE_COLUMNS.items():yield t,[dict(r) for r in db.execute(f'SELECT * FROM {t} ORDER BY {cols[0]}')]
 def transform(src,dst):
-    tables=dict(read_source(src))
+    raw=src.is_dir() and json.loads((src/'manifest.json').read_text())['format']=='frt-native-transient-msgpack-v1'
+    decode_payload=unpack_raw if raw else unpack
+    tables=dict(read_source(src,raw=raw))
     meta={r['key']:json.loads(r['value']) for r in tables['relational_meta']}
     assert meta['format']=='foodradar-relational-overlay-v10'
-    dictionary={r['key']:unpack(r['payload']) for r in tables['dictionary']}
+    dictionary={r['key']:decode_payload(r['payload']) for r in tables['dictionary']}
     cjk=dictionary['__cjk']
     index=tables['relational_frontend_index']
     stores={r['id']:r for r in tables['relational_stores']}
     headers={};deals={};n_products=0;n_deals=0
-    mf=next(unpack(r['payload']) for r in index if r['key']=='geo_manifest')
+    mf=next(decode_payload(r['payload']) for r in index if r['key']=='geo_manifest')
     header_keys={x[0] for x in mf['headers']}
     product_keys={x[0] for x in mf['products']}
     for row in index:
         k=row['key']
         if k in header_keys:
-            for h in unpack(row['payload']):
+            for h in decode_payload(row['payload']):
                 h=list(h);id0=h[0];st=stores[id0];h[5]=url(h[5],st['name'],st['uuid'])
                 assert id0 not in headers
                 headers[id0]=h
         elif k in product_keys:
             # The search projection already contains every searchable column.
             # Only the historical-deal date and card are absent from that projection.
-            v,n,cols=unpack(row['payload']);assert v==10 and len(cols)==13
+            v,n,cols=decode_payload(row['payload']);assert v==10 and len(cols)==13
             ids=col(cols[0],n);ords=col(cols[1],n);flags=col(cols[5],n)
             n_products+=n
             dates=col(cols[11],n);cards=col(cols[12],n)
@@ -171,6 +191,10 @@ def transform(src,dst):
         assert len({r[0] for r in rows})==len(rows)
         newindex.append({'key':'d:'+str(id0),'payload':encode(rows)})
     tables['relational_frontend_index']=newindex
+    # The old compressed V10 index is never published. Report the final index size.
+    meta['counts']['frontend_index_bytes']=sum(len(r['payload']) for r in newindex)
+    for r in tables['relational_meta']:
+        if r['key']=='counts':r['value']=json.dumps(meta['counts'],ensure_ascii=False,sort_keys=True)
     newdict=[]
     for k,v in dictionary.items():
         if k=='__cjk':continue
@@ -182,9 +206,9 @@ def transform(src,dst):
         if k.startswith(('product_name:','category:')):v=utf8_dict(v,cjk)
         newdict.append({'key':k,'payload':encode(v)})
     tables['dictionary']=newdict
-    for r in tables['uuid_chunks']:r['payload']=uuid_bytes(unpack(r['payload']))
-    for r in tables['shop_chunks']:r['payload']=encode(shop_chunk(unpack(r['payload']),cjk))
-    for r in tables['history_chunks']:r['payload']=encode(history_chunk(unpack(r['payload'])))
+    for r in tables['uuid_chunks']:r['payload']=uuid_bytes(decode_payload(r['payload']))
+    for r in tables['shop_chunks']:r['payload']=encode(shop_chunk(decode_payload(r['payload']),cjk))
+    for r in tables['history_chunks']:r['payload']=encode(history_chunk(decode_payload(r['payload'])))
     tables['relational_meta'].append({'key':'sql_reader_format','value':json.dumps('native-indexed-v2')})
     # Bound each immutable upload row to 1.5 MB bytea (3 MB in hex transport).
     # Split the few larger binary trees losslessly; retain deterministic part IDs.

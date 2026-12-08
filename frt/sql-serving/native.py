@@ -1,9 +1,11 @@
 """DB16 native serving encoder: write FRT PostgreSQL rows, never a website SQLite.
 
 Use the same pinned FR packing primitives and verified per-store worker state.
-The local JSONL directory is a transient transport, not another published DB.
+Temporary MessagePack payloads are written as binary sidecars without ZSTD or hex.
+Only the final SQL writer materializes the PostgreSQL bytea transport.
 """
 import hashlib,json,sys
+from contextlib import nullcontext
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/"src"),str(ROOT/"src/fr_db"),str(ROOT/"scripts")]
@@ -21,19 +23,35 @@ COLUMNS={
  "relational_frontend_index":("key","payload"),"dictionary":("key","payload"),
  "uuid_chunks":("id","payload"),"shop_chunks":("id","payload"),"history_chunks":("id","payload")
 }
-def write_native(directory,tables):
+TRANSIENT_FORMAT = 'frt-native-transient-msgpack-v1'
+
+class RawMessagePack:
+    """The pinned encoder already serialized the value; never compress temporary blocks."""
+    def compress(self, data):
+        return data
+
+
+def write_native(directory,tables,*,raw_payloads=False):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=False)
     inventory={};identity=hashlib.sha256();logical_bytes=0
     if set(tables)!=set(COLUMNS):raise ValueError("Invalid native table inventory")
     for name,cols in sorted(COLUMNS.items()):
         previous=None;count=0;h=hashlib.sha256()
-        with (directory/(name+".jsonl")).open("wb") as f:
+        binary = raw_payloads and 'payload' in cols
+        blob_hash=hashlib.sha256();offset=0
+        with (directory/(name+".jsonl")).open("wb") as f, (
+            (directory/(name+".bin")).open('wb') if binary else nullcontext()
+        ) as blob:
             for row in tables[name]:
                 if len(row)!=len(cols) or (previous is not None and row[0]<=previous):raise ValueError("Native row key/order mismatch "+name)
                 previous=row[0];count+=1
                 d={}
                 for k,v in zip(cols,row):
-                    if isinstance(v,bytes):
+                    if binary and k=='payload':
+                        if not isinstance(v,bytes):raise ValueError('Expected MessagePack bytes')
+                        d[k]=[offset,len(v)];offset+=len(v);logical_bytes+=len(v)
+                        blob.write(v);blob_hash.update(v)
+                    elif isinstance(v,bytes):
                         logical_bytes+=len(v);d[k]="\\x"+v.hex()
                     else:
                         logical_bytes+=len(json.dumps(v,ensure_ascii=False).encode());d[k]=v
@@ -41,13 +59,16 @@ def write_native(directory,tables):
                 f.write(line);h.update(line)
         inventory[name]={"rows":count,"sha256":h.hexdigest()}
         identity.update(name.encode()+b"\0"+h.digest())
-    result={"format":"frt-native-rows-v1","tables":inventory,"sha256":identity.hexdigest(),"source_bytes":logical_bytes}
+        if binary:
+            inventory[name].update(payload_bytes=offset,payload_sha256=blob_hash.hexdigest())
+            identity.update(blob_hash.digest())
+    result={"format":TRANSIENT_FORMAT if raw_payloads else "frt-native-rows-v1","tables":inventory,"sha256":identity.hexdigest(),"source_bytes":logical_bytes}
     (directory/"manifest.json").write_text(json.dumps(result,sort_keys=True))
     return result
 
-def build_native(collection,directory,roster):
+def build_native(collection,directory,roster,*,legacy_compressed=False):
     source,store_rows=(load_direct_source(collection) if isinstance(collection,StateCollection) else load_serving_source(collection))
-    enc=zstd.ZstdCompressor(level=22,write_content_size=True)
+    enc=zstd.ZstdCompressor(level=22,write_content_size=True) if legacy_compressed else RawMessagePack()
     pools=_build_token_pools(source)
     chunks,history,sc,hc,shared_uuids,descs,c1,c2,active=_pack_v3_records(source,pools,store_sort_key=geographic_key)
     indexes,searchable=build_frontend_blocks(source,pools,active,sc,hc,enc,roster,roster["source"])
@@ -66,7 +87,7 @@ def build_native(collection,directory,roster):
         "relational_prices":((new,*source.price_rows[old]) for old,new in sorted(pools.pid_remap.items(),key=lambda kv:kv[1])),
         "relational_frontend_index":sorted(indexes.items()),"dictionary":sorted(dictionaries.items()),
         "uuid_chunks":enumerate(uuids,1),"shop_chunks":enumerate(shops,1),"history_chunks":enumerate(histories,1)}
-    result=write_native(directory,tables)
+    result=write_native(directory,tables,raw_payloads=not legacy_compressed)
     for table,key in (("relational_stores","stores"),("relational_prices","prices"),("uuid_chunks","uuid_chunks"),("shop_chunks","shop_chunks"),("history_chunks","history_chunks")):
         if result["tables"][table]["rows"]!=counts[key]:raise ValueError("Native source count mismatch "+table)
     return {**result,"batch":meta["batch"],"counts":counts}
