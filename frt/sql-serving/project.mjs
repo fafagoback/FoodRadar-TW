@@ -19,7 +19,8 @@ const table=direct?Object.fromEntries(['relational_meta','relational_prices','re
 const indexed=direct?Object.fromEntries(['dictionary','relational_frontend_index'].map(t=>[t,new Map(table[t].map(r=>[r.key,raw?r.payload:Buffer.from(r.payload.slice(2),'hex')]))])):null;
 const meta=Object.fromEntries((direct?table.relational_meta:sql.prepare('SELECT key,value FROM relational_meta').all()).map(x=>[x.key,JSON.parse(x.value)]));
 const {v10Primitives:P}=await import(pathToFileURL(path.join(core,'web','sqlite-catalog.js')));
-const {decodeV10Block,resolveScope}=await import(pathToFileURL(path.join(core,'web','catalog-v10-engine.js')));
+const {decodeV10Block}=await import(pathToFileURL(path.join(core,'web','catalog-v10-engine.js')));
+const {resolveFRTScope}=await import('./scope.mjs');
 const {decode:decodeMessagePack}=await import(pathToFileURL(path.join(core,'web','vendor','catalog-codecs.mjs')));
 const binaryFiles=raw?Object.fromEntries(['dictionary','relational_frontend_index'].map(t=>{
   const file=path.join(src,t+'.bin'),size=fs.statSync(file).size;
@@ -52,7 +53,7 @@ const routes=[];
 for(const [kind,items] of [['header',manifest.headers],['product',manifest.products]])for(const [key,ids,flags] of items)routes.push([key,kind,ids,flags??0]);
 const samples=[[25.033,121.5654,5],[25.0478,121.517,1],[24.1477,120.6736,5],[22.6273,120.3014,5],[23.991,121.611,5],[23.002,120.227,3]];
 const cases=samples.map(([latitude,longitude,radiusKm])=>{
-  const scope=resolveScope(geos,delivery.points,memberships,{enabled:true,latitude,longitude,radiusKm});
+  const scope=resolveFRTScope(geos,delivery.points,memberships,{enabled:true,latitude,longitude,radiusKm},P.distance);
   return {latitude,longitude,radiusKm,nearby:[...scope.nearby].sort((a,b)=>a-b),observed:[...scope.observed].sort((a,b)=>a-b),ids:scope.ids,products:0,promos:0,deals:0,newProducts:0,priceTop:[]};
 });
 fs.writeFileSync(path.join(out,'geo.json'),JSON.stringify({geo:geo.map(g=>g.slice(0,13)),points:delivery.points.map(([id,lat,lon])=>[id,lat,lon,memberships.get(id)]),routes,source:delivery.source}));
