@@ -94,8 +94,10 @@ WITH nearby AS (
  AND r BETWEEN 0.1 AND 5 AND (CASE WHEN geo_override THEN geo_lat ELSE lat END) BETWEEN a-r/110.0 AND a+r/110.0
  AND km_distance(a,b,CASE WHEN geo_override THEN geo_lat ELSE lat END,CASE WHEN geo_override THEN geo_lon ELSE lon END)<=r
 ), observed AS (
- SELECT DISTINCT unnest(store_ids) AS id FROM frt_catalog."FRT_delivery_scope"
- WHERE generation=g AND r BETWEEN 0.1 AND 5 AND lat BETWEEN a-r/110.0 AND a+r/110.0 AND km_distance(a,b,lat,lon)<=r
+ SELECT u.store_id AS id FROM frt_catalog."FRT_delivery_scope" p
+ CROSS JOIN LATERAL unnest(p.store_ids) AS u(store_id)
+ WHERE p.generation=g AND r BETWEEN 0.1 AND 5 AND p.lat BETWEEN a-r/110.0 AND a+r/110.0 AND km_distance(a,b,p.lat,p.lon)<=r
+ GROUP BY u.store_id HAVING count(DISTINCT p.id)>=3
 )
 SELECT id,false FROM nearby UNION ALL
 SELECT o.id,true FROM observed o JOIN frt_catalog."FRT_relational_stores" s ON s.generation=g AND s.id=o.id AND (CASE WHEN s.geo_override THEN s.geo_active ELSE s.active<>0 END)

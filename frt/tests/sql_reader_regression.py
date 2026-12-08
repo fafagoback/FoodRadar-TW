@@ -74,6 +74,25 @@ DO $test$ DECLARE v jsonb; BEGIN
  v:=frt_catalog.native_stores_page('{G}',{j(O)},'{B}');
  IF (v->>'total')::int<>2 OR (v->'rows'->0->>'store_id')::int<>1 THEN RAISE EXCEPTION 'off-page card was decoded %',v; END IF;
 END $test$;
+-- Add isolated scope cases after all existing card and product tests.
+INSERT INTO frt_catalog."FRT_relational_stores"
+ SELECT generation,3,decode('00000000000000000000000000000003','hex'),'遠距1',city,locality,25.15,121.5654,rating,review_count,active,3,'remote1',products,current_count,ref_count,promos,new_stores,new_products,deals,max_savings,false,NULL,NULL,NULL,NULL FROM frt_catalog."FRT_relational_stores" WHERE generation='{G}' AND id=1;
+INSERT INTO frt_catalog."FRT_relational_stores"
+ SELECT generation,4,decode('00000000000000000000000000000004','hex'),'遠距2',city,locality,25.15,121.5654,rating,review_count,active,4,'remote2',products,current_count,ref_count,promos,new_stores,new_products,deals,max_savings,false,NULL,NULL,NULL,NULL FROM frt_catalog."FRT_relational_stores" WHERE generation='{G}' AND id=1;
+INSERT INTO frt_catalog."FRT_relational_stores"
+ SELECT generation,5,decode('00000000000000000000000000000005','hex'),'遠距3',city,locality,25.15,121.5654,rating,review_count,active,5,'remote3',products,current_count,ref_count,promos,new_stores,new_products,deals,max_savings,false,NULL,NULL,NULL,NULL FROM frt_catalog."FRT_relational_stores" WHERE generation='{G}' AND id=1;
+INSERT INTO frt_catalog."FRT_delivery_scope" VALUES
+ ('{G}',1,25.033,121.5654,ARRAY[3,3,3,4,5]),
+ ('{G}',2,25.04,121.5654,ARRAY[4,5]),
+ ('{G}',3,25.05,121.5654,ARRAY[5]),
+ ('{G}',4,25.15,121.5654,ARRAY[3,4]);
+DO $scope$ DECLARE ids int[]; BEGIN
+ SELECT array_agg(store_id ORDER BY store_id) INTO ids FROM frt_catalog.search_scope('{G}',25.033,121.5654,5);
+ IF ids IS DISTINCT FROM ARRAY[1,2,5] THEN RAISE EXCEPTION 'three distinct nearby points expected, got %',ids; END IF;
+ IF NOT EXISTS(SELECT 1 FROM frt_catalog.search_scope('{G}',25.033,121.5654,5) WHERE store_id=5 AND outside_radius) THEN RAISE EXCEPTION 'remote evidence flag missing'; END IF;
+ SELECT array_agg(store_id ORDER BY store_id) INTO ids FROM frt_catalog.search_scope('{G}',25.033,121.5654,1);
+ IF ids IS DISTINCT FROM ARRAY[1,2] THEN RAISE EXCEPTION 'smaller radius must restrict evidence, got %',ids; END IF;
+END $scope$;
 SELECT 'FRT SQL reader regression PASS';
 """)
 name="frt-reader-test-"+uuid.uuid4().hex[:12]

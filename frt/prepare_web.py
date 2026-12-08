@@ -111,6 +111,13 @@ def main():
             for name in ("sqlite-storage.js", "sqlite-catalog.js", "catalog-v10-engine.js", "catalog-v10-worker.js", "catalog-v10-client.js"):
                 (ROOT/"web"/name).write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":web/"+name]))
     web=ROOT/"web"
+    if CFG.get("v10_reader") is True:
+        engine=web/"catalog-v10-engine.js"
+        source=engine.read_text(encoding="utf-8")
+        start=source.index("export function resolveScope(")
+        end=source.index("export function decodeV10Block(",start)
+        helper=(ROOT/"frt/sql-serving/scope.mjs").read_text(encoding="utf-8").replace("export function resolveFRTScope(", "function resolveFRTScope(", 1)
+        engine.write_text(source[:start]+helper+"\nexport function resolveScope(geos,points,observedByPoint,location){return resolveFRTScope(geos,points,observedByPoint,location,P.distance);}\n\n"+source[end:],encoding="utf-8")
     edit(web/"config.js", "SINGLE_POINT: true", "SINGLE_POINT: false")
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")
     edit(ROOT/"scripts/build_sqlite_site_version.py", "fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json")
@@ -261,7 +268,7 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     html.write_text(html.read_text(encoding="utf-8").replace("載入中...","讀取中..."),encoding="utf-8")
     if CFG.get("v10_reader") is True:
         edit(web/"app.js", "'./sqlite-catalog.js'", "'./catalog-v10-client.js'")
-        edit(web/"app.js", """+ escapeHtml(name || address) + '</a>';""", """+ escapeHtml(name || address) + '</a>' + (row.delivery_observed_outside_radius ? ' <small title="附近探索點曾觀測，實際配送以 Uber Eats 為準">遠距觀測</small>' : '');""")
+        edit(web/"app.js", """+ escapeHtml(name || address) + '</a>';""", """+ escapeHtml(name || address) + '</a>' + (row.delivery_observed_outside_radius ? ' <small title="搜尋半徑內至少三個不同探索點曾共同觀測，實際配送以 Uber Eats 為準">遠距觀測</small>' : '');""")
         # Candidate mode is opt-in and never modifies the production pointer.
         if os.getenv("FRT_V10_CANDIDATE") == "1":
             edit(web/"config.js", 'HF_SQLITE_POINTER: "DB/current.json"', 'HF_SQLITE_POINTER: "DB/v10-candidate.json", V10_CANDIDATE: true')
