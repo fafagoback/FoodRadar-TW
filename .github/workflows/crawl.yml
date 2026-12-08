@@ -552,6 +552,9 @@ jobs:
 
   publication_preflight:
     name: 發布前復原舊批次與退役資料庫
+    concurrency:
+      group: foodradar-database-publisher
+      cancel-in-progress: false
     needs: [ingest]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db' || inputs.mode == 'resume_db16' || inputs.mode == 'resume_sql'))) }}
     runs-on: ubuntu-latest

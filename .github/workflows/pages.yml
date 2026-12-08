@@ -77,6 +77,7 @@ jobs:
         run: |
           python3 -m pip install 'huggingface_hub>=0.30,<2' 'requests>=2.32,<3' 'pyyaml>=6,<7'
           python3 frt/tests/test_state_recovery.py
+          python3 frt/tests/test_pipeline_handoff.py
           python3 frt/tests/test_rotation.py
           python3 frt/tests/test_rotation_schema.py
           python3 frt/tests/test_prepared_sql_artifact.py
