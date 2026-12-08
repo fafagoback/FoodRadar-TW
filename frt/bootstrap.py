@@ -131,6 +131,19 @@ def main():
             else:
                 shutil.copy2(source, destination)
         shutil.copy2(ROOT / "frt/national_discovery.py", ROOT / "src/national_discovery.py")
+        # FRT strict rolling expiry: adapt only the per-store worker, keeping FR
+        # and the legacy compact checkpoint source fingerprint unchanged.
+        shutil.copy2(ROOT / "frt/entity_retention.py", ROOT / "src/fr_db/frt_entity_retention.py")
+        replace_file("src/fr_db/db_store_result.py", [
+            ("from storage_lifecycle import _expired", "from storage_lifecycle import _expired\nfrom frt_entity_retention import StrictRetentionStore, retain_shop"),
+            ('    part = CompactStore(":memory:", empty=True)', '    part = StrictRetentionStore(":memory:", empty=True)'),
+            ("            shop,retention=retain_shop(shop,retention_at)", "            shop,retention=retain_shop(shop,retention_at)\n            part.add_early_expiry(retention)"),
+        ])
+        expiry_path = ROOT / "src/fr_db/db_store_result.py"
+        expiry_source = expiry_path.read_text(encoding="utf-8")
+        expiry_start = expiry_source.index("def retain_shop(")
+        expiry_end = expiry_source.index("\ndef write_store(", expiry_start)
+        expiry_path.write_text(expiry_source[:expiry_start] + expiry_source[expiry_end:], encoding="utf-8")
         # FRT-only adapters: preserve upstream computation, bypass temporary formats.
         replace_file("src/compact_web_v10.py", [
             ("                          delivery_roster, delivery_identity):", "                          delivery_roster, delivery_identity, *, writer_factory=BlockWriter):"),

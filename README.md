@@ -74,3 +74,9 @@ Run 48019569740：本機 PostgreSQL 全量 FRT 268,697,600 bytes、86,897 家、
 - DB16 完成 SQL 切換後直接呼叫既有具版本防護的退役 RPC；網站驗收獨立。前端有界版本重查與最多兩筆商品 RPC 並行，最新意圖優先。SQL 關鍵字各欄位獨立比對並提前篩選旗標。實際速度需以真實測試量化。
 
 - 429 冷卻期結束即恢復領取，完整保留上游冷卻限制，並獨立記錄冷卻閒置時間。
+
+### 60 天店家及商品實體清理（FRT）
+- DB 工作機按最後成功觀測時間滾動清除超過 60 天的店家、商品與價格觀測，不再因 active 狀態而無限保留；仍保護 60 天內的有效價格證據，無效或缺漏時間不盲目刪除。
+- 超過期限後重新觀測到的店家或商品，先清除過期身分再套用新資料，因此重新建立上架時間，不會繼承過期價格。以各批次觀測時間處理歷史接續，最後再以共同 retention_at 清理。
+- 沿用 DB16 既有 removed_inactive_stores、removed_inactive_products 與 retired_observations 計數（欄名相容，現在也含過期 active 身分）。沒有新增排程或工作池統計。FR 不受此 FRT 專用 adapter 影響。
+- 回歸測試：`python frt/bootstrap.py` 後執行 `python frt/tests/test_entity_retention.py`。
