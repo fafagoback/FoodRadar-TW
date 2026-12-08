@@ -33,7 +33,8 @@ permissions:
   actions: write
   id-token: write
 concurrency:
-  group: frt-crawl-pipeline-v3
+  # SQL-only recovery does not occupy the crawler group; DB16 retains the shared publisher mutex.
+  group: ${{ inputs.mode == 'resume_sql' && 'frt-sql-upload-recovery-v3' || 'frt-crawl-pipeline-v3' }}
   cancel-in-progress: false
 env:
   FR_DISCOVERY_SCOPE: custom
