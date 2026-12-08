@@ -18,7 +18,7 @@ from compact_checkpoint import binary_uuid
 from db_16 import merge_artifacts
 from db_store_result import compute_store
 from direct_db16 import merge_verified
-from direct_state import StateCollection, load_serving_source
+from direct_state import StateCollection, ServingCache, load_serving_source
 from fr_db.compact_web_adapter import load_serving_source as old_source
 from native import build_native, TRANSIENT_FORMAT, SqlStoreWriter
 from sql_native_layout import transform
@@ -160,6 +160,37 @@ class DirectDB16Tests(unittest.TestCase):
             finally:
                 old.close()
                 new.close()
+
+    def test_serving_cache_reads_verified_frame_once_and_falls_back(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            ids=[str(uuid.UUID(int=i+1,version=4)) for i in range(12)]
+            plan,registry=fixture(root/'artifacts',ids)
+            merge_verified(root/'artifacts',registry,root/'direct',plan,workers=2)
+            source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
+                    "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
+            roster={"format":"delivery-roster-v1","source":source,
+                    "points":[["100001",25.03,121.56,sorted(ids)]]}
+            roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
+                               separators=(",",":"),allow_nan=False).encode()).hexdigest()
+            for label,cap in [('cached',0),('fallback',1<<62)]:
+                state=StateCollection(root/'direct/state',plan)
+                try:
+                    with patch.object(ServingCache,'RESERVE',cap):
+                        build_native(state,root/label,roster)
+                    cache=state._serving_caches[0]
+                    if label=='cached':
+                        self.assertEqual(state.frame_decodes,len(ids))
+                        self.assertEqual(cache.fallback_reads,0)
+                        self.assertEqual(len(cache.entries),len(ids))
+                    else:
+                        self.assertGreater(state.frame_decodes,len(ids))
+                        self.assertGreater(cache.fallback_reads,0)
+                    transform(root/label,root/(label+'-sql'))
+                finally:state.close()
+            for path in (root/'cached-sql').glob('*.jsonl'):
+                self.assertEqual(path.read_bytes(),(root/'fallback-sql'/path.name).read_bytes(),path.name)
 
     def test_direct_store_writer_columns_and_deals(self):
         from sql_native_codec import decode

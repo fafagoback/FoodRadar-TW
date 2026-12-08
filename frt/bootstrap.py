@@ -144,6 +144,11 @@ def main():
             ("        compressor=zstd.ZstdCompressor(level=9)\n", ""),
             ("                for lease,folder in rows:\n                    result=json.loads((folder/\"result.json\").read_text())\n                    if result[\"frame\"]:\n                        raw=(folder/\"shop.json\").read_bytes()\n                        frame=compressor.compress(raw)\n                        result[\"frame\"]=[frames.tell(),len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]\n                        frames.write(frame)", "                for lease,(folder,original) in rows:\n                    result=dict(original)\n                    if result[\"frame\"]:\n                        size,raw_sha,frame_sha=result[\"frame\"]\n                        frame=(folder/\"shop.frame.zst\").read_bytes()\n                        if len(frame)!=size or hashlib.sha256(frame).hexdigest()!=frame_sha:raise ValueError(\"Local State frame checksum mismatch\")\n                        result[\"frame\"]=[frames.tell(),size,raw_sha,frame_sha]\n                        frames.write(frame)"),
         ])
+        # Inventory projection accepts the pre-parsed catalog object from the FRT serving cache.
+        replace_file("src/relational_overlay_v9.py", [
+            ('stock = json.loads(item.get("catalog_web") or "{}")',
+             'stock = item.get("catalog_web") or {}\n            if isinstance(stock, str): stock = json.loads(stock)'),
+        ])
         # The shared crawler and HF utilities now read the project config.
 
         # Register the reviewed FRT compact-contract successor so FRT's
