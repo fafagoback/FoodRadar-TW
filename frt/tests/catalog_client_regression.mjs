@@ -55,6 +55,18 @@ client.resetGeneration();await client.scopedOverview({});assert.equal(window.__F
 assert.equal(window.__FRT_SQL_RELEASE__.generation,b);
 assert.equal(requests.at(-1),projects.db2.read_endpoint);
 console.log('FRT dual catalog routing regression PASS');
+const normalRouteFetch=globalThis.fetch;
+currentRef='db1';currentGen=a;let raced=false;
+globalThis.fetch=async(url,opts)=>{
+ if(String(url)===projects.db1.read_endpoint&&JSON.parse(opts.body).method==='version'&&!raced){
+  raced=true;currentRef='db2';currentGen=b;
+  return new Response(JSON.stringify({error:'catalog_not_ready'}));
+ }
+ return normalRouteFetch(url,opts);
+};
+client.resetGeneration();await client.scopedOverview({});
+assert.equal(window.__FRT_SQL_RELEASE__.generation,b);assert.equal(raced,true);
+globalThis.fetch=normalRouteFetch;
 
 // A failed route service may read only the last verified, still available replica.
 const healthyFetch=globalThis.fetch;
@@ -151,15 +163,16 @@ const hidden=query('discounts','hidden');
 activePanel='promos';
 const recent=query('promos','recent',2);
 assert.deepEqual(await client.packedHistory('x','y'),{history:[]});
-assert.ok(!seen.some(x=>x.keyword==='hidden'||x.keyword==='recent'));
-running.get('slow')(true); // simulate transport deadline, then gracefully drain
 await until(()=>running.has('recent'));
+assert.ok(!seen.some(x=>x.keyword==='hidden'));
+assert.ok(running.has('slow')); // newest search must not wait for obsolete SQL
+running.get('slow')(true);
 running.get('recent')();
 assert.equal(await slow,'FRTStaleProductRequest');
 assert.equal(await hidden,'FRTStaleProductRequest');
 assert.equal(await recent,'recent');
 assert.equal(seen.find(x=>x.keyword==='recent').page,2);
-assert.equal(maxTogether,1);
+assert.equal(maxTogether,2);
 assert.ok(!counts.includes('slow'));
 
 // Fresh generation discards waiting work and does not reuse an old response.
@@ -188,5 +201,5 @@ const retry=query('global','timeout');
 await until(()=>running.has('timeout'));
 running.get('timeout')();
 assert.equal(await retry,'timeout');
-assert.equal(maxTogether,1);
-console.log('FRT visible product request coalescing and single-flight regression PASS');
+assert.equal(maxTogether,2);
+console.log('FRT visible product request coalescing and bounded latest-intent regression PASS');

@@ -1,4 +1,4 @@
-"""Retire only the prior catalog after both website origins succeeded."""
+"""Retire only the inactive prior catalog after authoritative SQL switch."""
 import json,os,re
 from urllib.request import Request,urlopen
 from urllib.parse import urlencode
@@ -10,11 +10,9 @@ url+=('&' if '?' in url else '?')+urlencode({'audience':'foodradar-tw:catalog-re
 with urlopen(Request(url,headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']}),timeout=20) as r: token=json.load(r)['value']
 from rotation import enabled,config,active_version,require_origins,choose_target,read_replica,retirement_plan
 if enabled():
-    if os.environ.get("PRODUCTION_VERIFIED")!="true":raise RuntimeError("Production browser verification required")
     settings=config()
-    require_origins(settings)
     route=active_version(settings)
-    if (route["generation"],route["sha256"])!=(gen,sha):raise RuntimeError("Route changed after website verification")
+    if (route["generation"],route["sha256"])!=(gen,sha):raise RuntimeError("Route changed after publication")
     ref=choose_target(route,settings)
     plan=retirement_plan(route,settings,read_replica(ref,settings))
     if plan is None:

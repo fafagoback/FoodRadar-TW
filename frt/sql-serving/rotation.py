@@ -120,7 +120,7 @@ def publication_target(route,settings,generation,sha):
 def require_candidate(route,settings,gen,sha,capacity):
     ref=publication_target(route,settings,gen,sha)
     if capacity.get("active_generation") not in (None,gen):
-        raise ValueError("Inactive replica still contains an unretired generation; finish website verification/retirement first")
+        raise ValueError("Inactive replica still contains an unretired generation; retry authenticated retirement before publication")
     return ref
 
 def switch_after_upload(route,settings,ref,gen,sha,token):

@@ -458,7 +458,7 @@ function frtTrapHistoryTab(event){
     };
     const schedule=e=>{
       clearTimeout(keywordTimer);
-      if(!e.isComposing)keywordTimer=setTimeout(search,150);
+      if(!e.isComposing)keywordTimer=setTimeout(search,300);
     };
     globalInput.addEventListener('input',schedule);
     globalInput.addEventListener('compositionstart',()=>clearTimeout(keywordTimer));

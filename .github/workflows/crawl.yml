@@ -1158,6 +1158,12 @@ jobs:
           if-no-files-found: error
       - name: Artifact 成功後才實測容量及上傳 SB
         run: python frt/sql-serving/release.py --publish-staging data/frt-sql-staging --output data/frt-release
+      - name: 新版 SQL 已切換，清空舊資料庫（不等待網站驗收）
+        run: |
+          set -euo pipefail
+          export EXPECTED_GENERATION=$(python -c 'import json; print(json.load(open("data/frt-release/sql-publish-report.json"))["generation"])')
+          export EXPECTED_SHA256=$(python -c 'import json; print(json.load(open("data/frt-release/sql-publish-report.json"))["sha256"])')
+          python frt/sql-serving/retire_live.py
       - name: 保存本階段成果
         uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
