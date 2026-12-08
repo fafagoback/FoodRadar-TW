@@ -144,6 +144,57 @@ def main():
             ("        compressor=zstd.ZstdCompressor(level=9)\n", ""),
             ("                for lease,folder in rows:\n                    result=json.loads((folder/\"result.json\").read_text())\n                    if result[\"frame\"]:\n                        raw=(folder/\"shop.json\").read_bytes()\n                        frame=compressor.compress(raw)\n                        result[\"frame\"]=[frames.tell(),len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]\n                        frames.write(frame)", "                for lease,(folder,original) in rows:\n                    result=dict(original)\n                    if result[\"frame\"]:\n                        size,raw_sha,frame_sha=result[\"frame\"]\n                        frame=(folder/\"shop.frame.zst\").read_bytes()\n                        if len(frame)!=size or hashlib.sha256(frame).hexdigest()!=frame_sha:raise ValueError(\"Local State frame checksum mismatch\")\n                        result[\"frame\"]=[frames.tell(),size,raw_sha,frame_sha]\n                        frames.write(frame)"),
         ])
+        # FRT DB workers prepare local serving records, keeping global IDs/codec on DB16.
+        shutil.copy2(ROOT / "frt/serving_preprocess.py", ROOT / "src/fr_db/frt_serving_preprocess.py")
+        replace_file("src/relational_overlay_v9.py", [
+            ("def project_overlay_inventory(collection, *, include_sql_links=False):",
+             "def project_overlay_inventory(collection, *, include_sql_links=False, include_definitions=False):"),
+            ("def_rows = [] if include_sql_links else None",
+             "def_rows = [] if include_sql_links or include_definitions else None"),
+            ("                if include_sql_links:\n                    def_rows.append",
+             "                if include_sql_links or include_definitions:\n                    def_rows.append"),
+        ])
+        # Extract the existing upstream candidate collector, rather than duplicate its semantics.
+        token_path = ROOT / "src/compact_web_v2.py"
+        token_source = token_path.read_text(encoding="utf-8")
+        start = "def _build_token_pools(src: _OverlaySource) -> _TokenPools:\n"
+        boundary = "    sorted_names, name_map = _sorted_with_map(used_names)\n"
+        if token_source.count(start) != 1 or token_source.count(boundary) != 1:
+            raise RuntimeError("FR token pool contract changed")
+        begin = token_source.index(start)
+        end = token_source.index(boundary, begin)
+        fields = ("used_names, used_cats, ts_pool, ptype_pool, ev_pool, pdir_pool, "
+                  "avail_pool, npromo_pool, clabel_pool, rprices_pool, price_freq")
+        token_source = (token_source[:begin] + "def _collect_token_candidates(src):\n"
+                        + token_source[begin+len(start):end] + "    return " + fields + "\n\n\n"
+                        + start + "    (" + fields + ") = (getattr(src, 'token_candidates', None)"
+                        + " or _collect_token_candidates(src))\n\n" + token_source[end:])
+        token_path.write_text(token_source, encoding="utf-8")
+        replace_file("src/fr_db/live_db_worker.py", [
+            ("from state_pack import encode_shop", "from state_pack import encode_shop\nfrom frt_serving_preprocess import latest_for_plan, prepare_shop, encode_prepared"),
+            ("    prior=plan.get(\"previous\");retention=", "    latest=latest_for_plan(plan) if plan.get('batch_id') else None\n    prior=plan.get(\"previous\");retention="),
+            ("                result[\"frame\"]=[len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]",
+             "                result[\"frame\"]=[len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]\n"
+             "                if latest is not None:\n"
+             "                    prepared=encode_prepared(prepare_shop(shop,latest,result['frame'][1]))\n"
+             "                    (folder/'serving.frame.zst').write_bytes(prepared)\n"
+             "                    result['serving']=[len(prepared),hashlib.sha256(prepared).hexdigest()]"),
+            ('(target/"state.frames.zst").open("wb") as frames:',
+             '(target/"state.frames.zst").open("wb") as frames,(target/"serving.frames.zst").open("wb") as serving:'),
+            ("                        frames.write(frame)\n                    data=", 
+             "                        frames.write(frame)\n"
+             "                        if result.get('serving') is not None:\n"
+             "                            n,sha=result['serving'];payload=(folder/'serving.frame.zst').read_bytes()\n"
+             "                            if len(payload)!=n or hashlib.sha256(payload).hexdigest()!=sha:raise ValueError('Local serving frame checksum mismatch')\n"
+             "                            result['serving']=[serving.tell(),n,sha];serving.write(payload)\n"
+             "                    data="),
+        ])
+        # Old DB Artifacts remain accepted for resume; reject unexpected ZIP members.
+        replace_file("src/fr_db/download_db_artifacts.py", [
+            ("        if set(names) != FILES or len(names) != len(FILES):",
+             "        if set(names) not in (FILES, FILES | {'serving.frames.zst'}) or len(names) != len(set(names)):"),
+            ("        for name in sorted(FILES):", "        for name in sorted(names):"),
+        ])
         # Inventory projection accepts the pre-parsed catalog object from the FRT serving cache.
         replace_file("src/relational_overlay_v9.py", [
             ('stock = json.loads(item.get("catalog_web") or "{}")',

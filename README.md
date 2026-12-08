@@ -48,3 +48,13 @@ FR 為共用爬蟲、價格、ABA 與資料編碼核心；FRT 以 config.json �
 V3 最終正式建置：所有發布路徑使用單一新版 Schema。搜尋文字省略已知全空／全零欄位，SQL 還原固定值；全域歷史共用因實測增大而不採用，歷史區塊改用相同自適應無損容器，不移除任何觀察。精確浮點數仍為 FLOAT8，避免例外表及精度變化。發布 SHA 同時包含全部搜尋／地理投影內容。儲存格式標記 frt-normalized-indexed-v3；public RPC 合約不變，無 V2/V3 資料表過渡層。歷史區塊及搜尋文字的新改善尚需下一份正式發布容量報告確認，不預估為已達標。
 
 同批次 DB16 重建：重用已驗證的店家 State，不偽造爬取時間、不改 60 天策略。只允許不同發布 SHA、完全相同 State pack/index SHA 的同批次重建，切換仍採原有原子路由，舊資料分區依確切 generation 退役。正式 DB16 容量測量載入完整 SQL reader，於本機核對來源清單、地理與商品計數、價格排序和實際 RPC 延遲；不增加正式 SB 的驗證 API 呼叫。200 MB 尚待全量實測，不宣稱完成。
+
+### DB 工作機單店預處理
+
+DB01–15 在原有單店運算後，將歷史價格分組、字典候選與頻率、搜尋欄位投影放在原有唯一 GitHub Artifact 的 `serving.frames.zst`。已提交的店家紀錄綁定 State 與預處理 SHA256；DB16 核對後統一映射時間/價格/商品 ID，保持全域 V3 壓縮及正式 SQL 結構不變。舊 Artifact 可接續，未有預處理的店家使用原運算路徑。單店預處理暫存不發布 HF 或 SB。新增等價性與損毀測試：`python frt/tests/test_direct_db16.py`（先執行 bootstrap）。正式 State ZSTD-9 暫不改，須實測整體傳輸後再選擇等級。
+
+#### 2026-12-08 真實資料驗收
+
+- [回歸及傳輸實測 Run 48028725204](https://github.com/fafagoback/FoodRadar-TW/actions/runs/48028725204)：512 店、315,914,072 B 原始資料；不壓縮、ZSTD-1、3、9 的完整壓縮/上下載/解壓耗時約 12.94、4.94、4.93、5.38 秒。解壓 SHA256 全相同。新增暫存採 ZSTD-3；原始 State 保留 ZSTD-9（後續長期封存 HF，不單純是傳輸檔）。
+- [真實資料等價性 Run 48029296820](https://github.com/fafagoback/FoodRadar-TW/actions/runs/48029296820)：抽自 Run 47930089760 已完成工作機的 512 店、120,939 商品關聯、624,558 歷史觀測。Native 與 V3 SQL 全部輸出檔案 SHA256 相同。DB16 驗證合併＋native＋SQL 轉換 18.796 → 16.689 秒（樣本 -11.2%）；單台額外預處理 3.056 秒，新增暫存 4,447,102 B（相對 State 16,831,456 B 增加 26.4%）。不是全台 15 台併行的端到端實測，不外推為保證節省時間。
+- [空字串字典映射回歸 Run 48029516729](https://github.com/fafagoback/FoodRadar-TW/actions/runs/48029516729)：補上跨店缺值對全域空字串 token 的等價性測試。獨立實驗 Workflow 只存在測試分支；正式爬蟲 Workflow、排程、工作池和發布路徑不新增測試工作或 Artifact。
