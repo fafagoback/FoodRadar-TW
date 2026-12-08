@@ -32,3 +32,5 @@ FR 為共用爬蟲、價格、ABA 與資料編碼核心；FRT 以 config.json �
 - FRT 正式 DB16 共用 FR 已驗證的商品去重、價格、排序與索引計算，但不再將暫存網站 payload 以 ZSTD-22 壓縮後再解壓。暫存 MessagePack 直接寫入二進位 sidecar，JSONL 只保存資料列與 offset/length；最終 SQL `native-indexed-v2` 仍維持原有編碼、容量測量、SHA 驗證與發布流程。
 - Node 搜尋投影和 Python SQL 轉換均能讀取未壓縮暫存格式，也保留舊壓縮格式供離線回歸測試。最終 `frontend_index_bytes` 統計實際發布的索引，而非舊版暫存 V10 壓縮區塊。HF Raw/State、FR、單次 Artifact 及 SQL 待發布 Artifact 不變。
 - 以 `frt/tests/test_direct_db16.py` 比對舊壓縮與新暫存格式輸出的 SQL 資料；設 `FRT_TEST_READER_DIR` 指向釘選 FR Reader（含 Node 依賴）時同時比對搜尋投影。正式全量耗時待獨立測試，不宣稱已驗證加速幅度。
+
+- 商品明細、歷史價格及共用 UUID 區塊直接生成最終 SQL 二進位格式，不再經過暫存 MessagePack。商品名稱、分類及共用描述直接保留 Unicode 文字，避免先壓成舊版 CJK 字典再解碼。搜尋欄位仍使用 FR 已驗證的共用 V10 計算邏輯和 Node 中文排序規則；此部分尚未整合成單一編碼器。

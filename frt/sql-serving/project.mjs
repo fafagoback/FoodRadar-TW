@@ -55,7 +55,8 @@ const cases=samples.map(([latitude,longitude,radiusKm])=>{
 });
 fs.writeFileSync(path.join(out,'geo.json'),JSON.stringify({geo:geo.map(g=>g.slice(0,13)),points:delivery.points.map(([id,lat,lon])=>[id,lat,lon,memberships.get(id)]),routes,source:delivery.source}));
 const prices=new Map((direct?table.relational_prices:sql.prepare('SELECT id,effective_cents FROM relational_prices').all()).map(p=>[Number(p.id),Number(p.effective_cents)]));
-const cjk=payload('dictionary','__cjk');
+const plainDictionary=raw&&sourceManifest.dictionary_codec==='plain-text-msgpack-v1';
+const cjk=plainDictionary?null:payload('dictionary','__cjk');
 const tokens=payload('dictionary','__tokens');
 const collator=new Intl.Collator("zh-TW-u-co-stroke",{numeric:true,sensitivity:"base"});
 function ranks(values){
@@ -67,7 +68,8 @@ function ranks(values){
 }
 const segments=[];
 for(const {key,payload:bytes} of (direct?table.dictionary.filter(r=>/^(product_name|category):/.test(r.key)).map(r=>({...r,payload:indexed.dictionary.get(r.key)})):sql.prepare("SELECT key,payload FROM dictionary WHERE key LIKE 'product_name:%' OR key LIKE 'category:%' ORDER BY key").iterate())){
-  const [kind,seg]=key.split(':');const vals=P.unpackStringDict(readPayload('dictionary',bytes),cjk).map(v=>String(v??""));
+  const [kind,seg]=key.split(':');const decoded=readPayload('dictionary',bytes);
+  const vals=(plainDictionary?decoded:P.unpackStringDict(decoded,cjk)).map(v=>String(v??""));
   segments.push([kind==="product_name"?0:1,Number(seg),vals]);
 }
 const nameRanks=ranks(segments.filter(x=>x[0]===0).flatMap(x=>x[2]));

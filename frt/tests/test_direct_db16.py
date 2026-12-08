@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -31,13 +32,13 @@ IDS = ["ffffffff-ffff-4fff-8fff-ffffffffffff", "eeeeeeee-eeee-4eee-8eee-eeeeeeee
 PID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 
-def fixture(root):
+def fixture(root,ids=IDS):
     root.mkdir()
-    plan = {"source_run_id":"123", "stores":len(IDS), "weights":dict.fromkeys(IDS,1),
+    plan = {"source_run_id":"123", "stores":len(ids), "weights":dict.fromkeys(ids,1),
             "batch_id":BATCHES[-1], "selected_batches":BATCHES, "previous":None,
             "retention_at":NOW}
     registry = []
-    for i,sid in enumerate(IDS):
+    for i,sid in enumerate(ids):
         snapshots=[]
         for j,batch in enumerate(BATCHES):
             doc=document(sid,[PID])
@@ -105,6 +106,8 @@ class DirectDB16Tests(unittest.TestCase):
                 aa,bb=root/"old-rows",root/"new-rows"
                 r1,r2=build_native(old,aa,roster),build_native(new,bb,roster)
                 self.assertEqual(r2['format'],TRANSIENT_FORMAT)
+                self.assertEqual(r2['detail_codec'],'native-indexed-v2')
+                self.assertEqual(r2['dictionary_codec'],'plain-text-msgpack-v1')
                 self.assertEqual(r1["counts"],r2["counts"])
                 for path in aa.glob("*.jsonl"):
                     other=bb/path.name
@@ -142,6 +145,31 @@ class DirectDB16Tests(unittest.TestCase):
             finally:
                 old.close()
                 new.close()
+
+    def test_shared_uuid_across_shop_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            ids=[str(uuid.UUID(int=i+1,version=4)) for i in range(120)]
+            plan,registry=fixture(root/'artifacts',ids)
+            merge_verified(root/'artifacts',registry,root/'direct',plan,workers=2)
+            state=StateCollection(root/'direct/state',plan)
+            try:
+                source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
+                        "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
+                roster={"format":"delivery-roster-v1","source":source,
+                        "points":[["p",25.03,121.56,sorted(ids)]]}
+                roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
+                                   separators=(",",":"),allow_nan=False).encode()).hexdigest()
+                old,new=root/'old',root/'new'
+                report=build_native(state,new,roster)
+                build_native(state,old,roster,legacy_compressed=True)
+                self.assertGreater(report['counts']['shop_chunks'],1)
+                self.assertGreater(report['counts']['uuid_chunks'],0)
+                transform(old,root/'old-sql');transform(new,root/'new-sql')
+                for path in (root/'old-sql').glob('*.jsonl'):
+                    self.assertEqual(path.read_bytes(),(root/'new-sql'/path.name).read_bytes(),path.name)
+            finally:
+                state.close()
 
     def test_reject_duplicate_and_corrupted_commit(self):
         with tempfile.TemporaryDirectory() as tmp:

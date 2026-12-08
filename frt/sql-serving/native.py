@@ -1,8 +1,8 @@
 """DB16 native serving encoder: write FRT PostgreSQL rows, never a website SQLite.
 
 Use the same pinned FR packing primitives and verified per-store worker state.
-Temporary MessagePack payloads are written as binary sidecars without ZSTD or hex.
-Only the final SQL writer materializes the PostgreSQL bytea transport.
+Search projection MessagePack and native SQL details use binary sidecars without ZSTD or hex.
+Detail/history/UUID chunks use the final SQL codec immediately; dictionaries keep plain text.
 """
 import hashlib,json,sys
 from contextlib import nullcontext
@@ -15,6 +15,8 @@ from compact_web_v10 import (FORMAT,DICT_SEGMENT,PRODUCT_COLUMNS,_build_token_po
     pack_uuids_122,UUID_CHUNK_SIZE,HISTORY_CHUNK_SIZE)
 from direct_state import StateCollection, load_serving_source as load_direct_source
 from fr_db.compact_web_adapter import load_serving_source
+from sql_native_layout import shop_chunk,history_chunk
+from sql_native_codec import encode
 
 COLUMNS={
  "relational_meta":("key","value"),
@@ -31,7 +33,7 @@ class RawMessagePack:
         return data
 
 
-def write_native(directory,tables,*,raw_payloads=False):
+def write_native(directory,tables,*,raw_payloads=False,native_details=False):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=False)
     inventory={};identity=hashlib.sha256();logical_bytes=0
     if set(tables)!=set(COLUMNS):raise ValueError("Invalid native table inventory")
@@ -63,8 +65,34 @@ def write_native(directory,tables,*,raw_payloads=False):
             inventory[name].update(payload_bytes=offset,payload_sha256=blob_hash.hexdigest())
             identity.update(blob_hash.digest())
     result={"format":TRANSIENT_FORMAT if raw_payloads else "frt-native-rows-v1","tables":inventory,"sha256":identity.hexdigest(),"source_bytes":logical_bytes}
+    if native_details:
+        result['detail_codec']='native-indexed-v2'
+        result['dictionary_codec']='plain-text-msgpack-v1'
     (directory/"manifest.json").write_text(json.dumps(result,sort_keys=True))
     return result
+
+def plain_text(s):
+    # Preserve the original CJK decoder's Unicode scalar normalization.
+    return s.encode('utf-16-le','surrogatepass').decode('utf-16-le')
+
+
+def direct_dictionary(enc,pools,descs,source):
+    result={'__tokens':_packed(enc,{k:getattr(pools,'sorted_'+k) for k in
+                 ('ts','ptype','ev','pdir','avail','npromo','clabel')}),
+            'shared_descs':_packed(enc,[plain_text(s) for s in descs])}
+    for key,strings in (('product_name',pools.sorted_names),('category',pools.sorted_cats)):
+        for start in range(0,len(strings),DICT_SEGMENT):
+            result[f'{key}:{start//DICT_SEGMENT:06d}']=_packed(enc,[plain_text(s) for s in strings[start:start+DICT_SEGMENT]])
+    for key in ('__crawl_batches','__batch_keys','__metadata'):
+        result[key]=_packed(enc,source.dicts[key])
+    return result
+
+
+def direct_uuids(values):
+    if any(not isinstance(v,(bytes,bytearray,memoryview)) or len(v)!=16 for v in values):
+        raise ValueError('Invalid shared UUID')
+    return b''.join(values)
+
 
 def build_native(collection,directory,roster,*,legacy_compressed=False):
     source,store_rows=(load_direct_source(collection) if isinstance(collection,StateCollection) else load_serving_source(collection))
@@ -72,10 +100,18 @@ def build_native(collection,directory,roster,*,legacy_compressed=False):
     pools=_build_token_pools(source)
     chunks,history,sc,hc,shared_uuids,descs,c1,c2,active=_pack_v3_records(source,pools,store_sort_key=geographic_key)
     indexes,searchable=build_frontend_blocks(source,pools,active,sc,hc,enc,roster,roster["source"])
-    dictionaries=_dictionary(enc,pools,c1,c2,descs,source)
-    uuids=[_packed(enc,pack_uuids_122(shared_uuids[i:i+UUID_CHUNK_SIZE])) for i in range(0,len(shared_uuids),UUID_CHUNK_SIZE)]
-    shops=[_packed(enc,c) for c in chunks]
-    histories=[_packed(enc,history[i:i+HISTORY_CHUNK_SIZE]) for i in range(0,len(history),HISTORY_CHUNK_SIZE)]
+    if legacy_compressed:
+        dictionaries=_dictionary(enc,pools,c1,c2,descs,source)
+        uuids=[_packed(enc,pack_uuids_122(shared_uuids[i:i+UUID_CHUNK_SIZE])) for i in range(0,len(shared_uuids),UUID_CHUNK_SIZE)]
+        shops=[_packed(enc,c) for c in chunks]
+        histories=[_packed(enc,history[i:i+HISTORY_CHUNK_SIZE]) for i in range(0,len(history),HISTORY_CHUNK_SIZE)]
+    else:
+        # Detail/history chunks are only consumed by Python; materialize their
+        # final SQL codec directly instead of a temporary MessagePack tree.
+        dictionaries=direct_dictionary(enc,pools,descs,source)
+        uuids=[direct_uuids(shared_uuids[i:i+UUID_CHUNK_SIZE]) for i in range(0,len(shared_uuids),UUID_CHUNK_SIZE)]
+        shops=[encode(shop_chunk(c,(c1,c2))) for c in chunks]
+        histories=[encode(history_chunk(history[i:i+HISTORY_CHUNK_SIZE])) for i in range(0,len(history),HISTORY_CHUNK_SIZE)]
     meta=dict(source.meta_rows);counts=dict(meta["counts"])
     counts.update(prices=len(pools.pid_remap),searchable_links=searchable,frontend_index_bytes=sum(map(len,indexes.values())),
         uuid_chunks=len(uuids),shop_chunks=len(shops),history_chunks=len(histories))
@@ -87,7 +123,7 @@ def build_native(collection,directory,roster,*,legacy_compressed=False):
         "relational_prices":((new,*source.price_rows[old]) for old,new in sorted(pools.pid_remap.items(),key=lambda kv:kv[1])),
         "relational_frontend_index":sorted(indexes.items()),"dictionary":sorted(dictionaries.items()),
         "uuid_chunks":enumerate(uuids,1),"shop_chunks":enumerate(shops,1),"history_chunks":enumerate(histories,1)}
-    result=write_native(directory,tables,raw_payloads=not legacy_compressed)
+    result=write_native(directory,tables,raw_payloads=not legacy_compressed,native_details=not legacy_compressed)
     for table,key in (("relational_stores","stores"),("relational_prices","prices"),("uuid_chunks","uuid_chunks"),("shop_chunks","shop_chunks"),("history_chunks","history_chunks")):
         if result["tables"][table]["rows"]!=counts[key]:raise ValueError("Native source count mismatch "+table)
     return {**result,"batch":meta["batch"],"counts":counts}

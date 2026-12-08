@@ -149,13 +149,17 @@ def read_source(src,*,raw=False):
             db.row_factory=sqlite3.Row
             for t,cols in SOURCE_COLUMNS.items():yield t,[dict(r) for r in db.execute(f'SELECT * FROM {t} ORDER BY {cols[0]}')]
 def transform(src,dst):
-    raw=src.is_dir() and json.loads((src/'manifest.json').read_text())['format']=='frt-native-transient-msgpack-v1'
+    manifest=json.loads((src/'manifest.json').read_text()) if src.is_dir() else {}
+    raw=manifest.get('format')=='frt-native-transient-msgpack-v1'
+    native_details=raw and manifest.get('detail_codec')=='native-indexed-v2'
+    plain_dictionary=raw and manifest.get('dictionary_codec')=='plain-text-msgpack-v1'
+    if native_details!=plain_dictionary:raise ValueError('Inconsistent transient SQL codecs')
     decode_payload=unpack_raw if raw else unpack
     tables=dict(read_source(src,raw=raw))
     meta={r['key']:json.loads(r['value']) for r in tables['relational_meta']}
     assert meta['format']=='foodradar-relational-overlay-v10'
     dictionary={r['key']:decode_payload(r['payload']) for r in tables['dictionary']}
-    cjk=dictionary['__cjk']
+    cjk=None if plain_dictionary else dictionary['__cjk']
     index=tables['relational_frontend_index']
     stores={r['id']:r for r in tables['relational_stores']}
     headers={};deals={};n_products=0;n_deals=0
@@ -199,16 +203,17 @@ def transform(src,dst):
     for k,v in dictionary.items():
         if k=='__cjk':continue
         if k=='shared_descs':
-            vals=utf8_dict(v,cjk)
+            vals=v if plain_dictionary else utf8_dict(v,cjk)
             for seg in range(0,len(vals),2048):
                 newdict.append({'key':'shared_descs:'+str(seg//2048),'payload':encode(vals[seg:seg+2048])})
             continue
-        if k.startswith(('product_name:','category:')):v=utf8_dict(v,cjk)
+        if not plain_dictionary and k.startswith(('product_name:','category:')):v=utf8_dict(v,cjk)
         newdict.append({'key':k,'payload':encode(v)})
     tables['dictionary']=newdict
-    for r in tables['uuid_chunks']:r['payload']=uuid_bytes(decode_payload(r['payload']))
-    for r in tables['shop_chunks']:r['payload']=encode(shop_chunk(decode_payload(r['payload']),cjk))
-    for r in tables['history_chunks']:r['payload']=encode(history_chunk(decode_payload(r['payload'])))
+    if not native_details:
+        for r in tables['uuid_chunks']:r['payload']=uuid_bytes(decode_payload(r['payload']))
+        for r in tables['shop_chunks']:r['payload']=encode(shop_chunk(decode_payload(r['payload']),cjk))
+        for r in tables['history_chunks']:r['payload']=encode(history_chunk(decode_payload(r['payload'])))
     tables['relational_meta'].append({'key':'sql_reader_format','value':json.dumps('native-indexed-v2')})
     # Bound each immutable upload row to 1.5 MB bytea (3 MB in hex transport).
     # Split the few larger binary trees losslessly; retain deterministic part IDs.
