@@ -4,14 +4,19 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 S=ROOT/"frt/sql-serving"
 sys.path.insert(0,str(S))
-from sql_native_codec import encode
+from sql_native_codec import encode,decode
+from sql_native_adaptive import rewrite,verify,selftest
+selftest()
 
 G="20261203183000_"+"b"*16
 B=G[:14]
 O={"a":25.033,"b":121.5654,"r":5,"kind":"discounts","sort":"rating_desc","page":1,"pageSize":1,"city":"","category":"","promoType":"","minDiscount":30,"minSavings":0,"priceLo":None,"priceHi":None,"newOnly":True,"words":[]}
 import json
 def j(value):return "'"+json.dumps(value,ensure_ascii=False).replace("'","''")+"'::jsonb"
-def hexsql(value):return "decode('"+encode(value).hex()+"','hex')"
+def hexsql(value):
+    raw=encode(value);packed=rewrite(raw);verify(raw,packed)
+    assert decode(raw)==decode(packed)
+    return "decode('"+packed.hex()+"','hex')"
 def times(days):return [[str(i),day+"T12:00:00+08:00"] for i,day in enumerate(days)]
 missing=["2026-11-26","2026-11-27","2026-11-28","2026-11-29","2026-11-30","2026-12-02","2026-12-03"]
 complete=missing+["2026-12-01"]
@@ -54,6 +59,15 @@ DO $test$ DECLARE v jsonb; BEGIN
  v:=frt_catalog.native_overview('{G}',{j(O)},'{B}')->'meta';
  IF v->'seven_day_history_incomplete' IS DISTINCT FROM 'false'::jsonb OR jsonb_array_length(v->'seven_day_verified_dates')<>7 THEN RAISE EXCEPTION 'complete week not detected %',v; END IF;
 END $test$;
+-- Exercise SQL decoding of both new adaptive container tags.
+DO $codec$ BEGIN
+ IF frt_native_codec.j({hexsql(["相同商品描述"]*100)}) IS DISTINCT FROM {j(["相同商品描述"]*100)} THEN
+  RAISE EXCEPTION 'adaptive template SQL decoding mismatch';
+ END IF;
+ IF frt_native_codec.j({hexsql(["x"*i for i in range(1,150)])}) IS DISTINCT FROM {j(["x"*i for i in range(1,150)])} THEN
+  RAISE EXCEPTION 'adaptive checkpoint SQL decoding mismatch';
+ END IF;
+END $codec$;
 -- Deliberately remove the second header. Rating page 1 must not decode it.
 UPDATE frt_catalog."FRT_relational_frontend_index" SET payload={hexsql(header[:2])} WHERE key='h:0';
 DO $test$ DECLARE v jsonb; BEGIN
