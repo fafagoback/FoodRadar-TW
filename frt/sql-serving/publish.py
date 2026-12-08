@@ -88,8 +88,31 @@ def rows_for(src,out,*,serialized=False):
         if seen_stores!=set(geo_by_id):raise ValueError('Store/geo row inventory mismatch')
         yield 'FRT_delivery_scope',(dict(zip(['id','lat','lon','store_ids'],r)) for r in geo['points'])
         cols=['store_id','name_ids','category_ids','price_ids','flags','discount_pct','savings','verified_pct','seen_ids','first_ids']
-        yield 'FRT_search_store',(dict(zip(cols,r)) for r in jsonlines(out/'search.jsonl'))
-        yield 'FRT_search_text',jsonlines(out/'search-text.jsonl')
+        def search_rows():
+            seen=set();products=0
+            for r in jsonlines(out/'search.jsonl'):
+                if len(r)!=len(cols) or r[0] not in seen_stores or r[0] in seen:raise ValueError('Invalid search store identity')
+                n=len(r[1])
+                if any(not isinstance(v,list) or len(v)!=n for v in r[1:]):raise ValueError('Invalid search ordinal count')
+                seen.add(r[0]);products+=n
+                yield dict(zip(cols,r))
+            expected=json.loads((out/'expected.json').read_text())
+            if products!=expected['products']:raise ValueError('Search product count mismatch')
+        def search_text_rows():
+            seen=set()
+            for r in jsonlines(out/'search-text.jsonl'):
+                k=(r['kind'],r['segment']);n=len(r['norms'])
+                if k in seen or k[0] not in (0,1) or n>2048:raise ValueError('Invalid text segment')
+                seen.add(k)
+                if k[0]==0:
+                    if r['vals'] not in ([],['']*n) or len(r['ranks'])!=n:raise ValueError('Invalid name segment')
+                    r['vals']=[]
+                else:
+                    if len(r['vals'])!=n or r['ranks'] not in ([],[0]*n):raise ValueError('Invalid category segment')
+                    r['ranks']=[]
+                yield r
+        yield 'FRT_search_store',search_rows()
+        yield 'FRT_search_text',search_text_rows()
         yield 'FRT_search_time',({'id':i,'epoch_ms':v} for i,v in enumerate(json.loads((out/'timestamps.json').read_text())))
     finally:
         if db is not None:db.close()
@@ -103,7 +126,11 @@ def prepare(src,out,spool):
             meta={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM relational_meta')}
         identity={'sha256':filehash(src),'source_bytes':src.stat().st_size}
     expected=json.loads((out/'expected.json').read_text())
-    batch=meta['batch'];sha=hashlib.sha256(b'frt-store-v3\\0'+bytes.fromhex(identity['sha256'])).hexdigest();gen=batch+'_'+sha[:16]
+    batch=meta['batch']
+    identity_hash=hashlib.sha256(b'frt-normalized-indexed-v3\0'+bytes.fromhex(identity['sha256']))
+    for name in ('geo.json','store-search.jsonl','search.jsonl','search-text.jsonl','timestamps.json'):
+        identity_hash.update(name.encode()+b'\0'+bytes.fromhex(filehash(out/name)))
+    sha=identity_hash.hexdigest();gen=batch+'_'+sha[:16]
     assert meta['format']=='foodradar-relational-overlay-v10' and re.fullmatch(r'\d{14}',batch)
     assert expected['stores']==meta['counts']['stores'] and expected['products']==meta['counts']['searchable_links']
     manifest=dict(batch=batch,sha256=sha,source_bytes=identity['source_bytes'],

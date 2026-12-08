@@ -35,6 +35,9 @@ INSERT INTO frt_catalog."FRT_relational_prices" VALUES ('{G}',1,10000,5000,1,'')
 INSERT INTO frt_catalog."FRT_search_store" VALUES
  ('{G}',1,ARRAY[1],ARRAY[1],ARRAY[1],ARRAY[131]::smallint[],ARRAY[50.0],ARRAY[50.0],ARRAY[0.0],ARRAY[1],ARRAY[1]),
  ('{G}',2,ARRAY[2],ARRAY[1],ARRAY[2],ARRAY[131]::smallint[],ARRAY[40.0],ARRAY[40.0],ARRAY[0.0],ARRAY[1],ARRAY[1]);
+INSERT INTO frt_catalog."FRT_search_text" VALUES
+ ('{G}',0,0,ARRAY[]::text[],ARRAY['','商品a','商品b'],ARRAY[0,1,2]),
+ ('{G}',1,0,ARRAY['','分類'],ARRAY['','分類'],ARRAY[]::integer[]);
 INSERT INTO frt_catalog."FRT_dictionary" VALUES
  ('{G}','__metadata',{hexsql([])}),
  ('{G}','__crawl_batches',{hexsql(times(missing))}),
@@ -49,6 +52,8 @@ DO $test$ DECLARE v jsonb; q jsonb:={j(O)}; BEGIN
  IF (v->'rows'->0->>'store_id')::int<>2 THEN RAISE EXCEPTION 'date sort mismatch %',v; END IF;
  v:=frt_catalog.search_products('{G}',q||'{{"sort":"discount_desc"}}');
  IF (v->>'total')::int<>2 OR jsonb_array_length(v->'selected')<>1 THEN RAISE EXCEPTION 'normal search mismatch %',v; END IF;
+ v:=frt_catalog.search_products('{G}',q||'{{"sort":"product_name_asc","words":["商品a"],"category":"分類"}}');
+ IF (v->>'total')::int<>1 OR (v->'selected'->0->>0)::int<>1 THEN RAISE EXCEPTION 'normalized search text mismatch %',v; END IF;
  v:=frt_catalog.search_products('{G}',q||'{{"sort":"count_only","countOnly":true}}');
  IF (v->>'total')::int<>2 OR jsonb_array_length(v->'selected')<>0 THEN RAISE EXCEPTION 'count-only mismatch %',v; END IF;
  v:=frt_catalog.native_overview('{G}',q,'{B}')->'meta';

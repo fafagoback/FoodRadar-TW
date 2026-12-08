@@ -37,6 +37,10 @@ on:
       - 'frt/sql-serving/sql-native-reader.sql'
       - 'frt/sql-serving/sql_native_codec.py'
       - 'frt/sql-serving/sql_native_adaptive.py'
+      - 'frt/sql-serving/project.mjs'
+      - 'frt/sql-serving/publish.py'
+      - 'frt/sql-serving/sql_native_layout.py'
+      - 'frt/tests/test_prepared_sql_artifact.py'
 permissions:
   contents: write
   actions: write
@@ -68,6 +72,7 @@ jobs:
         run: |
           python3 -m pip install 'huggingface_hub>=0.30,<2'
           python3 frt/tests/test_state_recovery.py
+          python3 frt/tests/test_prepared_sql_artifact.py
           node frt/tests/catalog_client_regression.mjs
       - name: 回歸測試｜隔離 PostgreSQL 店家分頁、商品計數與歷史完整性
         run: python3 frt/tests/sql_reader_regression.py

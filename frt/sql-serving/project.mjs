@@ -77,8 +77,8 @@ for(const {key,payload:bytes} of (direct?table.dictionary.filter(r=>/^(product_n
 const nameRanks=ranks(segments.filter(x=>x[0]===0).flatMap(x=>x[2]));
 const df=fs.openSync(path.join(out,'search-text.jsonl'),'w');
 for(const [kind,seg,values] of segments){
-  const row={kind,segment:seg,vals:kind===1?values:values.map(()=>""),norms:values.map(P.norm),
-    ranks:kind===0?values.map(v=>nameRanks.get(v)):values.map(()=>0)};
+  const row={kind,segment:seg,vals:kind===1?values:[],norms:values.map(P.norm),
+    ranks:kind===0?values.map(v=>nameRanks.get(v)):[]};
   fs.writeSync(df,JSON.stringify(row)+'\n');
 }
 fs.closeSync(df);

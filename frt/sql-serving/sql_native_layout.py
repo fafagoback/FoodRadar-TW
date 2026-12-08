@@ -227,15 +227,21 @@ def transform(src,dst):
         for r in tables['history_chunks']:r['payload']=encode(history_chunk(decode_payload(r['payload'])))
     tables['relational_meta'].append({'key':'sql_reader_format','value':json.dumps('native-indexed-v2')})
     # Adaptive indexed V3 containers. The full cold-path experiment passed exact
-    # scalar/tree equality and existing RPC hashes. Do not globally pool history:
-    # that increased actual PostgreSQL capacity. UUID vectors stay unchanged.
-    for t in ('dictionary','relational_frontend_index','shop_chunks'):
+    # scalar/tree equality and existing RPC hashes. Normalize history only inside
+    # its own indexed chunks: global pooling increases physical PG capacity.
+    # UUID vectors remain exact binary values.
+    for t in ('dictionary','relational_frontend_index','shop_chunks','history_chunks'):
         old_bytes=new_bytes=changed=0
         for r in tables[t]:
             old=r['payload'];new=adaptive_rewrite(old);adaptive_verify(old,new)
             old_bytes+=len(old);new_bytes+=len(new);changed+=old!=new
             r['payload']=new
         print('FRT_ADAPTIVE_CODEC='+json.dumps({'table':t,'before':old_bytes,'after':new_bytes,'changed':changed}),flush=True)
+    # Record actual final logical frontend-index bytes, not the pre-codec estimate.
+    meta['counts']['frontend_index_bytes']=sum(len(r['payload']) for r in tables['relational_frontend_index'])
+    for r in tables['relational_meta']:
+        if r['key']=='counts':r['value']=json.dumps(meta['counts'],ensure_ascii=False,sort_keys=True)
+    tables['relational_meta'].append({'key':'sql_storage_format','value':json.dumps('frt-normalized-indexed-v3')})
     # Bound each immutable upload row to 1.5 MB bytea (3 MB in hex transport).
     # Split the few larger binary trees losslessly; retain deterministic part IDs.
     for t in ('dictionary','relational_frontend_index','shop_chunks','history_chunks'):

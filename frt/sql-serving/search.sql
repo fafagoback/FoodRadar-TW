@@ -17,7 +17,7 @@ WITH opt AS NOT MATERIALIZED (
 ), scoped AS MATERIALIZED (
  SELECT s.* FROM opt x CROSS JOIN LATERAL search_scope(g,x.a,x.b,x.radius) s
 ), texts AS MATERIALIZED (
- SELECT t.kind,(t.segment*2048+v.ord-1)::integer id,v.val,v.norm,v.rank
+ SELECT t.kind,(t.segment*2048+v.ord-1)::integer id,CASE WHEN t.kind=0 THEN '' ELSE v.val END AS val,v.norm,CASE WHEN t.kind=1 THEN 0 ELSE v.rank END AS rank
  FROM frt_catalog."FRT_search_text" t CROSS JOIN opt x
  CROSS JOIN LATERAL unnest(t.vals,t.norms,t.ranks) WITH ORDINALITY v(val,norm,rank,ord)
  WHERE t.generation=g AND ((t.kind=0 AND x.need_names) OR (t.kind=1 AND x.need_categories))
