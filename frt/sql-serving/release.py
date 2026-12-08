@@ -21,7 +21,7 @@ def read_pointer(api,rev):
 def sb_version():
     from state_recovery import active_version
     return active_version()
-def release(verified,plan,directory):
+def release(verified,plan,directory,prepare_only=False):
     if not verified.is_dir():raise FileNotFoundError(verified)
     if directory.exists() and any(directory.iterdir()):raise ValueError("Release directory already used")
     directory.mkdir(parents=True,exist_ok=True)
@@ -61,27 +61,65 @@ def release(verified,plan,directory):
                    "source_batches":plan["selected_batches"]}
             draft_path=Path(tmp)/"state-draft.json"
             draft_path.write_text(json.dumps({"prior":prior,"receipt":draft,"counts":report["counts"]},ensure_ascii=False))
-            subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/build_publish.py"),str(native)],check=True,
-                           env={**os.environ,"FRT_PENDING_STATE_DRAFT":str(draft_path)})
-            publication=json.loads((ROOT/"data/frt-release/sql-publish-report.json").read_text())
-            gen,sha=publication["generation"],publication["sha256"]
-            actual=sb_version()
-            if (actual["generation"],actual["batch"],actual["sha256"])!=(gen,batch,sha):
-                raise ValueError("SB active generation mismatch")
-            meta={"format":"foodradar-supabase-sql-v2","backend":"supabase","batch":batch,"sha256":sha,
-                  "generation":gen,"size":publication["source_bytes"],"counts":report["counts"]}
-            from state_recovery import canonical_receipt,recover
-            # batch_rows() yields tuples while the HF JSON receipt contains arrays.
-            receipt=canonical_receipt({**draft,"db":meta})
-            if recover(api,REPO,actual)!=receipt:raise ValueError("State pointer verification failed")
-            body=json.dumps(receipt,ensure_ascii=False,sort_keys=True,indent=2).encode()
-            (sd/"receipt.json").write_bytes(body)
-            (directory/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
-            (directory/"published.json").write_text(json.dumps({"db":meta,"state":entries},ensure_ascii=False,indent=2))
-            print("FRT_NATIVE_SQL_ACTIVATED="+json.dumps(meta,ensure_ascii=False),flush=True)
-            print(f"【資料庫發布成果】批次 {batch}；正式 SQL 已切換，State 已核對。來源資料 {meta['size']/1048576:,.2f} MiB。",flush=True)
+            env={**os.environ,"FRT_PENDING_STATE_DRAFT":str(draft_path)}
+            if prepare_only:env["FRT_SQL_PREPARE_ONLY"]="1"
+            subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/build_publish.py"),str(native)],check=True,env=env)
+            if prepare_only:
+                staging=Path(os.environ["FRT_SQL_STAGING_DIR"])
+                shutil.copyfile(draft_path,staging/"state-draft.json")
+                (staging/"native-report.json").write_text(json.dumps(report,ensure_ascii=False))
+                shutil.copyfile(verified/"report.json",staging/"db16-report.json")
+                print("FRT_SQL_ARTIFACT_READY="+str(staging),flush=True)
+                return
+            finish_release(api,directory,draft,report)
     finally:
         if state is not None:state.close()
+def finish_release(api,directory,draft,report):
+    batch=draft["batch_id"];entries=draft["state"]
+    sd=directory/"state";sd.mkdir(parents=True,exist_ok=True)
+    publication=json.loads((directory/"sql-publish-report.json").read_text())
+    gen,sha=publication["generation"],publication["sha256"]
+    actual=sb_version()
+    if (actual["generation"],actual["batch"],actual["sha256"])!=(gen,batch,sha):
+        raise ValueError("SB active generation mismatch")
+    meta={"format":"foodradar-supabase-sql-v2","backend":"supabase","batch":batch,"sha256":sha,
+          "generation":gen,"size":publication["source_bytes"],"counts":report["counts"]}
+    from state_recovery import canonical_receipt,recover
+    # batch_rows() yields tuples while the HF JSON receipt contains arrays.
+    receipt=canonical_receipt({**draft,"db":meta})
+    if recover(api,REPO,actual)!=receipt:raise ValueError("State pointer verification failed")
+    body=json.dumps(receipt,ensure_ascii=False,sort_keys=True,indent=2).encode()
+    (sd/"receipt.json").write_bytes(body)
+    (directory/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
+    (directory/"published.json").write_text(json.dumps({"db":meta,"state":entries},ensure_ascii=False,indent=2))
+    print("FRT_NATIVE_SQL_ACTIVATED="+json.dumps(meta,ensure_ascii=False),flush=True)
+    print(f"【資料庫發布成果】批次 {batch}；正式 SQL 已切換，State 已核對。來源資料 {meta['size']/1048576:,.2f} MiB。",flush=True)
+
+def publish_staging(staging,directory):
+    """Publish the saved Artifact without building SQL or merging worker data again."""
+    import subprocess
+    from publish import load_prepared
+    _,manifest=load_prepared(staging/"spool")
+    draft_path=staging/"state-draft.json"
+    saved=json.loads(draft_path.read_text())
+    report=json.loads((staging/"native-report.json").read_text())
+    if saved["receipt"]["batch_id"]!=manifest["batch"] or report["batch"]!=manifest["batch"] or saved["counts"]!=report["counts"]:
+        raise ValueError("Prepared release batch/count mismatch")
+    directory.mkdir(parents=True,exist_ok=True)
+    api=HfApi(token=os.environ["HF_TOKEN"])
+    actual=sb_version()
+    if actual["batch"]>manifest["batch"]:raise ValueError("Prepared release would roll back active SB batch")
+    subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/publish.py"),str(staging/"spool"),str(directory),
+                    "--prepared-spool",str(staging/"spool"),"--capacity-report",str(directory/"sql-capacity-report.json")],
+                   check=True,env={**os.environ,"FRT_PENDING_STATE_DRAFT":str(draft_path)})
+    shutil.copyfile(staging/"db16-report.json",directory/"db16-report.json")
+    finish_release(api,directory,saved["receipt"],report)
+
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--verified-dir",type=Path,required=True);p.add_argument("--plan",type=Path,required=True);p.add_argument("--output",type=Path,required=True)
-    a=p.parse_args();release(a.verified_dir,json.loads(a.plan.read_text()),a.output)
+    p=argparse.ArgumentParser();p.add_argument("--verified-dir",type=Path);p.add_argument("--plan",type=Path);p.add_argument("--output",type=Path,required=True)
+    modes=p.add_mutually_exclusive_group();modes.add_argument("--prepare-only",action="store_true");modes.add_argument("--publish-staging",type=Path)
+    a=p.parse_args()
+    if a.publish_staging:publish_staging(a.publish_staging,a.output)
+    else:
+        if not a.verified_dir or not a.plan:p.error("--verified-dir and --plan required")
+        release(a.verified_dir,json.loads(a.plan.read_text()),a.output,a.prepare_only)

@@ -1121,28 +1121,28 @@ jobs:
           test -s data/db16/report.json
           rm -rf -- data/db-artifacts
           df -h .
-      - name: 保存已驗證店家 State Artifact（供重用或除錯）
-        uses: actions/upload-artifact@v4
-        with:
-          name: frt-db16-state
-          overwrite: true
-          path: data/db16/state
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
       - name: 準備 Node.js 執行環境
         uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: 安裝本機 PostgreSQL 容量實測驅動
         run: python -m pip install 'psycopg[binary]==3.2.9'
-      - name: DB16 直接從 State 建立 SQL 並實測容量後發布 SB（不建立中間 SQLite）
+      - name: DB16 建立待上傳 SB 的完整 SQL 資料（不建立中間 SQLite）
         env:
           FRT_SQL_STAGING_DIR: data/frt-sql-staging
         run: |
           set -euo pipefail
-          python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release
-          cp data/db16/report.json data/frt-release/db16-report.json
+          python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release --prepare-only
+      - name: 先保存完整 SQL 資料為單一 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-sql-staging
+          overwrite: true
+          path: data/frt-sql-staging
+          retention-days: 7
+          if-no-files-found: error
+      - name: Artifact 成功後才實測容量及上傳 SB
+        run: python frt/sql-serving/release.py --publish-staging data/frt-sql-staging --output data/frt-release
       - name: 保存本階段成果
         uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -1151,15 +1151,6 @@ jobs:
           path: data/frt-release/sql-capacity-report.json
           if-no-files-found: warn
           retention-days: 14
-      - name: 保存待上傳 SB 的 SQL 資料表與投影 Artifact
-        uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: frt-sql-staging
-          overwrite: true
-          path: data/frt-sql-staging
-          retention-days: 7
-          if-no-files-found: warn
       - name: 保存正式批次供 02 網站部署
         run: python -c 'import json; print(json.load(open("data/frt-release/state/receipt.json"))["batch_id"])' > data/fr-published-batch.txt
       - name: 保存本階段成果

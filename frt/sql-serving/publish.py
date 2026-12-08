@@ -5,6 +5,7 @@ and immutable generations. No HF writes and no long-lived database credentials.
 """
 import argparse, hashlib, json, os, re, sqlite3, sys, tempfile, time
 from pathlib import Path
+from contextlib import nullcontext
 
 def dump(x):
     return json.dumps(x,ensure_ascii=False,separators=(',',':'),allow_nan=False)
@@ -104,6 +105,26 @@ def prepare(src,out,spool):
     assert manifest['tables']['FRT_geo_scope']['rows']==expected['stores']
     return gen,manifest
 
+def load_prepared(spool):
+    """Validate the exact immutable upload chunks saved in the Artifact."""
+    manifest=json.loads((spool/'manifest.json').read_text())
+    batch=manifest['batch'];sha=manifest['sha256']
+    if not re.fullmatch(r'\d{14}',batch) or not re.fullmatch(r'[0-9a-f]{64}',sha):
+        raise ValueError('Invalid prepared SQL identity')
+    tables={'FRT_'+t for t in SOURCE_COLUMNS}|{'FRT_geo_scope','FRT_delivery_scope','FRT_search_store','FRT_search_text','FRT_search_time'}
+    if set(manifest['tables'])!=tables:raise ValueError('Prepared SQL table inventory mismatch')
+    for table,spec in manifest['tables'].items():
+        count=spec['chunks']; hashes=spec['sha256']
+        if type(count) is not int or count<0 or len(hashes)!=count:
+            raise ValueError('Invalid prepared SQL chunk inventory '+table)
+        folder=spool/table
+        if {p.name for p in folder.iterdir()}!={f'{i:05}.json' for i in range(count)}:
+            raise ValueError('Prepared SQL chunk inventory mismatch '+table)
+        for i,expected in enumerate(hashes):
+            if filehash(folder/f'{i:05}.json')!=expected:
+                raise ValueError('Prepared SQL chunk checksum mismatch '+table)
+    return batch+'_'+sha[:16],manifest
+
 class LocalTransport:
     def __init__(self,runid,attempt):
         import psycopg
@@ -194,13 +215,24 @@ def main():
     p.add_argument('source',type=Path);p.add_argument('projection',type=Path)
     p.add_argument('--local',action='store_true');p.add_argument('--endpoint',default=PUBLISH_RPC_ENDPOINT)
     p.add_argument('--measure-only',action='store_true')
+    modes=p.add_mutually_exclusive_group()
+    modes.add_argument('--prepare-spool',type=Path)
+    modes.add_argument('--prepared-spool',type=Path)
     p.add_argument('--capacity-report',type=Path,default=Path('data/frt-release/sql-capacity-report.json'))
     p.add_argument('--run-id',default=os.environ.get('GITHUB_RUN_ID','1'))
     p.add_argument('--attempt',type=int,default=int(os.environ.get('GITHUB_RUN_ATTEMPT','1')))
     a=p.parse_args()
     if not a.local and not a.endpoint:p.error('--endpoint is required for remote publication')
-    with tempfile.TemporaryDirectory(prefix='frt-sql-') as tmp:
-        spool=Path(tmp);gen,manifest=prepare(a.source,a.projection,spool)
+    if a.prepare_spool:
+        a.prepare_spool.mkdir(parents=True,exist_ok=False)
+        gen,manifest=prepare(a.source,a.projection,a.prepare_spool)
+        (a.prepare_spool/'manifest.json').write_text(dump(manifest),encoding='utf-8')
+        print('FRT_SQL_PREPARED='+gen,flush=True)
+        return
+    context=nullcontext(a.prepared_spool) if a.prepared_spool else tempfile.TemporaryDirectory(prefix='frt-sql-')
+    with context as tmp:
+        spool=Path(tmp)
+        gen,manifest=load_prepared(spool) if a.prepared_spool else prepare(a.source,a.projection,spool)
         from rotation import enabled,config,read_route,publication_target,require_candidate,require_ready,switch_after_upload
         route=settings=target=None
         if not a.local and enabled():

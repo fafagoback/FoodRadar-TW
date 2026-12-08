@@ -15,12 +15,14 @@ def main():
     if not re.fullmatch(r'[a-f0-9]{40}',sha):raise ValueError('Unpinned FR reader')
     staging_env=os.environ.get('FRT_SQL_STAGING_DIR','').strip()
     staging=Path(staging_env).resolve() if staging_env else None
+    prepare_only=os.environ.get('FRT_SQL_PREPARE_ONLY')=='1'
+    if prepare_only and staging is None:raise ValueError('SQL staging directory required')
     if staging is not None:
         if staging.exists():shutil.rmtree(staging)
         staging.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='frt-sql-build-') as temp:
         core=Path(temp)/'core'
-        work=staging if staging is not None else Path(temp)
+        work=staging if staging is not None and not prepare_only else Path(temp)
         out=work/'projection';out.mkdir(parents=True,exist_ok=True)
         run('git','init','-q',str(core))
         run('git','-C',str(core),'fetch','-q','--depth=1','https://github.com/fafagoback/FoodRadar.git',sha)
@@ -33,6 +35,9 @@ def main():
         run('node','--max-old-space-size=4096',str(ROOT/'frt/sql-serving/project.mjs'),str(src),str(core),str(out))
         converted=work/'native-sql'
         run(sys.executable,str(ROOT/'frt/sql-serving/sql_native_layout.py'),str(src),str(converted))
+        if prepare_only:
+            run(sys.executable,str(ROOT/'frt/sql-serving/publish.py'),str(converted),str(out),'--prepare-spool',str(staging/'spool'))
+            return
         run(sys.executable,str(ROOT/'frt/sql-serving/publish.py'),str(converted),str(out))
         report=ROOT/'data/frt-release/sql-publish-report.json';report.parent.mkdir(parents=True,exist_ok=True)
         report.write_bytes((out/'sql-publish-report.json').read_bytes())
