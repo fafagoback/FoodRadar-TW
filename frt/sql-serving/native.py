@@ -20,6 +20,12 @@ from sql_native_codec import encode
 from compact_web_v2_codecs import num_dec
 
 
+def search_number(encoded):
+    value=num_dec(encoded) or 0
+    # Match JSON.stringify of the old JS projection, including integer numbers.
+    return int(value) if value==int(value) else value
+
+
 class SqlStoreWriter:
     """Consume canonical product rows once, in store/ordinal order."""
     def __init__(self, path):
@@ -31,8 +37,8 @@ class SqlStoreWriter:
         if self.sid!=sid:
             self.flush();self.sid=sid
         if ordinal!=len(self.rows):raise ValueError('Noncontiguous SQL product ordinal')
-        self.rows.append([*row[2:6],num_dec(row[6]) or 0,num_dec(row[7]) or 0,
-                          num_dec(row[10]) or 0,*row[8:10]])
+        self.rows.append([*row[2:6],search_number(row[6]),search_number(row[7]),
+                          search_number(row[10]),*row[8:10]])
         if row[5]&2:
             if row[12] is None:raise ValueError('Missing deal card')
             self.deals.append([ordinal,row[11],row[12]])

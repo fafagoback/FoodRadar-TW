@@ -143,13 +143,16 @@ class DirectDB16Tests(unittest.TestCase):
                         elif path.name=='search.jsonl':
                             self.assertEqual(list(map(json.loads,path.read_text().splitlines())),list(map(json.loads,other.read_text().splitlines())))
                         else:self.assertEqual(path.read_bytes(),other.read_bytes(),path.name)
+                    prepared=[]
                     for sql,projection in ((old_sql,root/'legacy-projection'),(new_sql,root/'raw-projection')):
                         spool=projection/'spool';spool.mkdir()
                         gen,manifest=prepare(sql,projection,spool)
+                        prepared.append((gen,manifest))
                         for table,rows in rows_for(sql,projection):
                             expected=[{'generation':gen,**row} for row in rows]
                             actual=[row for path in sorted((spool/table).glob('*.json')) for row in json.loads(path.read_text())]
                             self.assertEqual(expected,actual,table)
+                    self.assertEqual(prepared[0],prepared[1], 'identical SQL generation and upload chunk hashes')
                 bad=bb/'dictionary.bin'
                 blob=bad.read_bytes();bad.write_bytes(bytes([blob[0]^1])+blob[1:])
                 with self.assertRaisesRegex(ValueError,'Binary payload identity mismatch'):
