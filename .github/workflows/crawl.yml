@@ -1,14 +1,14 @@
 # 01 爬蟲＋DB；02 網站；03 清理。僅手動或既有正式排程。
 name: FRT 01｜資料爬取與更新
-run-name: "FRT 01｜${{ inputs.mode == 'resume' && '接續爬取彙整' || inputs.mode == 'replay' && '歷史資料重算' || inputs.mode == 'rebuild_db' && '資料庫重建' || inputs.mode == 'resume_db16' && '接續資料庫發布' || '資料爬取與更新' }}｜#${{ github.run_number }}"
+run-name: "FRT 01｜${{ inputs.mode == 'resume' && '接續爬取彙整' || inputs.mode == 'replay' && '歷史資料重算' || inputs.mode == 'rebuild_db' && '資料庫重建' || inputs.mode == 'resume_sql' && '接續 SQL Artifact 上傳' || inputs.mode == 'resume_db16' && '接續資料庫發布' || '資料爬取與更新' }}｜#${{ github.run_number }}"
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'crawl=爬蟲與 DB；resume=接續第16台；replay=既有 HF Raw 建 DB；rebuild_db=State 重建；resume_db16=接續已完成 DB 成果'
+        description: 'crawl=爬蟲與 DB；resume=接續第16台；replay=既有 HF Raw 建 DB；rebuild_db=State 重建；resume_db16=接續已完成 DB 成果；resume_sql=直接接續已保存的 SQL Artifact'
         type: choice
         required: true
-        options: [crawl, resume, replay, rebuild_db, resume_db16]
+        options: [crawl, resume, replay, rebuild_db, resume_db16, resume_sql]
         default: crawl
       source_run_id:
         description: 'resume 的原始 01 Run ID'
@@ -552,7 +552,7 @@ jobs:
   publication_preflight:
     name: 發布前復原舊批次與退役資料庫
     needs: [ingest]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db' || inputs.mode == 'resume_db16'))) }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db' || inputs.mode == 'resume_db16' || inputs.mode == 'resume_sql'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 65
     steps:
@@ -990,7 +990,7 @@ jobs:
   db_merge:
     name: DB 16｜驗收、合併、直接發布 SB
     needs: [publication_preflight, db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
-    if: ${{ !cancelled() && needs.publication_preflight.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
+    if: ${{ !cancelled() && needs.publication_preflight.result == 'success' && ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'resume_db16' || inputs.mode == 'resume_sql')) || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -1012,7 +1012,7 @@ jobs:
       - name: 安裝所需套件
         run: python3 -m pip install -r requirements.txt
       - name: 接手前確認舊 Run 已停止且來源正確
-        if: ${{ inputs.mode == 'resume_db16' }}
+        if: ${{ inputs.mode == 'resume_db16' || inputs.mode == 'resume_sql' }}
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1021,9 +1021,17 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE" =~ ^[0-9]+$ && "$SOURCE" -lt "$GITHUB_RUN_ID" && "$GITHUB_REF_NAME" == main ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE" | jq -e '.status == "completed" and (.conclusion == "cancelled" or .conclusion == "failure" or .conclusion == "timed_out") and .head_branch == "main" and .path == ".github/workflows/crawl.yml"'
+      - name: 直接下載已保存且不可變的完整 SQL Artifact
+        if: ${{ inputs.mode == 'resume_sql' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: 'frt-sql-staging'
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: data/frt-sql-staging
       - name: 取得前階段成果
         uses: actions/download-artifact@v4
-        if: ${{ inputs.mode != 'resume_db16' }}
+        if: ${{ inputs.mode != 'resume_db16' && inputs.mode != 'resume_sql' }}
         with:
           name: frt-db-seeded-plan
           path: data
@@ -1057,16 +1065,17 @@ jobs:
           print(f"接續成果 Run {source}；原始工作池 {origin}")
           PY
       - name: 取得 DB 工作池持久化名冊
+        if: ${{ inputs.mode != 'resume_sql' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --source-run "${{ inputs.mode == 'resume_db16' && inputs.source_run_id || github.run_id }}"
       - name: 最終核對本 Run 已上傳但尚未確認的 DB 成果
-        if: ${{ inputs.mode != 'resume_db16' }}
+        if: ${{ inputs.mode != 'resume_db16' && inputs.mode != 'resume_sql' }}
         env:
           PYTHONPATH: src
         run: python -m runner_pool.recovery_plan --phase db --pool data/pool.sqlite
       - name: 核對完整且持久化的店家登記（接續或有工作機失敗）
-        if: ${{ inputs.mode == 'resume_db16' || needs.db_workers.result == 'failure' || needs.db_recovery_workers.result == 'failure' }}
+        if: ${{ inputs.mode != 'resume_sql' && (inputs.mode == 'resume_db16' || needs.db_workers.result == 'failure' || needs.db_recovery_workers.result == 'failure') }}
         timeout-minutes: 5
         run: |
           PYTHONPATH=src python - <<'PY'
@@ -1095,6 +1104,7 @@ jobs:
               raise SystemExit("Pool is not fully committed; refusing partial publication")
           PY
       - name: 合併前確認 SQL 目標沒有待退役資料（唯讀）
+        if: ${{ inputs.mode != 'resume_sql' }}
         timeout-minutes: 2
         run: |
           PYTHONPATH=frt/sql-serving python - <<'PYCODE'
@@ -1105,14 +1115,17 @@ jobs:
           print("FRT_DB16_EARLY_PREFLIGHT="+json.dumps(preflight_candidate_batch(batch)),flush=True)
           PYCODE
       - name: 依已提交工作池名冊下載實際成果（15 並行）
+        if: ${{ inputs.mode != 'resume_sql' }}
         timeout-minutes: 100
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ inputs.mode == 'resume_db16' && inputs.source_run_id || github.run_id }}
         run: python frt/sql-serving/download_workers.py --run-id "$SOURCE" --output data/db-artifacts
       - name: 平行驗證及直接合併店家 State（不重算價格、不建立 SQLite）
+        if: ${{ inputs.mode != 'resume_sql' }}
         run: python frt/sql-serving/direct_db16.py
       - name: 清除已驗證且已合併的工作機本機暫存
+        if: ${{ inputs.mode != 'resume_sql' }}
         run: |
           set -euo pipefail
           test -s data/db16/state/stores.pack.zst
@@ -1128,6 +1141,7 @@ jobs:
       - name: 安裝本機 PostgreSQL 容量實測驅動
         run: python -m pip install 'psycopg[binary]==3.2.9'
       - name: DB16 建立待上傳 SB 的完整 SQL 資料（不建立中間 SQLite）
+        if: ${{ inputs.mode != 'resume_sql' }}
         env:
           FRT_SQL_STAGING_DIR: data/frt-sql-staging
         run: |
@@ -1204,7 +1218,7 @@ jobs:
           CRAWL_AFTER_RECOVERY: ${{ inputs.crawl_after_recovery || false }}
         run: |
           set -euo pipefail
-          if [[ "$RUN_MODE" == resume_db16 ]]; then
+          if [[ "$RUN_MODE" == resume_db16 || "$RUN_MODE" == resume_sql ]]; then
             [[ "$PUBLISH" == success ]] || { echo "::error::DB16 接續發布失敗"; exit 1; }
             [[ "$GITHUB_REF_NAME" == main ]] || exit 0
             python frt/pipeline_handoff.py complete
@@ -1241,7 +1255,7 @@ jobs:
         run: |
           if [[ "$FINAL_RESULT" != success ]]; then
             echo '## 整套流程失敗：資料、SQL、網站或清理驗收未通過' >> "$GITHUB_STEP_SUMMARY"
-          elif [[ "$GITHUB_REF_NAME" == main && "$PUBLISH" == success && ( "$DB_ACTIVE" == true || "$RUN_MODE" == resume_db16 ) ]]; then
+          elif [[ "$GITHUB_REF_NAME" == main && "$PUBLISH" == success && ( "$DB_ACTIVE" == true || "$RUN_MODE" == resume_db16 || "$RUN_MODE" == resume_sql ) ]]; then
             echo '## 整套流程成功：01 SQL 發布、02 網站及 03 清理均通過' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$DB_ACTIVE" == false ]]; then
             echo '## 本次無新資料：維持既有 SQL 與網站，未重新部署' >> "$GITHUB_STEP_SUMMARY"

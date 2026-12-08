@@ -225,21 +225,30 @@ class RemoteTransport:
     def call(self,op,gen,payload):
         import requests
         body=dump({'op':op,'generation':gen,'payload':payload}).encode('utf-8')
-        for attempt in range(5):
+        # Retry transient gateway/origin failures (including Cloudflare 520).
+        # The immutable chunk SHA and server-side receipts make retries idempotent.
+        last='unknown';auth_failures=0
+        for attempt in range(7):
+            retry_after=0
             try:
                 r=self.session.post(self.endpoint,data=body,headers={'apikey':self.publishable_key,'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token(),**({'X-FRT-Capacity-Measured':'v1'} if getattr(self,'capacity_measured',False) else {})},timeout=145)
                 if r.ok:return r.json()
+                last='HTTP '+str(r.status_code)
                 if r.status_code in (401,403):
-                    self.token=None
-                elif r.status_code not in (408,429,500,502,503,504,546):
+                    self.token=None;auth_failures+=1
+                    if auth_failures>=2:raise ValueError(f'FRT publish authorization failed: {r.status_code}')
+                elif r.status_code not in (408,425,429,500,502,503,504,520,521,522,523,524,525,526,529,546):
                     raise ValueError(f'FRT publish {op}: HTTP {r.status_code} {r.text[:300]}')
-                if r.status_code in (401,403) and attempt>=1:
-                    raise ValueError(f'FRT publish authorization failed: {r.status_code}')
-            except requests.RequestException:
-                pass
-            if attempt==4:break
-            time.sleep(min(8,2**attempt))
-        raise RuntimeError(f'FRT publish {op} exhausted retries')
+                else:
+                    value=r.headers.get('Retry-After','')
+                    if value.isdecimal():retry_after=min(60,int(value))
+            except requests.RequestException as e:
+                last=type(e).__name__
+            if attempt==6:break
+            delay=max(retry_after,min(30,2**attempt))
+            print(f'FRT_UPLOAD_RETRY op={op} table={payload.get("table","-")} chunk={payload.get("chunk","-")} attempt={attempt+1} reason={last} delay={delay}s',flush=True)
+            time.sleep(delay)
+        raise RuntimeError(f'FRT publish {op} exhausted retries: {last}; resume the saved SQL Artifact')
 
 def publish(transport,gen,manifest,spool):
     started=time.monotonic()
@@ -248,6 +257,7 @@ def publish(transport,gen,manifest,spool):
         return {**begin,'already_active':True}
     status=transport.call('status',gen,{})
     received={k:set(v) for k,v in status['received'].items()}
+    print('FRT_UPLOAD_RESUME='+dump({'generation':gen,'received_chunks':sum(len(v) for v in received.values()),'expected_chunks':sum(s['chunks'] for s in manifest['tables'].values())}),flush=True)
     for table,spec in manifest['tables'].items():
         for i in range(spec['chunks']):
             if i in received.get(table,set()):continue

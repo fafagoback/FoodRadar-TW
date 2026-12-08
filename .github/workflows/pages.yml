@@ -44,6 +44,8 @@ on:
       - 'frt/sql-serving/publish.py'
       - 'frt/sql-serving/sql_native_layout.py'
       - 'frt/tests/test_prepared_sql_artifact.py'
+      - 'frt/tests/test_resume_db16_gate.py'
+      - '.github/workflows/crawl.yml'
 permissions:
   contents: write
   actions: write
@@ -73,11 +75,12 @@ jobs:
           fetch-depth: 0
       - name: 回歸測試｜State 斷點復原及 SQL 客戶端版本切換（無線上寫入）
         run: |
-          python3 -m pip install 'huggingface_hub>=0.30,<2'
+          python3 -m pip install 'huggingface_hub>=0.30,<2' 'requests>=2.32,<3' 'pyyaml>=6,<7'
           python3 frt/tests/test_state_recovery.py
           python3 frt/tests/test_rotation.py
           python3 frt/tests/test_rotation_schema.py
           python3 frt/tests/test_prepared_sql_artifact.py
+          python3 frt/tests/test_resume_db16_gate.py
           node frt/tests/catalog_client_regression.mjs
       - name: 回歸測試｜隔離 PostgreSQL 店家分頁、商品計數與歷史完整性
         run: python3 frt/tests/sql_reader_regression.py

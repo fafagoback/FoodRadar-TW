@@ -58,3 +58,6 @@ DB01–15 在原有單店運算後，將歷史價格分組、字典候選與頻�
 - [回歸及傳輸實測 Run 48028725204](https://github.com/fafagoback/FoodRadar-TW/actions/runs/48028725204)：512 店、315,914,072 B 原始資料；不壓縮、ZSTD-1、3、9 的完整壓縮/上下載/解壓耗時約 12.94、4.94、4.93、5.38 秒。解壓 SHA256 全相同。新增暫存採 ZSTD-3；原始 State 保留 ZSTD-9（後續長期封存 HF，不單純是傳輸檔）。
 - [真實資料等價性 Run 48029296820](https://github.com/fafagoback/FoodRadar-TW/actions/runs/48029296820)：抽自 Run 47930089760 已完成工作機的 512 店、120,939 商品關聯、624,558 歷史觀測。Native 與 V3 SQL 全部輸出檔案 SHA256 相同。DB16 驗證合併＋native＋SQL 轉換 18.796 → 16.689 秒（樣本 -11.2%）；單台額外預處理 3.056 秒，新增暫存 4,447,102 B（相對 State 16,831,456 B 增加 26.4%）。不是全台 15 台併行的端到端實測，不外推為保證節省時間。
 - [空字串字典映射回歸 Run 48029516729](https://github.com/fafagoback/FoodRadar-TW/actions/runs/48029516729)：補上跨店缺值對全域空字串 token 的等價性測試。獨立實驗 Workflow 只存在測試分支；正式爬蟲 Workflow、排程、工作池和發布路徑不新增測試工作或 Artifact。
+
+### 2026-12-08 SQL V3 全量結果與上傳接續
+Run 48019569740：本機 PostgreSQL 全量 FRT 268,697,600 bytes、86,897 家、8,634,963 筆商品；31 項來源一致性驗證通過。RPC 商品搜尋（含關鍵字）P50 1425.03 ms/P95 2278.10 ms。正式上傳在 FRT_search_store 遇 HTTP 520 未完成；新版尚未啟用。已加入 520 等暫時性 HTTP 錯誤的指數退避重試及上傳區塊診斷。正式 01 新增手動 `mode=resume_sql`、`source_run_id=失敗的 MAIN 01 Run`，下載完整 `frt-sql-staging`，核對 SHA，重用已收到的 SQL chunk；不重新爬取、合併或編碼，仍檢查批次、容量和 State，不會回滾新批次。無新增排程。200 MB 目標仍未達成。

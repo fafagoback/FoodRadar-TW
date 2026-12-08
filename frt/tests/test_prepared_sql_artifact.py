@@ -4,10 +4,12 @@ import json
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock,patch
 from pathlib import Path
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"sql-serving"))
-from publish import SOURCE_COLUMNS,load_prepared,raw_chunk_payload,prepare,rows_for
+from publish import SOURCE_COLUMNS,load_prepared,raw_chunk_payload,prepare,rows_for,RemoteTransport
 
 class PreparedSpoolTest(unittest.TestCase):
     def test_roundtrip_and_tamper(self):
@@ -76,6 +78,28 @@ class PreparedSpoolTest(unittest.TestCase):
             lines(proj/'store-search.jsonl',[{'id':i,'name_rank':i,'search_norm':'不同'} for i in (1,2)])
             other=root/'other';other.mkdir()
             self.assertNotEqual(prepare(src,proj,other)[0],gen)
+
+    def test_gateway_retry_520(self):
+        t=RemoteTransport.__new__(RemoteTransport)
+        t.endpoint='https://fixture.invalid';t.publishable_key='fixture';t.get_token=Mock(return_value='fixture')
+        t.session=Mock()
+        failure=SimpleNamespace(ok=False,status_code=520,headers={},text='gateway')
+        success=SimpleNamespace(ok=True,json=lambda:{'status':'received'})
+        t.session.post.side_effect=[failure,success]
+        with patch('time.sleep') as sleep:
+            self.assertEqual(t.call('chunk','g',{'table':'FRT_search_store','chunk':73}),{'status':'received'})
+        self.assertEqual(t.session.post.call_count,2)
+        self.assertEqual(t.session.post.call_args_list[0].kwargs['data'],t.session.post.call_args_list[1].kwargs['data'])
+        sleep.assert_called_once_with(1)
+
+    def test_invalid_upload_not_retried(self):
+        t=RemoteTransport.__new__(RemoteTransport)
+        t.endpoint='https://fixture.invalid';t.publishable_key='fixture';t.get_token=Mock(return_value='fixture')
+        t.session=Mock()
+        t.session.post.return_value=SimpleNamespace(ok=False,status_code=400,headers={},text='invalid chunk')
+        with self.assertRaisesRegex(ValueError,'HTTP 400'):
+            t.call('chunk','g',{})
+        self.assertEqual(t.session.post.call_count,1)
 
     def test_workflow_gates_upload(self):
         workflow=(Path(__file__).resolve().parents[2]/".github/workflows/crawl.yml").read_text()
