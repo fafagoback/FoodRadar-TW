@@ -54,6 +54,7 @@ def encode(v):
     return head+offsets+b''.join(children)
 def count(b):
     t=b[0]
+    if t in (190,191,192,193):return int.from_bytes(b[1:5],'big')
     if t in (170,171):return 0
     if 201<=t<=215:return t-200
     if 172<=t<=177:
@@ -64,6 +65,9 @@ def count(b):
 def at(b,i):
     t=b[0];n=count(b)
     if not 0<=i<n:raise IndexError(i)
+    if t in (190,191,192,193):
+        from sql_native_adaptive import at as adaptive_at
+        return adaptive_at(b,i)
     if 180<=t<=187:
         w=WIDTHS[(t-180)%4]
         return encode(int.from_bytes(b[1+i*w:1+(i+1)*w],'big',signed=t<184))
@@ -86,5 +90,5 @@ def decode(b):
     if t==168:return b[1:].decode('utf-8')
     if t==169:return b[1:]
     vals=[decode(at(b,i)) for i in range(count(b))]
-    if t==171 or 175<=t<=177:return dict(zip(vals[::2],vals[1::2]))
+    if t in (171,191,193) or 175<=t<=177:return dict(zip(vals[::2],vals[1::2]))
     return vals
