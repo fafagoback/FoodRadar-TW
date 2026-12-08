@@ -23,6 +23,9 @@ on:
       - 'config.json'
       - 'frt/sql-serving/catalog-client.js'
       - 'frt/sql-serving/rotation.py'
+      - 'frt/sql-serving/measure_capacity.py'
+      - 'frt/tests/test_rotation.py'
+      - 'frt/tests/test_rotation_schema.py'
       - 'frt/sql-serving/pages_release.py'
       - 'frt/sql-serving/retire_live.py'
       - '.github/workflows/pages.yml'
@@ -72,6 +75,8 @@ jobs:
         run: |
           python3 -m pip install 'huggingface_hub>=0.30,<2'
           python3 frt/tests/test_state_recovery.py
+          python3 frt/tests/test_rotation.py
+          python3 frt/tests/test_rotation_schema.py
           python3 frt/tests/test_prepared_sql_artifact.py
           node frt/tests/catalog_client_regression.mjs
       - name: 回歸測試｜隔離 PostgreSQL 店家分頁、商品計數與歷史完整性

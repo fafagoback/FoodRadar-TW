@@ -30,6 +30,9 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(publication_target(r,settings(),r["generation"],r["sha256"]),"db1")
         gen="20261206183000_"+"b"*16
         self.assertEqual(publication_target(r,settings(),gen,"b"*64),"db2")
+        rebuilt=r["batch"]+"_"+"c"*16
+        self.assertEqual(publication_target(r,settings(),rebuilt,"c"*64),"db2")
+        self.assertEqual(retirement_plan(r,settings(),{"data":dict(r,generation=rebuilt,sha256="c"*64)})["old_generation"],rebuilt)
         self.assertEqual(require_candidate(r,settings(),gen,"b"*64,{"active_generation":gen}),"db2")
         with self.assertRaisesRegex(ValueError,"unretired"):
             require_candidate(r,settings(),gen,"b"*64,{"active_generation":"other"})

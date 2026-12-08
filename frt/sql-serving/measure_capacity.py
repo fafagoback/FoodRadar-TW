@@ -1,5 +1,5 @@
 """Build and measure the exact release in disposable PostgreSQL before any SB write."""
-import contextlib,json,os,re,secrets,subprocess,time
+import contextlib,json,os,re,secrets,subprocess,time,statistics,math
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 DB_LIMIT=500_000_000
@@ -39,8 +39,8 @@ def disposable_postgres(settings):
         with pg:
             actual=pg.execute(SETTINGS_SQL).fetchone()
             if actual!={k:settings[k] for k in actual}:raise ValueError('Local/hosted PostgreSQL settings differ: '+json.dumps(actual))
-            pg.execute('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;')
-            for file in ('schema.sql','search.sql','ingest.sql'):
+            pg.execute('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;')
+            for file in ('schema.sql','search.sql','sql-native-codec.sql','sql-native-reader.sql','read-rpc.sql','ingest.sql'):
                 sql=(ROOT/file).read_text()
                 # Measurement must report even an oversized candidate. Relax only
                 # the isolated local DB's capacity guard; the hosted SQL stays unchanged.
@@ -83,19 +83,52 @@ def measure(gen,manifest,spool,settings,publish,*,inline=False):
                             if len(payload['rows'])!=len(json.loads(raw)):raise ValueError('Measurement row count mismatch')
                             arg=Jsonb(payload)
                     else:arg=Jsonb(payload)
+                    if op=='finish':
+                        # Exercise the production ingestion inventory and source parity
+                        # locally. Hosted publication still switches on the upload receipt.
+                        checks=[{'check':'inventory'}]
+                        for i in range(len(manifest['cases'])):
+                            checks.extend({'check':f'{i}:{kind}','case':i,'kind':kind} for kind in ('geo','global','promos','discounts','newProducts'))
+                        for check in checks:
+                            v=pg.execute('SELECT frt_catalog.ingest(%s,%s,%s,%s,%s) AS result',('validate',g,'1',1,Jsonb(check))).fetchone()['result']
+                            if v.get('status')!='validated':raise ValueError('Local source parity failed: '+str(check))
+                        print('FRT_LOCAL_PARITY='+json.dumps({'checks':len(checks),'passed':True}),flush=True)
                     result=pg.execute('SELECT frt_catalog.ingest(%s,%s,%s,%s,%s) AS result',
                                       (op,g,'1',1,arg)).fetchone()['result']
                     peak=max(peak,size())
                     return result
             result=publish(MeasurementTransport(),gen,manifest,spool)
             if result['status']!='active':raise ValueError('Local full import did not validate')
+            # Measure the actual public SQL reader on the same built database.
+            # All requests execute locally, not against hosted Supabase.
+            timings={}
+            def rpc(method,args):
+                start=time.perf_counter()
+                v=pg.execute('SELECT public.frt_catalog_read_rpc(%s,%s,%s) AS v',(method,Jsonb(args),gen)).fetchone()['v']
+                if 'data' not in v:raise ValueError('Local RPC failed '+method+': '+str(v))
+                timings.setdefault(method,[]).append((time.perf_counter()-start)*1000)
+                return v['data']
+            pg.execute('ANALYZE')
+            for c in manifest['cases']:
+                loc={'enabled':True,'latitude':c['latitude'],'longitude':c['longitude'],'radiusKm':c['radiusKm']}
+                rpc('overview',[loc])
+                rpc('searchStoresPage',[{'location':loc,'sort':'rating_desc','newOnly':False,'page':1,'pageSize':50}])
+                q={'location':loc,'kind':'global','sort':'price_asc','page':1,'pageSize':50}
+                data=rpc('searchProductsPage',[q])
+                if data['total']!=c['products']:raise ValueError('Local RPC product count mismatch')
+                for card in data['rows'][:1]:
+                    pair=[card['store_uuid'],card['product_uuid']]
+                    rpc('packedCurrentProduct',pair);rpc('packedHistory',pair)
+                rpc('searchProductsPage',[{**q,'keyword':'雞'}])
+            latency={k:{'n':len(v),'p50_ms':round(statistics.median(v),2),'p95_ms':round(sorted(v)[max(0,math.ceil(len(v)*.95)-1)],2)} for k,v in timings.items()}
+            print('FRT_LOCAL_RPC_LATENCY='+json.dumps(latency),flush=True)
             final=size()
             relations={r['relname']:r['bytes'] for r in pg.execute(RELATIONS_SQL)}
             per_table={name:bytes for name,bytes in relations.items() if name.endswith('_'+gen)}
             if len(per_table)!=len(manifest['tables']):raise ValueError('Missing measured physical partitions')
             catalog=sum(relations.values())
             return {'generation':gen,'batch':manifest['batch'],'postgres':actual,'validated':True,
-                'stores':manifest['stores'],'products':manifest['products'],
+                'stores':manifest['stores'],'products':manifest['products'],'rpc_latency':latency,
                 'database_bytes':catalog,'database_added_bytes':final-baseline,
                 'database_peak_added_bytes':max(peak,final)-baseline,
                 'storage_bytes':storage['bytes'],'storage_objects':storage['objects'],
