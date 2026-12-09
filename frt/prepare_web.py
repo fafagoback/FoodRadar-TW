@@ -18,13 +18,33 @@ def edit(path, old, new):
         raise RuntimeError(f"FR web contract changed: {path.name}: {old[:80]}")
     path.write_text(content.replace(old, new, 1), encoding="utf-8")
 
+def build_share_logo(web):
+    """Use the actual header logo, not the legacy radar favicon."""
+    import base64
+    import io
+    from PIL import Image
+
+    source = (web / "monster-coin.svg").read_text(encoding="utf-8")
+    match = re.search(r'data:image/webp;base64,([A-Za-z0-9+/=]+)', source)
+    if not match:
+        raise RuntimeError("Expected embedded WebP in the official monster logo")
+    with Image.open(io.BytesIO(base64.b64decode(match.group(1), validate=True))) as original:
+        logo = original.convert("RGBA")
+    logo = logo.resize((480, round(480 * logo.height / logo.width)), Image.Resampling.LANCZOS)
+    logo.thumbnail((480, 480), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (512, 512), "white")
+    canvas.alpha_composite(logo, ((512 - logo.width) // 2, (512 - logo.height) // 2))
+    canvas.convert("RGB").save(web / "monster-share-v1.png", format="PNG", optimize=True)
+
+
 def apply_seo(web):
     """Site metadata and public help page; only the production site is indexable."""
     production = os.environ.get("CF_PAGES_BRANCH") == "release"
     url = "https://discount.monsterport.com/" if production else "https://fafagoback.github.io/FoodRadar-TW/"
     title = "省錢怪獸｜找出真降價，排除假優惠｜Uber Eats 歷史價格比價"
     description = "拒絕假買一送一！省錢怪獸追蹤全台 Uber Eats 歷史優惠價格，以最後商品價格除以取得數量，換算實質單價，幫您查詢附近買一送一、商品降價及外送優惠。"
-    image = url + "favicon.png"
+    build_share_logo(web)
+    image = url + "monster-share-v1.png"
     robots = "index, follow, max-image-preview:large" if production else "noindex, follow"
     tags = [
         f'<meta name="description" content="{description}">',
@@ -36,6 +56,10 @@ def apply_seo(web):
         f'<meta property="og:description" content="{description}">',
         f'<meta property="og:url" content="{url}">',
         f'<meta property="og:image" content="{image}">',
+        '<meta property="og:image:type" content="image/png">',
+        '<meta property="og:image:width" content="512">',
+        '<meta property="og:image:height" content="512">',
+        '<meta property="og:image:alt" content="省錢怪獸 LOGO">',
         '<meta name="twitter:card" content="summary">',
         f'<meta name="twitter:title" content="{title}">',
         f'<meta name="twitter:description" content="{description}">',
