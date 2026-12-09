@@ -62,7 +62,7 @@ def rows_for(src,out,*,serialized=False):
             if db is not None and [r[1] for r in db.execute(f'PRAGMA table_info({t})')]!=cols:
                 raise ValueError('Source schema changed: '+t)
             def source(t=t,cols=cols):
-                if serialized and direct and t!='relational_stores' and cols==sorted(cols):
+                if serialized and direct and t not in ('relational_stores','relational_meta') and cols==sorted(cols):
                     # Final native rows are canonical JSON; add generation without
                     # decoding/encoding large bytea payloads a second time.
                     with (src/(t+'.jsonl')).open(encoding='utf-8') as f:
@@ -84,6 +84,15 @@ def rows_for(src,out,*,serialized=False):
                         d.update({k:q[k] for k in ('products','current_count','ref_count','promos','new_stores','new_products','deals','max_savings')})
                         d.update(geo_override=override,**{'geo_'+k:q[k] if override else None for k in ('lat','lon','active','rating')})
                     yield d
+                if t=='relational_meta':
+                    triangles=geo['triangles']
+                    points={p[0]:(p[1],p[2]) for p in geo['points']}
+                    prev=None
+                    for tri in triangles:
+                        if len(tri)!=9 or tri[:3]!=sorted(set(tri[:3])) or any(tuple(tri[3+2*i:5+2*i])!=points.get(k) for i,k in enumerate(tri[:3])) or (prev is not None and tri[:3]<=prev):
+                            raise ValueError('Invalid delivery triangle index')
+                        prev=tri[:3]
+                    yield {'key':'delivery_triangles','value':dump(triangles)}
             yield 'FRT_'+t,source()
         if seen_stores!=set(geo_by_id):raise ValueError('Store/geo row inventory mismatch')
         yield 'FRT_delivery_scope',(dict(zip(['id','lat','lon','store_ids'],r)) for r in geo['points'])

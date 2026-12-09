@@ -91,16 +91,24 @@ INSERT INTO frt_catalog."FRT_relational_stores"
 INSERT INTO frt_catalog."FRT_relational_stores"
  SELECT generation,5,decode('00000000000000000000000000000005','hex'),'遠距3',city,locality,25.15,121.5654,rating,review_count,active,5,'remote3',products,current_count,ref_count,promos,new_stores,new_products,deals,max_savings,false,NULL,NULL,NULL,NULL FROM frt_catalog."FRT_relational_stores" WHERE generation='{G}' AND id=1;
 INSERT INTO frt_catalog."FRT_delivery_scope" VALUES
- ('{G}',1,25.033,121.5654,ARRAY[3,3,3,4,5]),
- ('{G}',2,25.04,121.5654,ARRAY[4,5]),
- ('{G}',3,25.05,121.5654,ARRAY[5]),
- ('{G}',4,25.15,121.5654,ARRAY[3,4]);
+ ('{G}',1,25.023,121.5554,ARRAY[3,3,3,4,5,1]),
+ ('{G}',2,25.023,121.5754,ARRAY[4,5,1]),
+ ('{G}',3,25.045,121.5654,ARRAY[5,1]),
+ ('{G}',4,25.15,121.5654,ARRAY[3,4,5]);
+INSERT INTO frt_catalog."FRT_relational_meta" VALUES ('{G}','delivery_triangles','[[1,2,3,25.023,121.5554,25.023,121.5754,25.045,121.5654]]');
 DO $scope$ DECLARE ids int[]; BEGIN
  SELECT array_agg(store_id ORDER BY store_id) INTO ids FROM frt_catalog.search_scope('{G}',25.033,121.5654,5);
  IF ids IS DISTINCT FROM ARRAY[1,2,5] THEN RAISE EXCEPTION 'three distinct nearby points expected, got %',ids; END IF;
  IF NOT EXISTS(SELECT 1 FROM frt_catalog.search_scope('{G}',25.033,121.5654,5) WHERE store_id=5 AND outside_radius) THEN RAISE EXCEPTION 'remote evidence flag missing'; END IF;
  SELECT array_agg(store_id ORDER BY store_id) INTO ids FROM frt_catalog.search_scope('{G}',25.033,121.5654,1);
- IF ids IS DISTINCT FROM ARRAY[1,2] THEN RAISE EXCEPTION 'smaller radius must restrict evidence, got %',ids; END IF;
+ IF ids IS DISTINCT FROM ARRAY[1,2,5] THEN RAISE EXCEPTION 'radius must not restrict triangle evidence, got %',ids; END IF;
+ SELECT array_agg(store_id ORDER BY store_id) INTO ids FROM frt_catalog.search_scope('{G}',25.055,121.5654,5);
+ IF ids IS DISTINCT FROM ARRAY[1,2] THEN RAISE EXCEPTION 'outside mesh must use distance only, got %',ids; END IF;
+ SELECT array_agg(store_id ORDER BY store_id) INTO ids FROM frt_catalog.search_scope('{G}',25.023,121.5554,5);
+ IF ids IS DISTINCT FROM ARRAY[1,2,5] THEN RAISE EXCEPTION 'triangle vertex boundary mismatch, got %',ids; END IF;
+ UPDATE frt_catalog."FRT_delivery_scope" SET store_ids=ARRAY[1] WHERE generation='{G}' AND id=3;
+ SELECT array_agg(store_id ORDER BY store_id) INTO ids FROM frt_catalog.search_scope('{G}',25.033,121.5654,5);
+ IF ids IS DISTINCT FROM ARRAY[1,2] THEN RAISE EXCEPTION 'two votes must not qualify, got %',ids; END IF;
 END $scope$;
 SELECT 'FRT SQL reader regression PASS';
 """)
