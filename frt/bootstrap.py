@@ -376,7 +376,9 @@ def main():
             discovery_points=points,
             discovery_expected_points=len(points),
             max_pages=0,
+            # Keep the shared core 60-day DB/checkpoint feature flag unchanged.
             hf_raw_retention_days=settings["hf_raw_retention_days"],
+            hf_raw_archive_retention_days=settings["hf_raw_archive_retention_days"],
         )
         with (ROOT / "config.json").open("w", encoding="utf-8", newline="\n") as out:
             out.write(json.dumps(frconfig, ensure_ascii=False, indent=2) + "\n")

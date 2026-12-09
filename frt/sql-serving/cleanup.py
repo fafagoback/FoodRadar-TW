@@ -60,7 +60,7 @@ def protected_state_paths(paths,state,pending=None):
 
 def selection(paths,state,now=None,pending=None):
     protected=protected_state_paths(paths,state,pending)
-    batch=state["batch_id"];cutoff=(now or datetime.now(timezone(timedelta(hours=8))))-timedelta(days=60)
+    batch=state["batch_id"];cutoff=(now or datetime.now(timezone(timedelta(hours=8))))-timedelta(days=CFG["hf_raw_archive_retention_days"])
     targets=set()
     for p in paths:
         if p.startswith("DB/"):targets.add(p);continue
@@ -82,7 +82,7 @@ def cleanup(apply=False,db_only=False):
     if state.get("db",{}).get("backend")!="supabase":
         raise ValueError("SQL State not ready; do not delete the HF serving DB")
     # An explicit db_only invocation limits cleanup; a historical migration
-    # receipt must not permanently disable the normal 60-day retention policy.
+    # receipt must not permanently disable the configured Raw archive retention policy.
     # The active/pending State and live reader checks below remain mandatory.
     protected=protected_state_paths(paths,state,pending)
     targets=selection(paths,state,pending=pending)

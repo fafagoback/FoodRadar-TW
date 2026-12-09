@@ -4,6 +4,7 @@
   "hf_repo_id": "hub-google/Foodradar-TW",
   "hf_folder": "Raw",
   "hf_raw_retention_days": 60,
+  "hf_raw_archive_retention_days": 180,
   "fr_web_sha": "07cc71eac6af49ec8b143b665ab1bb6c39e1ab79",
   "project": "frt",
   "catalog_grouping": false,

@@ -107,7 +107,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
         run: python3 -u scripts/cleanup_artifacts.py
-      - name: 清理無用 SQLite、60 天前 Raw、歷史 State 及暫存成果
+      - name: 清理無用 SQLite、180 天前 Raw、歷史 State 及暫存成果
         if: ${{ steps.safety.outputs.allowed == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,7 +122,7 @@ jobs:
           python frt/sql-serving/cleanup.py "${args[@]}"
       - name: 確認本次清理確實完成
         if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
-        run: echo '03 完成受保護的清理，保留 SB 正式資料、State 和 60 天 Raw。' >> "$GITHUB_STEP_SUMMARY"
+        run: echo '03 完成受保護的清理，保留 SB 正式資料、State 和 180 天 Raw；DB 歷史維持 60 天。' >> "$GITHUB_STEP_SUMMARY"
       - name: 本階段中文成果報告
         if: ${{ !cancelled() }}
         continue-on-error: true

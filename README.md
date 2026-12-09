@@ -6,7 +6,7 @@ FR 為共用爬蟲、價格、ABA 與資料編碼核心；FRT 以 config.json �
 
 - **01 資料爬取與更新**：15 台爬蟲、16 彙整 Raw；DB 00 建池，DB 01–15 處理店家價格、歷史及上下架，DB 16 合併後直接編碼 SQL 資料，發布 Supabase，保存增量 State。工作機內部 SQLite 僅供計算，不建立網站用 SQLite。
 - **02 網站部署**：驗證 SB 已啟用的批次，建立靜態網站及資源版本。GitHub Pages 測試站與 Cloudflare Pages 正式站共用 SQL API。無 HF 網站 DB、無瀏覽器 SQLite WASM。
-- **03 清理**：保留目前 State、60 天 Raw；確認兩站均切換 SB 且批次一致，才刪除 HF 舊網站 DB 與過期檔案。不自動重寫 HF Git 歷史。
+- **03 清理**：保留目前 State、180 天 Raw（DB 歷史仍為 60 天）；確認兩站均切換 SB 且批次一致，才刪除 HF 舊網站 DB 與過期檔案。不自動重寫 HF Git 歷史。
 
 ## 探索座標（2026-12-07 新版）
 
@@ -77,6 +77,7 @@ Run 48019569740：本機 PostgreSQL 全量 FRT 268,697,600 bytes、86,897 家、
 - 429 冷卻期結束即恢復領取，完整保留上游冷卻限制，並獨立記錄冷卻閒置時間。
 
 ### 60 天店家及商品實體清理（FRT）
+- HF Raw 原始批次獨立保留 180 天（`hf_raw_archive_retention_days`）；共用 FR 核心的 `hf_raw_retention_days: 60` 仍作為 60 天價格歷史與 State 清理合約的啟用條件。兩者不共用期限。
 - DB 工作機按最後成功觀測時間滾動清除超過 60 天的店家、商品與價格觀測，不再因 active 狀態而無限保留；仍保護 60 天內的有效價格證據，無效或缺漏時間不盲目刪除。
 - 超過期限後重新觀測到的店家或商品，先清除過期身分再套用新資料，因此重新建立上架時間，不會繼承過期價格。以各批次觀測時間處理歷史接續，最後再以共同 retention_at 清理。
 - 沿用 DB16 既有 removed_inactive_stores、removed_inactive_products 與 retired_observations 計數（欄名相容，現在也含過期 active 身分）。沒有新增排程或工作池統計。FR 不受此 FRT 專用 adapter 影響。
