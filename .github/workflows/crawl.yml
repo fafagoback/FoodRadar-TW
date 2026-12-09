@@ -1426,7 +1426,7 @@ jobs:
         run: python3 frt/action_report.py db16
 
   final_gate:
-    name: 最終驗收｜01 SQL、02 網站及 03 清理實際結果
+    name: 02／03｜網站部署與清理交接
     needs: [discover_once, ingest, db_plan, db_workers, db_recovery_workers, db_merge]
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
@@ -1434,7 +1434,7 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 本 Run SQL 驗證及發布成功才進行 Pages
+      - name: FRT_HANDOFF｜交接 02 網站及 03 清理
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.db_plan.result }}
@@ -1475,7 +1475,7 @@ jobs:
           [[ "$GITHUB_REF_NAME" == main ]] || exit 0
           python frt/pipeline_handoff.py complete
           echo "01 SQL、02 網站、03 清理均完成。" >> "$GITHUB_STEP_SUMMARY"
-      - name: 獨立流程驗收結果（不以個別工作機紅叉判定）
+      - name: 交接結果報告（不重複驗證已發布資料）
         if: ${{ !cancelled() }}
         env:
           FINAL_RESULT: ${{ job.status }}
