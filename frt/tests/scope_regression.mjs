@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {loadFRTSeed,validatedFRTTriangles,preflightFRTSeed} from '../sql-serving/seed_mesh.mjs';
 import {resolveFRTScope,buildFRTTriangles,parseFRTRegions,findFRTTriangle} from '../sql-serving/scope.mjs';
 const distance=(a,b,c,d)=>12742*Math.asin(Math.min(1,Math.sqrt(Math.sin((c-a)*Math.PI/360)**2+Math.cos(a*Math.PI/180)*Math.cos(c*Math.PI/180)*Math.sin((d-b)*Math.PI/360)**2)));
 const points=[[10,25.023,121.5554],[11,25.023,121.5754],[12,25.045,121.5654],[13,25.15,121.5654]];
@@ -15,10 +18,20 @@ assert.deepEqual([...resolveFRTScope(geos,points,m,{...loc,latitude:25.055},dist
 assert.deepEqual(findFRTTriangle(triangles,25.023,121.5554).slice(0,3),[10,11,12]);
 assert.deepEqual([...resolveFRTScope(geos,points,new Map([[10,[4]],[11,[4]],[12,[]]]),loc,distance,triangles).ids],[1]);
 assert.throws(()=>resolveFRTScope(geos,points,m,{...loc,radiusKm:6},distance,triangles));
-const config=JSON.parse(fs.readFileSync(new URL('../../config.json',import.meta.url),'utf8'));
-const seeds=parseFRTRegions(fs.readFileSync(new URL('../../'+config.scan_points_csv,import.meta.url),'utf8'));
+const {config,regions:seeds}=loadFRTSeed();
 const actual=[...seeds].map(([id,p])=>[id,p.lat,p.lon]);
-const real=buildFRTTriangles(actual,seeds,distance);
+const real=validatedFRTTriangles(actual,seeds,distance);
+assert.throws(()=>validatedFRTTriangles(actual.slice(1),seeds,distance),/Incomplete/);
+assert.throws(()=>validatedFRTTriangles([[actual[0][0],NaN,actual[0][2]],...actual.slice(1)],seeds,distance),/Invalid/);
+assert.throws(()=>validatedFRTTriangles([actual[1],...actual.slice(1)],seeds,distance),/duplicate/);
+const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'frt-seed-'));
+try{
+  fs.writeFileSync(path.join(tmp,'config.json'),JSON.stringify({}));
+  assert.throws(()=>loadFRTSeed(tmp),/scan_points_csv/);
+  fs.writeFileSync(path.join(tmp,'config.json'),JSON.stringify({scan_points_csv:'data/seeds/missing.csv'}));
+  assert.throws(()=>loadFRTSeed(tmp),/Missing FRT scan point CSV/);
+}finally{fs.rmSync(tmp,{recursive:true,force:true});}
+if(config.discovery_points)assert.deepEqual(preflightFRTSeed(),real);
 assert(real.length>0);
 assert.deepEqual(real,buildFRTTriangles([...actual].reverse(),seeds,distance));
 assert(real.every(t=>new Set(t.slice(0,3).map(id=>seeds.get(id).region)).size===1));

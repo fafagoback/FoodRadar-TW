@@ -372,6 +372,7 @@ def main():
             catalog_grouping=settings.get("catalog_grouping",False),
             hf_repo_id=settings["hf_repo_id"],
             hf_folder=settings["hf_folder"],
+            scan_points_csv=settings["scan_points_csv"],
             discovery_scope="custom",
             discovery_points=points,
             discovery_expected_points=len(points),
