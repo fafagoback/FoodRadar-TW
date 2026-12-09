@@ -196,6 +196,7 @@ def main():
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")
     edit(ROOT/"scripts/build_sqlite_site_version.py", "fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json")
     html=web/"index.html"
+    edit(html, 'id="frt-remember-location" type="checkbox"', 'id="frt-remember-location" type="checkbox" checked')
     # The global search header button is sticky; reveal the field even from
     # the bottom of a long result list, without forcing a phone's keyboard.
     edit(html, "  document.getElementById('btn-global-search')?.addEventListener('click',()=>switchTab('tab-global-search'));",
