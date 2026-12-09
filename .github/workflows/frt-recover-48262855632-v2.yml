@@ -1,0 +1,69 @@
+name: FRT｜配送格式與 SQL 完整驗收後接續
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/frt-recover-48262855632-v2.yml'
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: frt-recover-48262855632
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 準備固定版本核心及正式 Reader
+        run: |
+          set -euo pipefail
+          python3 frt/bootstrap.py
+          python3 -m pip install -r requirements.txt 'psycopg[binary]==3.2.9'
+          reader="$RUNNER_TEMP/fr-reader"
+          sha=$(python -c 'import json; print(json.load(open("config.json"))["fr_reader_sha"])')
+          git init -q "$reader"
+          git -C "$reader" fetch -q --depth=1 https://github.com/fafagoback/FoodRadar.git "$sha"
+          git -C "$reader" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$reader" rev-parse HEAD)" = "$sha"
+          echo '{"type":"module","private":true}' > "$reader/package.json"
+          npm --prefix "$reader" install --no-save --ignore-scripts fzstd@0.1.1 @msgpack/msgpack@3.1.3
+          mkdir -p "$reader/web/vendor"
+          echo 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";' > "$reader/web/vendor/catalog-codecs.mjs"
+          echo "FRT_TEST_READER_DIR=$reader" >> "$GITHUB_ENV"
+      - name: 取得原始 RUN 實際資料名冊
+        uses: actions/download-artifact@v4
+        with:
+          name: frt-db-seeded-plan
+          run-id: '48262855632'
+          github-token: ${{ github.token }}
+          path: data
+      - name: 核對原始配送點和正式座標
+        run: python frt/sql-serving/validate_delivery.py data/frt-db-plan.json
+      - name: 驗證字串 ID、會員清單、網格及網格外退回
+        run: node frt/tests/scope_regression.mjs
+      - name: 實際編碼、JS 投影、SQL 轉換、分包及 PostgreSQL 匯入
+        env:
+          FRT_TEST_POSTGRES: '1'
+        run: |
+          python frt/tests/test_direct_db16.py DirectDB16Tests.test_state_and_serving_parity DirectDB16Tests.test_shared_uuid_across_shop_chunks
+      - name: 驗證 SQL 查詢及接續機制
+        run: |
+          python frt/tests/sql_reader_regression.py
+          python frt/tests/test_prepared_sql_artifact.py
+          python frt/tests/test_resume_db16_gate.py
+      - name: 驗收全部通過才接續原始 DB16
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GITHUB_REPOSITORY/branches/main --jq .commit.sha)" = "$GITHUB_SHA"
+          gh workflow run crawl.yml --ref main -f mode=resume_db16 -f source_run_id=48262855632 -f crawl_after_recovery=false
