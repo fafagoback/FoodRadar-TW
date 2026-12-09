@@ -330,6 +330,7 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     sys.path.insert(0,str(ROOT/"scripts"))
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
+    edit(web/"app.js", "  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    window.location.reload();\n  });", "  // Never leave an old batch timestamp visible during refresh or BFCache restore.\n  const clearUpdateTime = () => {\n    const el = document.getElementById('batch-time-text');\n    if (el) el.textContent = '讀取中…';\n  };\n  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    clearUpdateTime();\n    window.location.reload();\n  });\n  window.addEventListener('pagehide', clearUpdateTime);\n  window.addEventListener('pageshow', event => {\n    if (!event.persisted) return;\n    clearUpdateTime();\n    window.location.reload();\n  });")
     edit(web/"app.js", "  initFRTLocation();\n", "  try { initFRTLocation(); } finally { if(typeof frtFinishLocationStartup==='function')frtFinishLocationStartup(); }\n")
     # Copy the rendered table, never the prior in-memory discount result.
     app_path=web/"app.js"
