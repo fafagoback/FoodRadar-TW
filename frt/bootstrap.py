@@ -131,6 +131,20 @@ def main():
             else:
                 shutil.copy2(source, destination)
         shutil.copy2(ROOT / "frt/national_discovery.py", ROOT / "src/national_discovery.py")
+        # Diagnostic fields only; no extra crawler requests or task-pool writes.
+        replace_file("src/raw_capture.py", [
+            ("        for attempt in range(1, max_retries + 1):\n            catalog_started = False",
+             "        for attempt in range(1, max_retries + 1):\n            result['metadata_attempts'] = attempt\n            catalog_started = False"),
+        ])
+        replace_file("src/live_crawl_worker.py", [
+            ("            # HTTP retry budget is exhausted inside fetch_store_raw.",
+             "            if result.get('success') is not True or result.get('error') or (result.get('metadata_attempts') or 0) > 1:\n                print('FRT_STORE_CAPTURE='+json.dumps({'store_uuid':sid,'name':discovered[sid].get('name',''),'store_url':discovered[sid].get('store_url',''),'error':result.get('error'),'metadata_attempts':result.get('metadata_attempts'),'success':result.get('success') is True},ensure_ascii=False),flush=True)\n            # HTTP retry budget is exhausted inside fetch_store_raw."),
+        ])
+        replace_file("src/stream_ingest.py", [
+            ('        ids = state["tasks"]\n        failed = finished_matrix_failures(state)',
+             '        ids = state["tasks"]\n        (ROOT / "data/crawl-failure-roster.json").write_text(json.dumps({"run":source_run,"stores":{sid:{"name":s.get("name",""),"store_url":s.get("store_url","")} for sid,s in discovered.items()}},ensure_ascii=False),encoding="utf-8")\n        failed = finished_matrix_failures(state)'),
+        ])
+
         # FRT strict rolling expiry: adapt only the per-store worker, keeping FR
         # and the legacy compact checkpoint source fingerprint unchanged.
         shutil.copy2(ROOT / "frt/entity_retention.py", ROOT / "src/fr_db/frt_entity_retention.py")

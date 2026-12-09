@@ -668,6 +668,24 @@ jobs:
           fi
           df -h
 
+      - name: 彙整完整失敗店家清單（含重試成功）
+        if: ${{ !cancelled() && steps.original_raw.outputs.found != 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRT_FAILURE_SOURCE_RUN: ${{ inputs.mode == 'resume' && inputs.source_run_id || github.run_id }}
+        run: python frt/failure_report.py
+      - name: 保存失敗店家清單 CSV
+        if: ${{ !cancelled() && steps.original_raw.outputs.found != 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-failed-stores
+          overwrite: true
+          path: data/crawl-failure-report/
+          retention-days: 7
+          if-no-files-found: warn
+
       - name: 核對第16台已驗證來源、SHA 與批次
         id: receipt
         env:
