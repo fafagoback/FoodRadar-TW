@@ -1,6 +1,8 @@
 """01/DB16: native serving rows -> SB; persist only incremental State on HF."""
 import argparse,io,json,os,shutil,sys,tempfile
 from pathlib import Path
+from contextlib import nullcontext
+from native_checkpoint import mark_ready,verify as verify_checkpoint
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/"src"),str(ROOT/"src/fr_db"),str(ROOT/"scripts")]
 from direct_state import StateCollection
@@ -21,7 +23,7 @@ def read_pointer(api,rev):
 def sb_version():
     from state_recovery import active_version
     return active_version()
-def release(verified,plan,directory,prepare_only=False):
+def release(verified,plan,directory,prepare_only=False,checkpoint=None):
     if not verified.is_dir():raise FileNotFoundError(verified)
     if directory.exists() and any(directory.iterdir()):raise ValueError("Release directory already used")
     directory.mkdir(parents=True,exist_ok=True)
@@ -38,7 +40,10 @@ def release(verified,plan,directory,prepare_only=False):
         if set(index)!=set(state.ids()):raise ValueError("State roster mismatch")
         packed={"metadata":state.metadata(),"batches":state.batch_rows(),"stores":len(index)}
         # Build the SQL serving representation once, directly from the worker collection.
-        with tempfile.TemporaryDirectory(prefix="frt-native-") as tmp:
+        if checkpoint is not None:
+            if not prepare_only:raise ValueError('Native checkpoint requires prepare-only')
+            checkpoint.mkdir(parents=True,exist_ok=False)
+        with (nullcontext(checkpoint) if checkpoint is not None else tempfile.TemporaryDirectory(prefix="frt-native-")) as tmp:
             native=Path(tmp)/"rows"
             report=build_native(state,native,roster)
             del roster
@@ -64,6 +69,10 @@ def release(verified,plan,directory,prepare_only=False):
                    "source_batches":plan["selected_batches"]}
             draft_path=Path(tmp)/"state-draft.json"
             draft_path.write_text(json.dumps({"prior":prior,"receipt":draft,"counts":report["counts"]},ensure_ascii=False))
+            if checkpoint is not None:
+                (checkpoint/'native-report.json').write_text(json.dumps(report,ensure_ascii=False))
+                shutil.copyfile(verified/'report.json',checkpoint/'db16-report.json')
+                mark_ready(checkpoint)
             env={**os.environ,"FRT_PENDING_STATE_DRAFT":str(draft_path)}
             if prepare_only:env["FRT_SQL_PREPARE_ONLY"]="1"
             subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/build_publish.py"),str(native)],check=True,env=env)
@@ -73,10 +82,28 @@ def release(verified,plan,directory,prepare_only=False):
                 (staging/"native-report.json").write_text(json.dumps(report,ensure_ascii=False))
                 shutil.copyfile(verified/"report.json",staging/"db16-report.json")
                 print("FRT_SQL_ARTIFACT_READY="+str(staging),flush=True)
+                if checkpoint is not None:shutil.rmtree(checkpoint)
                 return
             finish_release(api,directory,draft,report)
     finally:
         if state is not None:state.close()
+def prepare_from_native(checkpoint):
+    import subprocess
+    report,saved=verify_checkpoint(checkpoint)
+    actual=sb_version()
+    if actual['batch']>report['batch']:raise ValueError('Native checkpoint would roll back active SB batch')
+    api=HfApi(token=os.environ['HF_TOKEN']);rev=api.repo_info(repo_id=REPO,repo_type='dataset',revision='main').sha
+    if read_pointer(api,rev)!=saved['prior']:raise ValueError('Native checkpoint prior State changed')
+    for item in saved['receipt']['state'].values():
+        if not api.file_exists(REPO,item['path'],repo_type='dataset',revision=rev):raise ValueError('Native checkpoint State missing')
+    staging=Path(os.environ['FRT_SQL_STAGING_DIR'])
+    draft=checkpoint/'state-draft.json'
+    subprocess.run([sys.executable,str(ROOT/'frt/sql-serving/build_publish.py'),str(checkpoint/'rows')],check=True,
+        env={**os.environ,'FRT_SQL_PREPARE_ONLY':'1','FRT_PENDING_STATE_DRAFT':str(draft)})
+    for name in ('state-draft.json','native-report.json','db16-report.json'):shutil.copyfile(checkpoint/name,staging/name)
+    print('FRT_SQL_ARTIFACT_READY='+str(staging),flush=True)
+    shutil.rmtree(checkpoint)
+
 def finish_release(api,directory,draft,report):
     batch=draft["batch_id"];entries=draft["state"]
     sd=directory/"state";sd.mkdir(parents=True,exist_ok=True)
@@ -106,7 +133,8 @@ def publish_staging(staging,directory):
     draft_path=staging/"state-draft.json"
     saved=json.loads(draft_path.read_text())
     report=json.loads((staging/"native-report.json").read_text())
-    if saved["receipt"]["batch_id"]!=manifest["batch"] or report["batch"]!=manifest["batch"] or saved["counts"]!=report["counts"]:
+    if (saved["receipt"]["batch_id"]!=manifest["batch"] or report["batch"]!=manifest["batch"] or saved["counts"]!=report["counts"]
+        or report['counts']['stores']!=manifest['stores'] or report['counts']['searchable_links']!=manifest['products']):
         raise ValueError("Prepared release batch/count mismatch")
     directory.mkdir(parents=True,exist_ok=True)
     api=HfApi(token=os.environ["HF_TOKEN"])
@@ -120,9 +148,11 @@ def publish_staging(staging,directory):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--verified-dir",type=Path);p.add_argument("--plan",type=Path);p.add_argument("--output",type=Path,required=True)
-    modes=p.add_mutually_exclusive_group();modes.add_argument("--prepare-only",action="store_true");modes.add_argument("--publish-staging",type=Path)
+    p.add_argument('--native-checkpoint',type=Path)
+    modes=p.add_mutually_exclusive_group();modes.add_argument("--prepare-only",action="store_true");modes.add_argument("--publish-staging",type=Path);modes.add_argument('--resume-native',type=Path)
     a=p.parse_args()
-    if a.publish_staging:publish_staging(a.publish_staging,a.output)
+    if a.resume_native:prepare_from_native(a.resume_native)
+    elif a.publish_staging:publish_staging(a.publish_staging,a.output)
     else:
         if not a.verified_dir or not a.plan:p.error("--verified-dir and --plan required")
-        release(a.verified_dir,json.loads(a.plan.read_text()),a.output,a.prepare_only)
+        release(a.verified_dir,json.loads(a.plan.read_text()),a.output,a.prepare_only,a.native_checkpoint)

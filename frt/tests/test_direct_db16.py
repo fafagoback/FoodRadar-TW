@@ -173,8 +173,16 @@ class DirectDB16Tests(unittest.TestCase):
                             {'version_num':'170006','block_size':'8192','toast':'pglz','encoding':'UTF8','locale':'en-US','provider':'i'},publish,inline=True)
                         self.assertTrue(measured['validated'])
                         print('FRT_END_TO_END_POSTGRES_PASS',flush=True)
+                from native_checkpoint import mark_ready,verify
+                cp=root/'checkpoint';cp.mkdir();(cp/'rows').symlink_to(bb,target_is_directory=True)
+                (cp/'native-report.json').write_text(json.dumps(r2))
+                receipt={'batch_id':r2['batch'],'source_run_id':'123','state':{k:{'path':f"State/versions/{r2['batch']}/123/{name}",'sha256':'a'*64,'bytes':1} for k,name in [('pack','stores.pack.zst'),('index','stores.index.json.zst')]}}
+                (cp/'state-draft.json').write_text(json.dumps({'receipt':receipt,'counts':r2['counts'],'prior':None}))
+                (cp/'db16-report.json').write_text('{}')
+                mark_ready(cp);self.assertEqual(verify(cp)[0],r2)
                 bad=bb/'dictionary.bin'
                 blob=bad.read_bytes();bad.write_bytes(bytes([blob[0]^1])+blob[1:])
+                with self.assertRaisesRegex(ValueError,'Native checkpoint payload checksum mismatch'):verify(cp)
                 with self.assertRaisesRegex(ValueError,'Binary payload identity mismatch'):
                     transform(bb,root/'corrupt-sql')
             finally:
