@@ -1,0 +1,131 @@
+name: FRT request cost and SKU overlap audit
+on:
+  push:
+    branches: [experiment/catalog-api-call-reduction]
+    paths: ['.github/workflows/experiment-request-cost.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      FOODRADAR_CATALOG_429_RETRIES: '1'
+      FOODRADAR_STORE_RETRIES: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -r requirements-experiment.txt || pip install requests huggingface_hub zstandard
+          python frt/bootstrap.py
+          pip install -r requirements-crawl.txt
+      - name: Audit native raw request cost and overlap
+        shell: bash
+        run: |
+          mkdir -p experiment-results
+          cat > /tmp/experiment.py <<'PY'
+          import sys, os, json, time, hashlib, tempfile, traceback
+          from pathlib import Path
+          sys.path.insert(0,str(Path.cwd()/'src'))
+          cfg=json.loads(Path('config.json').read_text())
+          from menu_core import global_limiter,convert_api_data_to_schema,canonical_store_uuid
+          from feed_core import scan_single_point
+          from raw_capture import fetch_store_raw
+          from catalog_complete import merge_catalog_pages
+          from distributed_crawl import latest_raw_workload_weights
+          global_limiter.stop_on_access_rejection=True
+          results=[]
+          out=Path('experiment-results/results.json')
+          def record(x):
+              results.append(x)
+              out.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+              print('EXPERIMENT_RESULT='+json.dumps(x,ensure_ascii=False),flush=True)
+          def stop():
+              stat=global_limiter.snapshot()
+              return stat['rate_limit_events']>0 or stat['access_stopped']
+          weights=latest_raw_workload_weights(cfg)
+          point=min(cfg['discovery_points'],key=lambda p:(p['latitude']-25.0478)**2+(p['longitude']-121.5318)**2)
+          with tempfile.TemporaryDirectory() as td:
+              _,found,pages=scan_single_point(point,max_pages=0,raw_dir=Path(td))
+          if stop(): raise RuntimeError('Rate/access limit during discovery; stop experiment')
+          unique={}
+          for item in found:
+              sid=canonical_store_uuid(item['store_uuid'],item['store_url'])
+              unique[sid]={**item,'store_uuid':sid}
+          stores=sorted(unique.values(),key=lambda i:weights.get(i['store_uuid'],0),reverse=True)
+          known=[i for i in stores if i['store_uuid'] in weights]
+          large=known[:2]
+          small=next((i for i in reversed(known) if i not in large),None)
+          selected=large+([small] if small else [])
+          if not selected: raise RuntimeError('No historical matched stores at sampled coordinate')
+          record({'kind':'sample','feed_pages':pages,'discovered':len(stores),'point':point['id'],'stores':[{'uuid':i['store_uuid'],'name':i.get('name'),'historical_weight':weights[i['store_uuid']]} for i in selected]})
+          from collections import defaultdict,Counter
+          from catalog_complete import _catalog_entries,_catalog_skus
+          def audit(store):
+              before=global_limiter.snapshot()
+              start=time.monotonic()
+              with tempfile.TemporaryDirectory() as td:
+                  root=Path(td)
+                  res=fetch_store_raw(store,root,max_retries=1)
+                  after=global_limiter.snapshot()
+                  if not res.get('success') or not res.get('catalog_complete'):
+                      record({'kind':'failed','name':store.get('name'),'error':res.get('error')});return
+                  final_paths={x['path'] for x in res.get('catalog_responses',[])}
+                  final_skus=set()
+                  v1=json.loads((root/res['response_path']).read_text())['data']
+                  from catalog_complete import _section_ids,_subsections_for
+                  native=set(_section_ids(v1))
+                  v1_rows=convert_api_data_to_schema(v1,store['store_url'],store.get('name',''))
+                  v1_ids={str(i.get('identifier')) for sec in v1_rows['hasMenu']['hasMenuSection'] for i in sec['hasMenuItem'] if i.get('identifier')}
+                  import re
+                  buckets=defaultdict(list)
+                  scopes=defaultdict(list)
+                  for f in root.rglob('*.body'):
+                      rel=f.relative_to(root).as_posix()
+                      if not rel.startswith('catalog/'):
+                          buckets['metadata_or_other'].append((rel,set()));continue
+                      m=re.search(r'section-(\d+)-(.+?)-sub-(.+?)-page-(\d+)-offset-(\d+)',f.name)
+                      if not m:
+                          buckets['unclassified'].append((rel,set()));continue
+                      idx,parent,child,page,offset=m.groups()
+                      try:
+                          body=json.loads(f.read_text())
+                          ids=_catalog_skus([body])
+                      except Exception:
+                          buckets['invalid_response'].append((rel,set()));continue
+                      is_final=rel in final_paths
+                      if is_final:final_skus.update(ids)
+                      if parent=='None' and child=='none' and int(offset)==1000:kind='whole_boundary_probe'
+                      elif 'collection-' in f.name:kind='collection_alternate'
+                      elif child!='none':kind='retained_child' if is_final else 'discarded_child_preview'
+                      elif is_final:kind='retained_parent_or_whole'
+                      else:kind='discarded_parent_preview'
+                      buckets[kind].append((rel,ids))
+                      scopes[(parent,child)].append((rel,ids,is_final,int(offset)))
+                  def summarize(rows):
+                      u=set().union(*(s for _,s in rows)) if rows else set()
+                      return {'calls':len(rows),'sku_occurrences':sum(len(s) for _,s in rows),'unique_skus':len(u),'also_in_final_v2':len(u&final_skus),'not_in_final_v2':len(u-final_skus),'empty_responses':sum(not s for _,s in rows)}
+                  summary={k:summarize(v) for k,v in buckets.items()}
+                  by_parent=[]
+                  for (parent,child),pages in scopes.items():
+                      if child!='none' or parent=='None' or not any(not f for _,_,f,_ in pages):continue
+                      observed=set().union(*(ids for _,ids,_,_ in pages))
+                      children=[(r,ids) for (p,c),ps in scopes.items() if p==parent and c!='none' for r,ids,keep,o in ps if keep]
+                      child_skus=set().union(*(ids for _,ids in children)) if children else set()
+                      by_parent.append({'parent':parent,'parent_calls':len(pages),'parent_observed_skus':len(observed),'metadata_child_count':len(_subsections_for(v1,parent)),'retained_child_calls':len(children),'child_skus':len(child_skus),'parent_skus_also_in_children':len(observed&child_skus),'parent_skus_missing_from_children':len(observed-child_skus)})
+                  record({'kind':'audit','name':store.get('name'),'uuid':store['store_uuid'],'calls':after['requests']-before['requests'],'raw_http_bodies':sum(len(x) for x in buckets.values()),'seconds':round(time.monotonic()-start,2),'final_v2_unique':len(final_skus),'v1_unique':len(v1_ids),'v1_v2_overlap':len(v1_ids&final_skus),'v1_only':len(v1_ids-final_skus),'buckets':summary,'parent_recovery':by_parent,'native_sections':len(native),'section_reports':res.get('catalog_section_reports',[])})
+                  # Preserve derived diagnostics only; no raw body upload.
+          for store in selected:
+              if stop():break
+              audit(store)
+          record({'kind':'end','rate_limiter':global_limiter.snapshot(),'stopped_for_rate_or_access_limit':stop()})
+          PY
+          python -u /tmp/experiment.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: request-cost-audit
+          path: experiment-results/
