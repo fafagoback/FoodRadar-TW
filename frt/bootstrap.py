@@ -145,6 +145,24 @@ def main():
              '        ids = state["tasks"]\n        (ROOT / "data/crawl-failure-roster.json").write_text(json.dumps({"run":source_run,"stores":{sid:{"name":s.get("name",""),"store_url":s.get("store_url","")} for sid,s in discovered.items()}},ensure_ascii=False),encoding="utf-8")\n        failed = finished_matrix_failures(state)'),
         ])
 
+        replace_file("src/stream_ingest.py", [
+            ("    # Report actual job times separately from capture/checkpoint durations.\n    try:", "    # Capture the original discovery timestamp, not a later replay or DB time.\n    discovery_started_at = None\n    # Report actual job times separately from capture/checkpoint durations.\n    try:"),
+            ("        discovery_seconds=(max(stamp(j[\"completed_at\"]) for j in discovery_jobs)-min(stamp(j[\"started_at\"]) for j in discovery_jobs)).total_seconds() if discovery_jobs else None", "        discovery_seconds=(max(stamp(j[\"completed_at\"]) for j in discovery_jobs)-min(stamp(j[\"started_at\"]) for j in discovery_jobs)).total_seconds() if discovery_jobs else None\n        prefix = \"店家探索工作機\" if config.get(\"project\") == \"frt\" else \"統一探索設定範圍\"\n        starts = [stamp(j[\"started_at\"]) for j in discovery_jobs if j[\"name\"].startswith(prefix) and int(j.get(\"run_attempt\") or 1) == attempt]\n        if starts:\n            discovery_started_at = min(starts).astimezone(TW).isoformat()"),
+            ("    phase_metrics={\"discovery_seconds\":discovery_seconds,", "    phase_metrics={\"discovery_started_at\":discovery_started_at,\"discovery_seconds\":discovery_seconds,"),
+        ])
+        replace_file("src/distributed_crawl.py", [
+            ("complete, partial_replayable=partial_replayable, **options)", "complete, partial_replayable=partial_replayable,\n                           discovery_started_at=(phase_metrics or {}).get(\"discovery_started_at\"), **options)"),
+        ])
+        replace_file("src/raw_capture.py", [
+            ("                       verified_responses=None) -> dict:", "                       verified_responses=None, discovery_started_at=None) -> dict:"),
+            ("    if prepared_archive is None:\n        archive_path = root.parent / \"raw-capture.tar.gz\"", "    if discovery_started_at:\n        record[\"discovery_started_at\"] = discovery_started_at\n    if prepared_archive is None:\n        archive_path = root.parent / \"raw-capture.tar.gz\""),
+        ])
+        replace_file("src/fr_db/hf_plan.py", [
+            ("    direct_raw={}\n    legacy_batches=[]", "    direct_raw={}\n    discovery_starts={}\n    legacy_batches=[]"),
+            ("        tasks,_=manifest_tasks(manifest)", "        discovery_starts[batch]=manifest.get(\"discovery_started_at\")\n        tasks,_=manifest_tasks(manifest)"),
+            ("              \"selected_batches\":selected, \"direct_raw\":direct_raw, \"legacy_batches\":legacy_batches,", "              \"selected_batches\":selected, \"direct_raw\":direct_raw, \"legacy_batches\":legacy_batches,\n              \"discovery_started_at\":discovery_starts.get(selected[-1]) if selected else (previous or {}).get(\"metadata\",{}).get(\"discovery_started_at\"),"),
+        ])
+
         # FRT strict rolling expiry: adapt only the per-store worker, keeping FR
         # and the legacy compact checkpoint source fingerprint unchanged.
         shutil.copy2(ROOT / "frt/entity_retention.py", ROOT / "src/fr_db/frt_entity_retention.py")

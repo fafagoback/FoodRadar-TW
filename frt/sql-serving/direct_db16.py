@@ -222,6 +222,11 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
             raise ValueError("Unusable verified menu batch")
         if total >= 100 and 9 <= int(batch[8:10]) <= 22 and cnt["_valid"]*20 < total and cnt["_banner"]*10 >= total*9 and cnt["_menu"]*10 < total:
             raise ValueError("Suspected broken delivery-location capture")
+    # Missing timestamps in older Raw must not inherit a different batch time.
+    if plan.get("discovery_started_at"):
+        metadata["discovery_started_at"]=plan["discovery_started_at"]
+    elif plan.get("selected_batches"):
+        metadata.pop("discovery_started_at",None)
     metadata.update(latest_batch=plan["batch_id"], raw_source="Raw/",
                     raw_snapshot_count=str(len(batches)), history_retention_days="60",
                     price_history_cutoff=cutoff, price_history_retention_days="60")
