@@ -139,6 +139,12 @@ def rows_for(src,out,*,serialized=False):
     finally:
         if db is not None:db.close()
 
+def validate_upload_chunk(table,chunk,raw):
+    data=raw.encode('utf-8')
+    if len(data)>4_000_000:raise ValueError(f'SQL chunk exceeds RPC raw limit: {table}/{chunk}')
+    envelope=json.dumps({'table':table,'chunk':chunk,'sha256':'a'*64,'rows_json':raw},ensure_ascii=False)
+    if len(envelope.encode('utf-8'))>5_990_000:raise ValueError(f'SQL chunk exceeds RPC envelope limit: {table}/{chunk}')
+
 def prepare(src,out,spool):
     if src.is_dir():
         identity=native_identity(src)
@@ -164,13 +170,14 @@ def prepare(src,out,spool):
             nonlocal parts,nbytes,chunk
             if not parts:return
             value='['+','.join(parts)+']'
+            validate_upload_chunk(table,chunk,value)
             (folder/f'{chunk:05}.json').write_text(value,encoding='utf-8')
             chunk+=1;parts=[];nbytes=2
         for row in rows:
             if isinstance(row,str):text='{\"generation\":'+dump(gen)+','+row[1:]
             else:text=dump({'generation':gen,**row})
             size=len(text.encode('utf-8'))+1
-            if size>4_000_000:raise ValueError(f'Oversized independent row in {table}: {size}')
+            if size+1>4_000_000:raise ValueError(f'Oversized independent row in {table}: {size}')
             if parts and (nbytes+size>1_250_000 or len(parts)>=1500):flush()
             parts.append(text);nbytes+=size;count+=1
         flush()

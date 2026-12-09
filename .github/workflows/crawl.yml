@@ -1390,16 +1390,8 @@ jobs:
           else
             python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release --prepare-only --native-checkpoint data/frt-native-checkpoint
           fi
-      - name: SQL 建置失敗時才保存已完成的 Native 成果
-        if: ${{ !cancelled() && failure() && steps.prepare_sql.outcome == 'failure' && hashFiles('data/frt-native-checkpoint/ready.json') != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: frt-native-checkpoint
-          path: data/frt-native-checkpoint
-          retention-days: 3
-          compression-level: 1
-          if-no-files-found: error
       - name: 先保存完整 SQL 資料為單一 Artifact
+        id: persist_sql
         uses: actions/upload-artifact@v4
         with:
           name: frt-sql-staging
@@ -1407,6 +1399,18 @@ jobs:
           path: data/frt-sql-staging
           retention-days: 7
           if-no-files-found: error
+      - name: SQL 建置或成果保存失敗時才保存 Native 成果
+        if: ${{ !cancelled() && failure() && (steps.prepare_sql.outcome == 'failure' || steps.persist_sql.outcome == 'failure') && hashFiles('data/frt-native-checkpoint/ready.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-native-checkpoint
+          path: data/frt-native-checkpoint
+          retention-days: 3
+          compression-level: 1
+          if-no-files-found: error
+      - name: 完整 SQL Artifact 保存成功後移除 Native 本機暫存
+        if: ${{ steps.persist_sql.outcome == 'success' }}
+        run: rm -rf -- data/frt-native-checkpoint
       - name: Artifact 成功後才實測容量及上傳 SB
         run: python frt/sql-serving/release.py --publish-staging data/frt-sql-staging --output data/frt-release
       - name: 新版 SQL 已切換，清空舊資料庫（不等待網站驗收）

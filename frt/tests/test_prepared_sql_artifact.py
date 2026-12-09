@@ -103,6 +103,14 @@ class PreparedSpoolTest(unittest.TestCase):
             t.call('chunk','g',{})
         self.assertEqual(t.session.post.call_count,1)
 
+    def test_rpc_chunk_limits(self):
+        from publish import validate_upload_chunk
+        validate_upload_chunk('test',0,'[{}]')
+        with self.assertRaisesRegex(ValueError,'raw limit'):
+            validate_upload_chunk('test',0,'['+'a'*3_999_999+']')
+        with self.assertRaisesRegex(ValueError,'envelope limit'):
+            validate_upload_chunk('test',0,'["'+'\\\\'*3_100_000+'"]')
+
     def test_workflow_gates_upload(self):
         workflow=(Path(__file__).resolve().parents[2]/".github/workflows/crawl.yml").read_text()
         self.assertEqual(workflow.count("name: frt-sql-staging"),1)

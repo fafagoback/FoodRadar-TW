@@ -82,7 +82,6 @@ def release(verified,plan,directory,prepare_only=False,checkpoint=None):
                 (staging/"native-report.json").write_text(json.dumps(report,ensure_ascii=False))
                 shutil.copyfile(verified/"report.json",staging/"db16-report.json")
                 print("FRT_SQL_ARTIFACT_READY="+str(staging),flush=True)
-                if checkpoint is not None:shutil.rmtree(checkpoint)
                 return
             finish_release(api,directory,draft,report)
     finally:
@@ -102,7 +101,6 @@ def prepare_from_native(checkpoint):
         env={**os.environ,'FRT_SQL_PREPARE_ONLY':'1','FRT_PENDING_STATE_DRAFT':str(draft)})
     for name in ('state-draft.json','native-report.json','db16-report.json'):shutil.copyfile(checkpoint/name,staging/name)
     print('FRT_SQL_ARTIFACT_READY='+str(staging),flush=True)
-    shutil.rmtree(checkpoint)
 
 def finish_release(api,directory,draft,report):
     batch=draft["batch_id"];entries=draft["state"]

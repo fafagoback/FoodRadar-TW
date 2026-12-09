@@ -7,7 +7,9 @@ FILES=('state-draft.json','native-report.json','db16-report.json','rows/manifest
 
 def mark_ready(root):
     root=Path(root)
-    (root/'ready.json').write_text(json.dumps({name:filehash(root/name) for name in FILES},sort_keys=True))
+    pending=root/'ready.json.tmp'
+    pending.write_text(json.dumps({name:filehash(root/name) for name in FILES},sort_keys=True))
+    pending.replace(root/'ready.json')
 
 def verify(root):
     root=Path(root)
