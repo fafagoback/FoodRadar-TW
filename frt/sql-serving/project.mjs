@@ -51,7 +51,9 @@ for(const key of new Set(delivery.points.map(p=>p[3])))for(const [id,n,b] of idx
 if(memberships.size!==delivery.points.length)throw Error('Delivery coverage mismatch');
 const root=path.resolve(path.dirname(new URL(import.meta.url).pathname),'../..');
 const scanConfig=JSON.parse(fs.readFileSync(path.join(root,'config.json'),'utf8'));
-const triangles=buildFRTTriangles(delivery.points,parseFRTRegions(fs.readFileSync(path.join(root,scanConfig.scan_points_csv),'utf8')),P.distance);
+const seedRegions=parseFRTRegions(fs.readFileSync(path.join(root,scanConfig.scan_points_csv),'utf8'));
+if(delivery.points.length!==seedRegions.size)throw Error('Incomplete discovery point directory for current seed');
+const triangles=buildFRTTriangles(delivery.points,seedRegions,P.distance);
 console.log('FRT_DELIVERY_TRIANGLES',triangles.length);
 const routes=[];
 for(const [kind,items] of [['header',manifest.headers],['product',manifest.products]])for(const [key,ids,flags] of items)routes.push([key,kind,ids,flags??0]);

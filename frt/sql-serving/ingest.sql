@@ -147,6 +147,9 @@ BEGIN
    RAISE EXCEPTION 'upload not complete: %',t;
   END IF;
  END LOOP;
+ IF (SELECT jsonb_typeof(value::jsonb) FROM "FRT_relational_meta" WHERE generation=g AND key='delivery_triangles') IS DISTINCT FROM 'array' THEN
+  RAISE EXCEPTION 'delivery triangle index missing or invalid';
+ END IF;
  cnt:=(stage.manifest->>'products')::bigint;
  IF pg_database_size(current_database())>500000000 THEN RAISE EXCEPTION 'FRT serving capacity guard'; END IF;
  UPDATE "FRT_generation" SET status='retired' WHERE generation=activegen;

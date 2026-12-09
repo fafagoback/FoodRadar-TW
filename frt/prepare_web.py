@@ -190,8 +190,10 @@ def main():
         source=engine.read_text(encoding="utf-8")
         start=source.index("export function resolveScope(")
         end=source.index("export function decodeV10Block(",start)
-        helper=(ROOT/"frt/sql-serving/scope.mjs").read_text(encoding="utf-8").replace("export function resolveFRTScope(", "function resolveFRTScope(", 1)
-        engine.write_text(source[:start]+helper+"\nexport function resolveScope(geos,points,observedByPoint,location){return resolveFRTScope(geos,points,observedByPoint,location,P.distance);}\n\n"+source[end:],encoding="utf-8")
+        helper=re.sub(r"(?m)^export ", "", (ROOT/"frt/sql-serving/scope.mjs").read_text(encoding="utf-8"))
+        seed=(ROOT/CFG["scan_points_csv"]).read_text(encoding="utf-8")
+        wrapper="\nconst frtRegions=parseFRTRegions("+json.dumps(seed,ensure_ascii=False)+");const frtMeshCache=new WeakMap();\nexport function resolveScope(geos,points,observedByPoint,location){let mesh=frtMeshCache.get(points);if(!mesh){mesh=buildFRTTriangles(points,frtRegions,P.distance);frtMeshCache.set(points,mesh);}return resolveFRTScope(geos,points,observedByPoint,location,P.distance,mesh);}\n\n"
+        engine.write_text(source[:start]+helper+wrapper+source[end:],encoding="utf-8")
     edit(web/"config.js", "SINGLE_POINT: true", "SINGLE_POINT: false")
     edit(web/"sqlite-storage.js", "hub-google/FoodRadar/resolve/main/", DATASET+"/resolve/main/")
     edit(ROOT/"scripts/build_sqlite_site_version.py", "fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json")

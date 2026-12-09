@@ -23,4 +23,8 @@ assert(real.length>0);
 assert.deepEqual(real,buildFRTTriangles([...actual].reverse(),seeds,distance));
 assert(real.every(t=>new Set(t.slice(0,3).map(id=>seeds.get(id).region)).size===1));
 assert(real.every(t=>[[0,1],[1,2],[2,0]].every(([i,j])=>distance(t[3+2*i],t[4+2*i],t[3+2*j],t[4+2*j])<=6)));
+for(const t of real){
+  const a=(t[3]+t[5]+t[7])/3,b=(t[4]+t[6]+t[8])/3;
+  assert.deepEqual(findFRTTriangle(real,a,b)?.slice(0,3),t.slice(0,3));
+}
 console.log('FRT triangle scope regression PASS',real.length);

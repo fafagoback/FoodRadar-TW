@@ -63,11 +63,24 @@ WITH nearby AS (
  SELECT id FROM frt_catalog."FRT_relational_stores" WHERE generation=g AND (CASE WHEN geo_override THEN geo_active ELSE active<>0 END)
  AND r BETWEEN 0.1 AND 5 AND (CASE WHEN geo_override THEN geo_lat ELSE lat END) BETWEEN a-r/110.0 AND a+r/110.0
  AND km_distance(a,b,CASE WHEN geo_override THEN geo_lat ELSE lat END,CASE WHEN geo_override THEN geo_lon ELSE lon END)<=r
+), mesh AS MATERIALIZED (
+ SELECT t,(t->>0)::int i,(t->>1)::int j,(t->>2)::int k,
+ (t->>3)::float8 x,(t->>4)::float8 y,(t->>5)::float8 u,(t->>6)::float8 v,(t->>7)::float8 w,(t->>8)::float8 z
+ FROM frt_catalog."FRT_relational_meta" m
+ CROSS JOIN LATERAL jsonb_array_elements(m.value::jsonb) AS e(t)
+ WHERE m.generation=g AND m.key='delivery_triangles'
+), containing AS MATERIALIZED (
+ SELECT i,j,k FROM mesh
+ CROSS JOIN LATERAL (SELECT (v-y)*(a-x)-(u-x)*(b-y) c1,(z-v)*(a-u)-(w-u)*(b-v) c2,(y-z)*(a-w)-(x-w)*(b-z) c3) c
+ WHERE r BETWEEN 0.1 AND 5 AND a BETWEEN least(x,u,w)-1e-10 AND greatest(x,u,w)+1e-10
+ AND b BETWEEN least(y,v,z)-1e-10 AND greatest(y,v,z)+1e-10
+ AND ((c1>=-1e-10 AND c2>=-1e-10 AND c3>=-1e-10) OR (c1<=1e-10 AND c2<=1e-10 AND c3<=1e-10))
+ ORDER BY i,j,k LIMIT 1
 ), observed AS (
- SELECT u.store_id AS id FROM frt_catalog."FRT_delivery_scope" p
+ SELECT u.store_id AS id FROM containing c
+ JOIN frt_catalog."FRT_delivery_scope" p ON p.generation=g AND p.id IN (c.i,c.j,c.k)
  CROSS JOIN LATERAL unnest(p.store_ids) AS u(store_id)
- WHERE p.generation=g AND r BETWEEN 0.1 AND 5 AND p.lat BETWEEN a-r/110.0 AND a+r/110.0 AND km_distance(a,b,p.lat,p.lon)<=r
- GROUP BY u.store_id HAVING count(DISTINCT p.id)>=3
+ GROUP BY u.store_id HAVING count(DISTINCT p.id)=3
 )
 SELECT id,false FROM nearby UNION ALL
 SELECT o.id,true FROM observed o JOIN frt_catalog."FRT_relational_stores" s ON s.generation=g AND s.id=o.id AND (CASE WHEN s.geo_override THEN s.geo_active ELSE s.active<>0 END)
@@ -337,6 +350,9 @@ BEGIN
    RAISE EXCEPTION 'upload not complete: %',t;
   END IF;
  END LOOP;
+ IF (SELECT jsonb_typeof(value::jsonb) FROM "FRT_relational_meta" WHERE generation=g AND key='delivery_triangles') IS DISTINCT FROM 'array' THEN
+  RAISE EXCEPTION 'delivery triangle index missing or invalid';
+ END IF;
  cnt:=(stage.manifest->>'products')::bigint;
  IF pg_database_size(current_database())>500000000 THEN RAISE EXCEPTION 'FRT serving capacity guard'; END IF;
  UPDATE "FRT_generation" SET status='retired' WHERE generation=activegen;

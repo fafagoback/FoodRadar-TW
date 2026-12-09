@@ -87,10 +87,15 @@ def rows_for(src,out,*,serialized=False):
                 if t=='relational_meta':
                     triangles=geo['triangles']
                     points={p[0]:(p[1],p[2]) for p in geo['points']}
+                    if not isinstance(triangles,list) or len(points)!=len(geo['points']):
+                        raise ValueError('Invalid delivery triangle inventory')
                     prev=None
                     for tri in triangles:
                         if len(tri)!=9 or tri[:3]!=sorted(set(tri[:3])) or any(tuple(tri[3+2*i:5+2*i])!=points.get(k) for i,k in enumerate(tri[:3])) or (prev is not None and tri[:3]<=prev):
                             raise ValueError('Invalid delivery triangle index')
+                        x,y,u,v,w,z=tri[3:]
+                        if abs((v-y)*(w-x)-(u-x)*(z-y))<1e-10:
+                            raise ValueError('Degenerate delivery triangle')
                         prev=tri[:3]
                     yield {'key':'delivery_triangles','value':dump(triangles)}
             yield 'FRT_'+t,source()
