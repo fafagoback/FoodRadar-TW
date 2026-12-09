@@ -1,4 +1,4 @@
-name: FRT｜Native 失敗接續驗收
+name: FRT｜Native 失敗接續與封包邊界驗收
 on:
   push:
     branches: [main]

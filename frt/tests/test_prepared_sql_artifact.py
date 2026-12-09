@@ -109,7 +109,7 @@ class PreparedSpoolTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'raw limit'):
             validate_upload_chunk('test',0,'['+'a'*3_999_999+']')
         with self.assertRaisesRegex(ValueError,'envelope limit'):
-            validate_upload_chunk('test',0,'["'+'\\\\'*3_100_000+'"]')
+            validate_upload_chunk('test',0,json.dumps([chr(92)*1_550_000]))
 
     def test_workflow_gates_upload(self):
         workflow=(Path(__file__).resolve().parents[2]/".github/workflows/crawl.yml").read_text()
