@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -71,10 +72,14 @@ def scan_artifact(path, expected, cutoff, selected):
     counts = Counter()
     by_batch = {batch: Counter() for batch in selected}
     seen, frames, keys = set(), [], set()
+    prepared = {}
     tokens = {k: set() for k in FIELDS}
     sc, pc = set(), set()
     source = path / "state.frames.zst"
-    with source.open("rb") as frame_fp, (path / "stores.jsonl.zst").open("rb") as record_fp:
+    sidecar = path / "serving.frames.zst"
+    with source.open("rb") as frame_fp, (path / "stores.jsonl.zst").open("rb") as record_fp, (
+        sidecar.open("rb") if sidecar.is_file() else nullcontext(None)
+    ) as serving_fp:
         length = source.stat().st_size
         with zstd.ZstdDecompressor().stream_reader(record_fp) as stream:
             with io.TextIOWrapper(stream, encoding="utf-8") as records:
@@ -109,6 +114,15 @@ def scan_artifact(path, expected, cutoff, selected):
                         for k in FIELDS:
                             tokens[k].update(local_tokens[k])
                         keys.update(local_keys)
+                        if record.get("serving") is not None:
+                            pos, n, digest = record["serving"]
+                            if serving_fp is None or pos < 0 or n <= 0 or pos+n > sidecar.stat().st_size:
+                                raise ValueError("Invalid worker serving frame range")
+                            serving_fp.seek(pos)
+                            payload = serving_fp.read(n)
+                            if len(payload) != n or hashlib.sha256(payload).hexdigest() != digest:
+                                raise ValueError("Corrupted worker serving frame")
+                            prepared[sid] = [pos, n, digest]
                         frames.append((sid, offset, size, sha, compressed_sha))
                         counts["stores"] += 1
                         counts["products"] += len(shop[1])
@@ -122,7 +136,7 @@ def scan_artifact(path, expected, cutoff, selected):
                     seen.add(sid)
     if seen != set(expected):
         raise ValueError("Committed artifact store roster incomplete: " + artifact)
-    return source, frames, counts, by_batch, sc, pc, tokens, keys
+    return source, frames, counts, by_batch, sc, pc, tokens, keys, prepared
 
 
 def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORKERS):
@@ -149,6 +163,8 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
     counts, by_batch = Counter(), {batch: Counter() for batch in selected}
     index, copy_jobs, tokens, keys = {}, [], {k: set() for k in FIELDS}, set()
     sc, pc, cursor, verified = set(), set(), 0, 0
+    prepared_index = {}
+    prepared_dir = sd / "serving-workers"
 
     def scan(name):
         return scan_artifact(directory / name, groups[name], cutoff, selected)
@@ -157,7 +173,7 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
     # Keep at most one wave of results in memory; raw JSON is released per store.
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for start in range(0, len(names), workers):
-            for source, frames, local, batch_counts, s_cols, p_cols, ts, ks in pool.map(scan, names[start:start+workers]):
+            for source, frames, local, batch_counts, s_cols, p_cols, ts, ks, prepared in pool.map(scan, names[start:start+workers]):
                 if (sc and s_cols and sc != s_cols) or (pc and p_cols and pc != p_cols):
                     raise ValueError("Cross-worker schema mismatch")
                 sc.update(s_cols)
@@ -168,6 +184,14 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
                 for key in FIELDS:
                     tokens[key].update(ts[key])
                 keys.update(ks)
+                if prepared:
+                    prepared_dir.mkdir(exist_ok=True)
+                    filename = source.parent.name + ".zst"
+                    os.link(source.parent / "serving.frames.zst", prepared_dir / filename)
+                    for sid, span in prepared.items():
+                        if sid in prepared_index:
+                            raise ValueError("Duplicate worker serving record")
+                        prepared_index[sid] = [filename, *span]
                 jobs = []
                 for sid, offset, size, sha, compressed_sha in frames:
                     if sid in index:
@@ -198,6 +222,11 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
             raise ValueError("Unusable verified menu batch")
         if total >= 100 and 9 <= int(batch[8:10]) <= 22 and cnt["_valid"]*20 < total and cnt["_banner"]*10 >= total*9 and cnt["_menu"]*10 < total:
             raise ValueError("Suspected broken delivery-location capture")
+    # Missing timestamps in older Raw must not inherit a different batch time.
+    if plan.get("discovery_started_at"):
+        metadata["discovery_started_at"]=plan["discovery_started_at"]
+    elif plan.get("selected_batches"):
+        metadata.pop("discovery_started_at",None)
     metadata.update(latest_batch=plan["batch_id"], raw_source="Raw/",
                     raw_snapshot_count=str(len(batches)), history_retention_days="60",
                     price_history_cutoff=cutoff, price_history_retention_days="60")
@@ -254,6 +283,10 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
                 "counts": {"stores": counts["stores"], "products": counts["products"],
                            "observations": counts["history_prices"]}}
     write_zst(sd/"verified.json.zst", manifest)
+    if prepared_index:
+        write_zst(sd/"serving-index.json.zst", prepared_index)
+    report["worker_preprocessed_stores"] = len(prepared_index)
+    report["worker_preprocessed_bytes"] = sum(p.stat().st_size for p in prepared_dir.glob("*.zst"))
     (output/"report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
     print(f"DB16 完成：{verified:,} 間已驗證；{workers} 路驗證、15 路平行合併；未建立 SQLite", flush=True)
     return report

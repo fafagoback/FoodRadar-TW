@@ -37,6 +37,12 @@ class ResumeDB16Gate(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(calls, ["frt/pipeline_handoff.py complete"])
 
+    def test_resume_sql_success_deploys_without_db_plan(self):
+        self.assertEqual(self.run_gate("success",mode="resume_sql"),(0,["frt/pipeline_handoff.py complete"]))
+
+    def test_resume_sql_failure_does_not_deploy(self):
+        self.assertEqual(self.run_gate("failure",mode="resume_sql"),(1,[]))
+
     def test_success_explicit_crawl(self):
         code, calls = self.run_gate("success", "true")
         self.assertEqual(code, 0)

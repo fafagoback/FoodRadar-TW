@@ -69,6 +69,10 @@ def stage(draft_path,generation,manifest):
     active=active_version();current=recover(api,repo,active)
     if current==receipt:return
     if current!=draft["prior"]:raise ValueError("Concurrent State change before SB publication")
+    if current is not None and receipt["batch_id"]==current["batch_id"]:
+        for key in ("pack","index"):
+            if receipt["state"][key]["sha256"]!=current["state"][key]["sha256"]:
+                raise ValueError("Same-batch rebuild must use the exact retained State")
     rev=head(api,repo)
     if read(api,repo,STATE,rev)!=current:raise ValueError("Concurrent State change before journal")
     for item in receipt["state"].values():
@@ -83,7 +87,8 @@ def stage(draft_path,generation,manifest):
         settings=config();route=read_route(settings)
         old=previous_pending.get("receipt") or {}
         if (previous_pending.get("prior")!=current or not matches(current,route)
-                or not current["batch_id"]<old.get("batch_id","")<receipt["batch_id"]):
+                or not current["batch_id"]<=old.get("batch_id","")<=receipt["batch_id"]
+                or matches(old,current["db"]) or matches(old,receipt["db"])):
             raise ValueError("Unfinished journal cannot be safely superseded")
         other=read_replica(choose_target(route,settings),settings)
         if other.get("error")!="catalog_not_ready" or read_route(settings)!=route:
@@ -99,14 +104,14 @@ def recover_ready_candidate(api,repo):
     rev=head(api,repo);pending=read(api,repo,PENDING,rev)
     if pending is None:return current
     receipt=pending.get("receipt") or {};meta=receipt.get("db") or {}
-    if pending.get("prior")!=current or not matches(receipt,meta) or not matches(current,route) or receipt["batch_id"]<=current["batch_id"]:
+    if pending.get("prior")!=current or not matches(receipt,meta) or not matches(current,route) or receipt["batch_id"]<current["batch_id"] or matches(receipt,route):
         raise ValueError("Invalid pending publication identity")
     target=choose_target(route,settings)
     candidate=read_replica(target,settings)
     if candidate.get("error")=="catalog_not_ready":return current
     actual=candidate.get("data") or {}
     if not matches(receipt,actual):
-        if actual.get("batch","")<current["batch_id"] and actual.get("generation"):return current
+        if actual.get("batch","")<=current["batch_id"] and actual.get("generation") and actual["generation"]!=route["generation"]:return current
         raise ValueError("Inactive candidate does not match pending State")
     for item in receipt["state"].values():
         if not api.file_exists(repo,item["path"],repo_type="dataset",revision=rev):

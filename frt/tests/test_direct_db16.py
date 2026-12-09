@@ -33,7 +33,7 @@ IDS = ["ffffffff-ffff-4fff-8fff-ffffffffffff", "eeeeeeee-eeee-4eee-8eee-eeeeeeee
 PID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 
-def fixture(root,ids=IDS):
+def fixture(root,ids=IDS,preprocessed=False):
     root.mkdir()
     plan = {"source_run_id":"123", "stores":len(ids), "weights":dict.fromkeys(ids,1),
             "batch_id":BATCHES[-1], "selected_batches":BATCHES, "previous":None,
@@ -51,13 +51,19 @@ def fixture(root,ids=IDS):
                 "catalogItemAnalyticsData":{"promoType":None}})
             snapshots.append((batch,doc,False))
         record=compute_store(sid,snapshots,retention_at=datetime.fromisoformat(NOW))
-        raw,frame=encode_shop(sid,record.pop("shop"))
+        shop=record.pop("shop")
+        raw,frame=encode_shop(sid,shop)
         record["frame"]=[0,len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]
+        if preprocessed:
+            from frt_serving_preprocess import prepare_shop, encode_prepared, latest_for_plan
+            payload=encode_prepared(prepare_shop(shop,latest_for_plan(plan),record["frame"][2]))
+            record["serving"]=[0,len(payload),hashlib.sha256(payload).hexdigest()]
         line=(json.dumps(record,ensure_ascii=False,separators=(",",":"))+"\n").encode()
         name=f"frt-db-output-123-{i:02d}"
         path=root/name
         path.mkdir()
         (path/"state.frames.zst").write_bytes(frame)
+        if preprocessed:(path/"serving.frames.zst").write_bytes(payload)
         (path/"stores.jsonl.zst").write_bytes(zstd.ZstdCompressor().compress(line))
         registry.append({"status":"completed","store_uuid":sid,
                          "result":{"artifact":name,"sha256":hashlib.sha256(line).hexdigest()}})
@@ -160,6 +166,73 @@ class DirectDB16Tests(unittest.TestCase):
             finally:
                 old.close()
                 new.close()
+
+    def test_worker_token_missing_uses_global_empty_string(self):
+        from frt_serving_preprocess import prepare_shop, merge_projection, latest_for_plan, FIELDS
+        from relational_overlay_v9 import project_overlay_inventory
+        from types import SimpleNamespace
+        from state_pack import load_shop
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            plan,registry=fixture(root/"artifacts")
+            shops=[]
+            for i,row in enumerate(sorted(registry,key=lambda r:r["store_uuid"])):
+                sid=row["store_uuid"]
+                folder=root/"artifacts"/row["result"]["artifact"]
+                frame=(folder/"state.frames.zst").read_bytes()
+                raw=zstd.ZstdDecompressor().decompress(frame)
+                shop=json.loads(raw)["shop"]
+                shop[1][0]["description"]=None if i==0 else ""
+                shop[1][0]["category"]=None if i==0 else ""
+                shops.append(shop)
+            latest=latest_for_plan(plan)
+            tokens={f:sorted({p[f] for _,ps,_ in shops for p in ps if isinstance(p.get(f),str)}) for f in FIELDS}
+            counts={"stores":len(shops),"products":sum(len(s[1]) for s in shops),
+                    "observations":sum(len(s[2]) for s in shops)}
+            logical=SimpleNamespace(parts=[SimpleNamespace(d=tokens)],shops=lambda:iter(shops),
+                                    stats=lambda:counts,batch_rows=lambda:[(None,latest)])
+            original=project_overlay_inventory(logical)
+            distributed=merge_projection((prepare_shop(s,latest,"0"*64) for s in shops),tokens,counts)
+            for k in ("store_full_rows","fast_shops","price_by_id","counts"):
+                self.assertEqual(original[k],distributed[k],k)
+
+    def test_worker_preprocessing_exact_v3_parity_and_corruption(self):
+        from compact_web_v2 import _build_token_pools
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            plan,registry=fixture(root/'original')
+            _,prepared_registry=fixture(root/'prepared',preprocessed=True)
+            merge_verified(root/'original',registry,root/'baseline',plan,workers=2)
+            report=merge_verified(root/'prepared',prepared_registry,root/'distributed',plan,workers=2)
+            self.assertEqual(report['worker_preprocessed_stores'],len(IDS))
+            a=StateCollection(root/'baseline/state',plan)
+            b=StateCollection(root/'distributed/state',plan)
+            try:
+                sa,ar=load_serving_source(a);sb,br=load_serving_source(b)
+                self.assertEqual(ar,br)
+                self.assertEqual(sa.f_shops,sb.f_shops)
+                self.assertEqual(sa.price_rows,sb.price_rows)
+                self.assertEqual(_build_token_pools(sa),_build_token_pools(sb))
+                for sid in IDS:
+                    key=binary_uuid(sid)
+                    self.assertEqual(sa.raw_ph[key],sb.raw_ph[key])
+                source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
+                        "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
+                roster={"format":"delivery-roster-v1","source":source,
+                        "points":[["p",25.03,121.56,sorted(IDS)]]}
+                roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
+                    separators=(",",":"),allow_nan=False).encode()).hexdigest()
+                build_native(a,root/'a',roster);build_native(b,root/'b',roster)
+                for p in (root/'a').iterdir():
+                    self.assertEqual(p.read_bytes(),(root/'b'/p.name).read_bytes(),p.name)
+                transform(root/'a',root/'a-sql');transform(root/'b',root/'b-sql')
+                for p in (root/'a-sql').iterdir():
+                    self.assertEqual(p.read_bytes(),(root/'b-sql'/p.name).read_bytes(),p.name)
+            finally:a.close();b.close()
+            bad=next((root/'prepared').glob('*/serving.frames.zst'))
+            raw=bad.read_bytes();bad.write_bytes(bytes([raw[0]^1])+raw[1:])
+            with self.assertRaisesRegex(ValueError,"Corrupted worker serving frame"):
+                merge_verified(root/'prepared',prepared_registry,root/'bad',plan,workers=2)
 
     def test_serving_cache_reads_verified_frame_once_and_falls_back(self):
         from unittest.mock import patch

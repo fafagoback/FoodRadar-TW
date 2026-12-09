@@ -207,6 +207,34 @@ class WorkflowParity(unittest.TestCase):
         self.assertNotIn("prune_expired_entities(state)",builder)
         self.assertIn("build_serving_db(state,serving)",builder)
 
+    def test_cleanup_allows_only_the_finished_writers_parent_handoff(self):
+        import importlib.util
+        from unittest.mock import patch
+        spec=importlib.util.spec_from_file_location("cleanup_artifacts",ROOT/"scripts"/"cleanup_artifacts.py")
+        cleanup=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cleanup)
+        gate=load("crawl.yml")["jobs"]["final_gate"]
+        step=next(s["name"] for s in gate["steps"] if "FRT_HANDOFF" in s["name"])
+        parent={"id":123,"head_branch":"main","event":"workflow_dispatch","status":"in_progress"}
+        jobs=[
+            {"name":"DB 16｜驗收、合併、直接發布 SB","status":"completed","conclusion":"success"},
+            {"name":"arbitrary display title","status":"in_progress","steps":[{"name":step,"status":"in_progress"}]},
+            {"name":"writer","status":"completed","conclusion":"failure"},
+        ]
+        with patch.dict("os.environ",{"FR_CLEANUP_PARENT_RUN":"123","GITHUB_REPOSITORY":"fafagoback/FoodRadar-TW"}), patch.object(cleanup,"jobs_for",return_value=jobs):
+            self.assertTrue(cleanup.parent_waits_for_cleanup(parent))
+            self.assertFalse(cleanup.parent_waits_for_cleanup(dict(parent,id=124)))
+            jobs[2]["status"]="in_progress"
+            self.assertFalse(cleanup.parent_waits_for_cleanup(parent))
+            jobs[2]["status"]="completed"
+            jobs[0]["conclusion"]="failure"
+            self.assertFalse(cleanup.parent_waits_for_cleanup(parent))
+            jobs[0]["conclusion"]="success"
+            jobs[1]["steps"][0]["status"]="completed"
+            self.assertFalse(cleanup.parent_waits_for_cleanup(parent))
+            jobs[1]["steps"][0].update(name="本 Run SQL 驗證及發布成功才進行 Pages",status="in_progress")
+            self.assertTrue(cleanup.parent_waits_for_cleanup(parent))
+
     def test_incremental_state_is_not_second_sqlite(self):
         pack=(ROOT/"src/fr_db"/"state_pack.py").read_text(encoding="utf-8")
         self.assertIn("zstd.ZstdCompressor",pack)

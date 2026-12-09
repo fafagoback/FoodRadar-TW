@@ -88,8 +88,31 @@ def rows_for(src,out,*,serialized=False):
         if seen_stores!=set(geo_by_id):raise ValueError('Store/geo row inventory mismatch')
         yield 'FRT_delivery_scope',(dict(zip(['id','lat','lon','store_ids'],r)) for r in geo['points'])
         cols=['store_id','name_ids','category_ids','price_ids','flags','discount_pct','savings','verified_pct','seen_ids','first_ids']
-        yield 'FRT_search_store',(dict(zip(cols,r)) for r in jsonlines(out/'search.jsonl'))
-        yield 'FRT_search_text',jsonlines(out/'search-text.jsonl')
+        def search_rows():
+            seen=set();products=0
+            for r in jsonlines(out/'search.jsonl'):
+                if len(r)!=len(cols) or r[0] not in seen_stores or r[0] in seen:raise ValueError('Invalid search store identity')
+                n=len(r[1])
+                if any(not isinstance(v,list) or len(v)!=n for v in r[1:]):raise ValueError('Invalid search ordinal count')
+                seen.add(r[0]);products+=n
+                yield dict(zip(cols,r))
+            expected=json.loads((out/'expected.json').read_text())
+            if products!=expected['products']:raise ValueError('Search product count mismatch')
+        def search_text_rows():
+            seen=set()
+            for r in jsonlines(out/'search-text.jsonl'):
+                k=(r['kind'],r['segment']);n=len(r['norms'])
+                if k in seen or k[0] not in (0,1) or n>2048:raise ValueError('Invalid text segment')
+                seen.add(k)
+                if k[0]==0:
+                    if r['vals'] not in ([],['']*n) or len(r['ranks'])!=n:raise ValueError('Invalid name segment')
+                    r['vals']=[]
+                else:
+                    if len(r['vals'])!=n or r['ranks'] not in ([],[0]*n):raise ValueError('Invalid category segment')
+                    r['ranks']=[]
+                yield r
+        yield 'FRT_search_store',search_rows()
+        yield 'FRT_search_text',search_text_rows()
         yield 'FRT_search_time',({'id':i,'epoch_ms':v} for i,v in enumerate(json.loads((out/'timestamps.json').read_text())))
     finally:
         if db is not None:db.close()
@@ -103,7 +126,11 @@ def prepare(src,out,spool):
             meta={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM relational_meta')}
         identity={'sha256':filehash(src),'source_bytes':src.stat().st_size}
     expected=json.loads((out/'expected.json').read_text())
-    batch=meta['batch'];sha=hashlib.sha256(b'frt-store-v3\\0'+bytes.fromhex(identity['sha256'])).hexdigest();gen=batch+'_'+sha[:16]
+    batch=meta['batch']
+    identity_hash=hashlib.sha256(b'frt-normalized-indexed-v3\0'+bytes.fromhex(identity['sha256']))
+    for name in ('geo.json','store-search.jsonl','search.jsonl','search-text.jsonl','timestamps.json'):
+        identity_hash.update(name.encode()+b'\0'+bytes.fromhex(filehash(out/name)))
+    sha=identity_hash.hexdigest();gen=batch+'_'+sha[:16]
     assert meta['format']=='foodradar-relational-overlay-v10' and re.fullmatch(r'\d{14}',batch)
     assert expected['stores']==meta['counts']['stores'] and expected['products']==meta['counts']['searchable_links']
     manifest=dict(batch=batch,sha256=sha,source_bytes=identity['source_bytes'],
@@ -198,21 +225,30 @@ class RemoteTransport:
     def call(self,op,gen,payload):
         import requests
         body=dump({'op':op,'generation':gen,'payload':payload}).encode('utf-8')
-        for attempt in range(5):
+        # Retry transient gateway/origin failures (including Cloudflare 520).
+        # The immutable chunk SHA and server-side receipts make retries idempotent.
+        last='unknown';auth_failures=0
+        for attempt in range(7):
+            retry_after=0
             try:
                 r=self.session.post(self.endpoint,data=body,headers={'apikey':self.publishable_key,'Content-Type':'application/json','X-FR-Workflow-Token':self.get_token(),**({'X-FRT-Capacity-Measured':'v1'} if getattr(self,'capacity_measured',False) else {})},timeout=145)
                 if r.ok:return r.json()
+                last='HTTP '+str(r.status_code)
                 if r.status_code in (401,403):
-                    self.token=None
-                elif r.status_code not in (408,429,500,502,503,504,546):
+                    self.token=None;auth_failures+=1
+                    if auth_failures>=2:raise ValueError(f'FRT publish authorization failed: {r.status_code}')
+                elif r.status_code not in (408,425,429,500,502,503,504,520,521,522,523,524,525,526,529,546):
                     raise ValueError(f'FRT publish {op}: HTTP {r.status_code} {r.text[:300]}')
-                if r.status_code in (401,403) and attempt>=1:
-                    raise ValueError(f'FRT publish authorization failed: {r.status_code}')
-            except requests.RequestException:
-                pass
-            if attempt==4:break
-            time.sleep(min(8,2**attempt))
-        raise RuntimeError(f'FRT publish {op} exhausted retries')
+                else:
+                    value=r.headers.get('Retry-After','')
+                    if value.isdecimal():retry_after=min(60,int(value))
+            except requests.RequestException as e:
+                last=type(e).__name__
+            if attempt==6:break
+            delay=max(retry_after,min(30,2**attempt))
+            print(f'FRT_UPLOAD_RETRY op={op} table={payload.get("table","-")} chunk={payload.get("chunk","-")} attempt={attempt+1} reason={last} delay={delay}s',flush=True)
+            time.sleep(delay)
+        raise RuntimeError(f'FRT publish {op} exhausted retries: {last}; resume the saved SQL Artifact')
 
 def publish(transport,gen,manifest,spool):
     started=time.monotonic()
@@ -221,6 +257,7 @@ def publish(transport,gen,manifest,spool):
         return {**begin,'already_active':True}
     status=transport.call('status',gen,{})
     received={k:set(v) for k,v in status['received'].items()}
+    print('FRT_UPLOAD_RESUME='+dump({'generation':gen,'received_chunks':sum(len(v) for v in received.values()),'expected_chunks':sum(s['chunks'] for s in manifest['tables'].values())}),flush=True)
     for table,spec in manifest['tables'].items():
         for i in range(spec['chunks']):
             if i in received.get(table,set()):continue

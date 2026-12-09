@@ -1,5 +1,5 @@
 -- Private, explicitly called post-cutover cleanup. Never deletes active or staging versions.
--- Invoke only after both website origins pass their new-generation RPC browser smoke.
+-- Dual-replica cleanup may run immediately after an authenticated successful switch.
 CREATE OR REPLACE FUNCTION frt_catalog.retire_verified_catalog(expected_generation text,expected_sha text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,frt_catalog AS $fn$
 DECLARE active record;old record;part record;removed text[]:='{}';before_bytes bigint;
@@ -60,7 +60,8 @@ BEGIN
  IF aud IS NULL OR c->>'iss' IS DISTINCT FROM 'https://token.actions.githubusercontent.com'
  OR c->>'aud' IS DISTINCT FROM aud OR c->>'repository_id' IS DISTINCT FROM '1346405360'
  OR c->>'repository' IS DISTINCT FROM 'fafagoback/FoodRadar-TW'
- OR c->>'ref' IS DISTINCT FROM refname OR c->>'workflow_ref' IS DISTINCT FROM workflow
+ OR c->>'ref' IS DISTINCT FROM refname
+ OR (c->>'workflow_ref' IS DISTINCT FROM workflow AND NOT (phase='retire' AND c->>'workflow_ref' IS NOT DISTINCT FROM 'fafagoback/FoodRadar-TW/.github/workflows/crawl.yml@refs/heads/main'))
  OR c->>'sub' IS DISTINCT FROM ('repo:fafagoback@320816884/FoodRadar-TW@1346405360:ref:'||refname)
  OR coalesce(c->>'event_name','') NOT IN ('push','schedule','workflow_dispatch')
  OR coalesce(c->>'run_id','') !~ '^[0-9]{1,20}$'

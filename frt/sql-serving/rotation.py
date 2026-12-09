@@ -114,13 +114,13 @@ def publication_target(route,settings,generation,sha):
     if not re.fullmatch(r"\d{14}_[a-f0-9]{16}",generation) or not re.fullmatch(r"[a-f0-9]{64}",sha) or generation!=batch+"_"+sha[:16]:
         raise ValueError("Invalid source release identity")
     if route["generation"]==generation and route["sha256"]==sha:return route["project_ref"]
-    if batch<=route["batch"]:raise ValueError("Refusing older or conflicting publication")
+    if batch<route["batch"] or generation==route["generation"]:raise ValueError("Refusing older or conflicting publication")
     return choose_target(route,settings)
 
 def require_candidate(route,settings,gen,sha,capacity):
     ref=publication_target(route,settings,gen,sha)
     if capacity.get("active_generation") not in (None,gen):
-        raise ValueError("Inactive replica still contains an unretired generation; finish website verification/retirement first")
+        raise ValueError("Inactive replica still contains an unretired generation; retry authenticated retirement before publication")
     return ref
 
 def switch_after_upload(route,settings,ref,gen,sha,token):
@@ -145,7 +145,7 @@ def retirement_plan(route,settings,old_version):
     old=old_version.get("data") or {}
     generation=old.get("generation","");sha=old.get("sha256","");batch=old.get("batch","")
     if (not re.fullmatch(r"[0-9]{14}",batch) or not re.fullmatch(r"[a-f0-9]{64}",sha)
-        or generation!=batch+"_"+sha[:16] or batch>=route["batch"] or old.get("reader_format")!="native-indexed-v2"):
+        or generation!=batch+"_"+sha[:16] or batch>route["batch"] or generation==route["generation"] or old.get("reader_format")!="native-indexed-v2"):
         raise ValueError("Inactive replica is not an older verified generation")
     return {"project_ref":choose_target(route,settings),"old_generation":generation,"old_sha":sha,
             "new_generation":route["generation"],"new_sha":route["sha256"]}

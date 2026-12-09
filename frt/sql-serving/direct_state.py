@@ -3,6 +3,8 @@ from collections import defaultdict
 from functools import lru_cache
 import io
 import json
+import hashlib
+from contextlib import ExitStack
 import shutil
 import tempfile
 from pathlib import Path
@@ -17,6 +19,8 @@ from compact_checkpoint import KINDS, text_uuid
 from fr_db.compact_web_adapter import DecodedSource
 from relational_overlay_v9 import project_overlay_inventory
 from state_pack import read_index, load_shop
+from frt_serving_preprocess import (history_rows, prepare_shop, decode_prepared,
+                                    remap_history, merge_projection)
 
 
 class StateCollection:
@@ -45,6 +49,34 @@ class StateCollection:
         self._file = self.pack.open("rb")
         self._serving_caches = []
         self.frame_decodes = 0
+        self.prepared_index = {}
+        self.prepared_files = {}
+        self.prepared_stack = ExitStack()
+        path = self.directory / "serving-index.json.zst"
+        if path.is_file():
+            with path.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f) as stream:
+                self.prepared_index = json.load(io.TextIOWrapper(stream, encoding="utf-8"))
+            if not set(self.prepared_index).issubset(self.index):
+                raise ValueError("Worker serving roster mismatch")
+        self.latest = max(str(row[1]) for row in self.batch_rows() if row[1])
+
+    def prepared(self, sid, shop):
+        if sid not in self.prepared_index:
+            return prepare_shop(shop, self.latest, self.index[sid][2])
+        filename, offset, size, digest = self.prepared_index[sid]
+        if Path(filename).name != filename or offset < 0 or size <= 0:
+            raise ValueError("Unsafe worker serving range")
+        if filename not in self.prepared_files:
+            self.prepared_files[filename] = self.prepared_stack.enter_context(
+                (self.directory / "serving-workers" / filename).open("rb"))
+        fp = self.prepared_files[filename]
+        fp.seek(offset);frame = fp.read(size)
+        if len(frame) != size or hashlib.sha256(frame).hexdigest() != digest:
+            raise ValueError("Corrupted verified serving frame")
+        data = decode_prepared(frame, sid, self.index[sid][2], self.latest)
+        if data["counts"]["products"] != len(shop[1]) or data["counts"]["observations"] != len(shop[2]):
+            raise ValueError("Worker serving counts differ from State")
+        return data
 
     def ids(self):
         return sorted(self.index)
@@ -80,21 +112,8 @@ class StateCollection:
         for cache in self._serving_caches:cache.close()
         self._serving_caches.clear()
         self._file.close()
+        self.prepared_stack.close()
 
-
-def history_rows(store,products,quotes,indices):
-    ids = {p["product_uuid"]: i for i, p in enumerate(products)}
-    groups = defaultdict(lambda: defaultdict(int))
-    for batch, s, pid, at, menu, kind, buy, free, received, original, payable, _ in quotes:
-        fields = (menu, KINDS.index(kind), buy, free, received, original, payable)
-        bit = 1 << indices[(batch, at)]
-        ordinal = ids[pid]
-        if s != store["store_uuid"] or groups[ordinal][fields] & bit:
-            raise ValueError("Invalid verified historical observation")
-        groups[ordinal][fields] |= bit
-    return {ordinal: [[list(fields), mask.to_bytes((mask.bit_length()+7)//8, "little")]
-                      for fields, mask in sorted(variants.items())]
-            for ordinal, variants in sorted(groups.items())}
 
 
 class ServingCache:
@@ -124,23 +143,25 @@ class ServingCache:
         file.write(data)
         return offset,len(data)
 
-    def shops(self):
+    def shops(self, prepared=False):
         for sid in self.collection.ids():
             store,products,quotes=self.collection.shop(sid)
+            data=self.collection.prepared(sid,(store,products,quotes)) if prepared else None
             # Keep original canonical shop immutable for verification/fallback.
             if self.used < self.limit:
                 # Parse nested catalog once; both inventory and subsequent
                 # encoder passes reuse the same decoded object representation.
                 products=[{**p,"catalog_web":json.loads(p.get("catalog_web") or "{}")} for p in products]
                 rows=msgpack.packb(self.project_rows(store,products),use_bin_type=True)
-                history=msgpack.packb(history_rows(store,products,quotes,self.indices),use_bin_type=True)
+                grouped=remap_history(data,self.indices) if prepared else history_rows(store,products,quotes,self.indices)
+                history=msgpack.packb(grouped,use_bin_type=True)
                 size=len(rows)+len(history)
                 if size<=self.limit-self.used:
                     self.entries[sid]=self._append(self.rowfile,rows)
                     self.history_entries[sid]=self._append(self.histfile,history)
                     self.used+=size
                 else:self.limit=self.used
-            yield store,products,quotes
+            yield data if prepared else (store,products,quotes)
         self.rowfile.flush();self.histfile.flush()
         print("FRT_STATE_CACHE="+json.dumps({"stores":len(self.entries),"total":len(self.collection.index),
               "scratch_bytes":self.used,"frame_decodes":self.collection.frame_decodes}),flush=True)
@@ -204,9 +225,14 @@ def load_serving_source(collection,*,reuse_parsed=True):
     logical = SimpleNamespace(parts=[SimpleNamespace(d=m["tokens"])], meta=collection.meta,
                               shops=cache.shops if cache is not None else collection.shops, stats=collection.stats,
                               batch_rows=collection.batch_rows)
-    projection = project_overlay_inventory(logical, include_sql_links=False)
+    if cache is not None and collection.prepared_index:
+        projection = merge_projection(cache.shops(prepared=True), m["tokens"], collection.stats())
+        print("FRT_WORKER_PREPROCESS="+json.dumps({"stores":len(collection.prepared_index),
+              "total":len(collection.index)}),flush=True)
+    else:
+        projection = project_overlay_inventory(logical, include_sql_links=False)
     rows = projection["store_full_rows"]
-    return DecodedSource(
+    source = DecodedSource(
         meta_rows={"format": "foodradar-relational-overlay-v9", "counts": dict(projection["counts"]),
                    "batch": collection.meta["latest_batch"],
                    "original_bytes": collection.pack.stat().st_size,
@@ -219,4 +245,7 @@ def load_serving_source(collection,*,reuse_parsed=True):
         price_rows=projection["price_by_id"], raw_stores=ShopRows(collection, sc, pc, cache),
         raw_ph=HistoryRows(collection, keys, cache), p_idx={c: i for i,c in enumerate(pc)},
         s_idx={c: i for i,c in enumerate(sc)}, ck_names=[]
-    ), rows
+    )
+    if 'token_candidates' in projection:
+        source.token_candidates = projection['token_candidates']
+    return source, rows

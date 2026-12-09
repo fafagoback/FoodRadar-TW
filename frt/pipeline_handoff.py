@@ -48,7 +48,12 @@ def prepare():
     recover_ready_candidate(HfApi(token=os.environ["HF_TOKEN"]),CFG["hf_repo_id"])
     route=read_route(settings);target=choose_target(route,settings)
     if retirement_plan(route,settings,read_replica(target,settings)) is None:return
-    dispatch("pages.yml",key()+"-repair",{},3000,page_steps())
+    # Reuse the existing fenced retirement entrypoint. It checks the active
+    # route and exact expected identities before touching the inactive replica.
+    subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/retire_live.py")],
+                   check=True,timeout=150,
+                   env={**os.environ,"EXPECTED_GENERATION":route["generation"],
+                        "EXPECTED_SHA256":route["sha256"]})
     if read_route(settings)!=route or retirement_plan(route,settings,read_replica(target,settings)) is not None:
         raise ValueError("Prior catalog retirement not confirmed")
 def complete():

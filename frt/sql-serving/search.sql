@@ -17,7 +17,7 @@ WITH opt AS NOT MATERIALIZED (
 ), scoped AS MATERIALIZED (
  SELECT s.* FROM opt x CROSS JOIN LATERAL search_scope(g,x.a,x.b,x.radius) s
 ), texts AS MATERIALIZED (
- SELECT t.kind,(t.segment*2048+v.ord-1)::integer id,v.val,v.norm,v.rank
+ SELECT t.kind,(t.segment*2048+v.ord-1)::integer id,CASE WHEN t.kind=0 THEN '' ELSE v.val END AS val,v.norm,CASE WHEN t.kind=1 THEN 0 ELSE v.rank END AS rank
  FROM frt_catalog."FRT_search_text" t CROSS JOIN opt x
  CROSS JOIN LATERAL unnest(t.vals,t.norms,t.ranks) WITH ORDINALITY v(val,norm,rank,ord)
  WHERE t.generation=g AND ((t.kind=0 AND x.need_names) OR (t.kind=1 AND x.need_categories))
@@ -30,10 +30,15 @@ WITH opt AS NOT MATERIALIZED (
  WHERE x.city IN('','全部') OR strpos(coalesce(st.city,''),x.city)>0
 ), expanded AS MATERIALIZED (
  SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,u.*
- FROM scoped_stores s
+ FROM scoped_stores s CROSS JOIN opt x
  CROSS JOIN LATERAL unnest(s.name_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
  WITH ORDINALITY u(name_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)
  WHERE (u.flags&1)<>0
+ -- Filter cheap packed flags and discount values before joining price/text dictionaries.
+ AND CASE WHEN x.drop_only THEN (u.flags&2)<>0 AND u.discount_pct>=x.min_discount AND u.savings>=x.min_savings
+          WHEN x.kind='newProducts' THEN (u.flags&16)<>0
+          WHEN x.kind='promos' OR (x.kind='global' AND x.sort='promo_only') THEN (u.flags&64)<>0
+          ELSE true END
 ), names AS MATERIALIZED (SELECT id,norm,rank FROM texts WHERE kind=0),
  categories AS MATERIALIZED (SELECT id,val,norm FROM texts WHERE kind=1),
  candidates AS MATERIALIZED (
@@ -52,7 +57,7 @@ WITH opt AS NOT MATERIALIZED (
  WHERE true
  AND (x.category IN('','全部') OR strpos(coalesce(ct.val,''),x.category)>0)
  AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(x.words) w
-   WHERE strpos(coalesce(nt.norm,'')||coalesce(ct.norm,'')||u.search_norm,w)=0 AND w<>'')
+   WHERE w<>'' AND strpos(coalesce(nt.norm,''),w)=0 AND strpos(coalesce(ct.norm,''),w)=0 AND strpos(coalesce(u.search_norm,''),w)=0)
  AND (CASE WHEN x.drop_only THEN (u.flags&2)<>0 AND u.discount_pct>=x.min_discount AND u.savings>=x.min_savings
            WHEN x.kind='newProducts' THEN (u.flags&16)<>0
            WHEN x.kind='promos' THEN (u.flags&64)<>0 AND CASE

@@ -131,6 +131,51 @@ def main():
             else:
                 shutil.copy2(source, destination)
         shutil.copy2(ROOT / "frt/national_discovery.py", ROOT / "src/national_discovery.py")
+        # Diagnostic fields only; no extra crawler requests or task-pool writes.
+        replace_file("src/raw_capture.py", [
+            ("        for attempt in range(1, max_retries + 1):\n            catalog_started = False",
+             "        for attempt in range(1, max_retries + 1):\n            result['metadata_attempts'] = attempt\n            catalog_started = False"),
+        ])
+        replace_file("src/live_crawl_worker.py", [
+            ("            # HTTP retry budget is exhausted inside fetch_store_raw.",
+             "            if result.get('success') is not True or result.get('error') or (result.get('metadata_attempts') or 0) > 1:\n                print('FRT_STORE_CAPTURE='+json.dumps({'store_uuid':sid,'name':discovered[sid].get('name',''),'store_url':discovered[sid].get('store_url',''),'error':result.get('error'),'metadata_attempts':result.get('metadata_attempts'),'success':result.get('success') is True},ensure_ascii=False),flush=True)\n            # HTTP retry budget is exhausted inside fetch_store_raw."),
+        ])
+        replace_file("src/stream_ingest.py", [
+            ('        ids = state["tasks"]\n        failed = finished_matrix_failures(state)',
+             '        ids = state["tasks"]\n        (ROOT / "data/crawl-failure-roster.json").write_text(json.dumps({"run":source_run,"stores":{sid:{"name":s.get("name",""),"store_url":s.get("store_url","")} for sid,s in discovered.items()}},ensure_ascii=False),encoding="utf-8")\n        failed = finished_matrix_failures(state)'),
+        ])
+
+        replace_file("src/stream_ingest.py", [
+            ("    # Report actual job times separately from capture/checkpoint durations.\n    try:", "    # Capture the original discovery timestamp, not a later replay or DB time.\n    discovery_started_at = None\n    # Report actual job times separately from capture/checkpoint durations.\n    try:"),
+            ("        discovery_seconds=(max(stamp(j[\"completed_at\"]) for j in discovery_jobs)-min(stamp(j[\"started_at\"]) for j in discovery_jobs)).total_seconds() if discovery_jobs else None", "        discovery_seconds=(max(stamp(j[\"completed_at\"]) for j in discovery_jobs)-min(stamp(j[\"started_at\"]) for j in discovery_jobs)).total_seconds() if discovery_jobs else None\n        prefix = \"店家探索工作機\" if config.get(\"project\") == \"frt\" else \"統一探索設定範圍\"\n        starts = [stamp(j[\"started_at\"]) for j in discovery_jobs if j[\"name\"].startswith(prefix) and int(j.get(\"run_attempt\") or 1) == attempt]\n        if starts:\n            discovery_started_at = min(starts).astimezone(TW).isoformat()"),
+            ("    phase_metrics={\"discovery_seconds\":discovery_seconds,", "    phase_metrics={\"discovery_started_at\":discovery_started_at,\"discovery_seconds\":discovery_seconds,"),
+        ])
+        replace_file("src/distributed_crawl.py", [
+            ("complete, partial_replayable=partial_replayable, **options)", "complete, partial_replayable=partial_replayable,\n                           discovery_started_at=(phase_metrics or {}).get(\"discovery_started_at\"), **options)"),
+        ])
+        replace_file("src/raw_capture.py", [
+            ("                       verified_responses=None) -> dict:", "                       verified_responses=None, discovery_started_at=None) -> dict:"),
+            ("    if prepared_archive is None:\n        archive_path = root.parent / \"raw-capture.tar.gz\"", "    if discovery_started_at:\n        record[\"discovery_started_at\"] = discovery_started_at\n    if prepared_archive is None:\n        archive_path = root.parent / \"raw-capture.tar.gz\""),
+        ])
+        replace_file("src/fr_db/hf_plan.py", [
+            ("    direct_raw={}\n    legacy_batches=[]", "    direct_raw={}\n    discovery_starts={}\n    legacy_batches=[]"),
+            ("        tasks,_=manifest_tasks(manifest)", "        discovery_starts[batch]=manifest.get(\"discovery_started_at\")\n        tasks,_=manifest_tasks(manifest)"),
+            ("              \"selected_batches\":selected, \"direct_raw\":direct_raw, \"legacy_batches\":legacy_batches,", "              \"selected_batches\":selected, \"direct_raw\":direct_raw, \"legacy_batches\":legacy_batches,\n              \"discovery_started_at\":discovery_starts.get(selected[-1]) if selected else (previous or {}).get(\"metadata\",{}).get(\"discovery_started_at\"),"),
+        ])
+
+        # FRT strict rolling expiry: adapt only the per-store worker, keeping FR
+        # and the legacy compact checkpoint source fingerprint unchanged.
+        shutil.copy2(ROOT / "frt/entity_retention.py", ROOT / "src/fr_db/frt_entity_retention.py")
+        replace_file("src/fr_db/db_store_result.py", [
+            ("from storage_lifecycle import _expired", "from storage_lifecycle import _expired\nfrom frt_entity_retention import StrictRetentionStore, retain_shop"),
+            ('    part = CompactStore(":memory:", empty=True)', '    part = StrictRetentionStore(":memory:", empty=True)'),
+            ("            shop,retention=retain_shop(shop,retention_at)", "            shop,retention=retain_shop(shop,retention_at)\n            part.add_early_expiry(retention)"),
+        ])
+        expiry_path = ROOT / "src/fr_db/db_store_result.py"
+        expiry_source = expiry_path.read_text(encoding="utf-8")
+        expiry_start = expiry_source.index("def retain_shop(")
+        expiry_end = expiry_source.index("\ndef write_store(", expiry_start)
+        expiry_path.write_text(expiry_source[:expiry_start] + expiry_source[expiry_end:], encoding="utf-8")
         # FRT-only adapters: preserve upstream computation, bypass temporary formats.
         replace_file("src/compact_web_v10.py", [
             ("                          delivery_roster, delivery_identity):", "                          delivery_roster, delivery_identity, *, writer_factory=BlockWriter):"),
@@ -143,6 +188,57 @@ def main():
             ("for _,folder in rows:shutil.rmtree(folder)", "for _,(folder,_) in rows:shutil.rmtree(folder)"),
             ("        compressor=zstd.ZstdCompressor(level=9)\n", ""),
             ("                for lease,folder in rows:\n                    result=json.loads((folder/\"result.json\").read_text())\n                    if result[\"frame\"]:\n                        raw=(folder/\"shop.json\").read_bytes()\n                        frame=compressor.compress(raw)\n                        result[\"frame\"]=[frames.tell(),len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]\n                        frames.write(frame)", "                for lease,(folder,original) in rows:\n                    result=dict(original)\n                    if result[\"frame\"]:\n                        size,raw_sha,frame_sha=result[\"frame\"]\n                        frame=(folder/\"shop.frame.zst\").read_bytes()\n                        if len(frame)!=size or hashlib.sha256(frame).hexdigest()!=frame_sha:raise ValueError(\"Local State frame checksum mismatch\")\n                        result[\"frame\"]=[frames.tell(),size,raw_sha,frame_sha]\n                        frames.write(frame)"),
+        ])
+        # FRT DB workers prepare local serving records, keeping global IDs/codec on DB16.
+        shutil.copy2(ROOT / "frt/serving_preprocess.py", ROOT / "src/fr_db/frt_serving_preprocess.py")
+        replace_file("src/relational_overlay_v9.py", [
+            ("def project_overlay_inventory(collection, *, include_sql_links=False):",
+             "def project_overlay_inventory(collection, *, include_sql_links=False, include_definitions=False):"),
+            ("def_rows = [] if include_sql_links else None",
+             "def_rows = [] if include_sql_links or include_definitions else None"),
+            ("                if include_sql_links:\n                    def_rows.append",
+             "                if include_sql_links or include_definitions:\n                    def_rows.append"),
+        ])
+        # Extract the existing upstream candidate collector, rather than duplicate its semantics.
+        token_path = ROOT / "src/compact_web_v2.py"
+        token_source = token_path.read_text(encoding="utf-8")
+        start = "def _build_token_pools(src: _OverlaySource) -> _TokenPools:\n"
+        boundary = "    sorted_names, name_map = _sorted_with_map(used_names)\n"
+        if token_source.count(start) != 1 or token_source.count(boundary) != 1:
+            raise RuntimeError("FR token pool contract changed")
+        begin = token_source.index(start)
+        end = token_source.index(boundary, begin)
+        fields = ("used_names, used_cats, ts_pool, ptype_pool, ev_pool, pdir_pool, "
+                  "avail_pool, npromo_pool, clabel_pool, rprices_pool, price_freq")
+        token_source = (token_source[:begin] + "def _collect_token_candidates(src):\n"
+                        + token_source[begin+len(start):end] + "    return " + fields + "\n\n\n"
+                        + start + "    (" + fields + ") = (getattr(src, 'token_candidates', None)"
+                        + " or _collect_token_candidates(src))\n\n" + token_source[end:])
+        token_path.write_text(token_source, encoding="utf-8")
+        replace_file("src/fr_db/live_db_worker.py", [
+            ("from state_pack import encode_shop", "from state_pack import encode_shop\nfrom frt_serving_preprocess import latest_for_plan, prepare_shop, encode_prepared"),
+            ("    prior=plan.get(\"previous\");retention=", "    latest=latest_for_plan(plan) if plan.get('batch_id') else None\n    prior=plan.get(\"previous\");retention="),
+            ("                result[\"frame\"]=[len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]",
+             "                result[\"frame\"]=[len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]\n"
+             "                if latest is not None:\n"
+             "                    prepared=encode_prepared(prepare_shop(shop,latest,result['frame'][1]))\n"
+             "                    (folder/'serving.frame.zst').write_bytes(prepared)\n"
+             "                    result['serving']=[len(prepared),hashlib.sha256(prepared).hexdigest()]"),
+            ('(target/"state.frames.zst").open("wb") as frames:',
+             '(target/"state.frames.zst").open("wb") as frames,(target/"serving.frames.zst").open("wb") as serving:'),
+            ("                        frames.write(frame)\n                    data=", 
+             "                        frames.write(frame)\n"
+             "                        if result.get('serving') is not None:\n"
+             "                            n,sha=result['serving'];payload=(folder/'serving.frame.zst').read_bytes()\n"
+             "                            if len(payload)!=n or hashlib.sha256(payload).hexdigest()!=sha:raise ValueError('Local serving frame checksum mismatch')\n"
+             "                            result['serving']=[serving.tell(),n,sha];serving.write(payload)\n"
+             "                    data="),
+        ])
+        # Old DB Artifacts remain accepted for resume; reject unexpected ZIP members.
+        replace_file("src/fr_db/download_db_artifacts.py", [
+            ("        if set(names) != FILES or len(names) != len(FILES):",
+             "        if set(names) not in (FILES, FILES | {'serving.frames.zst'}) or len(names) != len(set(names)):"),
+            ("        for name in sorted(FILES):", "        for name in sorted(names):"),
         ])
         # Inventory projection accepts the pre-parsed catalog object from the FRT serving cache.
         replace_file("src/relational_overlay_v9.py", [
@@ -189,6 +285,11 @@ def main():
         ])
         replace_file("scripts/cleanup_artifacts.py", [
             ("## FoodRadar 03｜儲存空間清理", "## FRT 03｜儲存空間清理"),
+            # The shared core used the old job display title. Identify the
+            # actual running handoff step instead; the exact parent, successful
+            # DB16 and completed writers are still required by the shared guard.
+            ('    gates=[j for j in jobs if j.get("name")=="01｜SB 正式 SQL 完成後才啟動網站 02"]',
+             '    gates=[j for j in jobs if any(s.get("name") in ("FRT_HANDOFF｜交接 02 網站及 03 清理", "本 Run SQL 驗證及發布成功才進行 Pages") and s.get("status")=="in_progress" for s in (j.get("steps") or []))]'),
         ])
 
         # FRT production also reads the live HF pointer; check the actual

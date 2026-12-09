@@ -19,10 +19,10 @@ def edit(path, old, new):
     path.write_text(content.replace(old, new, 1), encoding="utf-8")
 
 def apply_seo(web):
-    """Single-page metadata; only the Cloudflare release site is indexable."""
+    """Site metadata and public help page; only the production site is indexable."""
     production = os.environ.get("CF_PAGES_BRANCH") == "release"
     url = "https://discount.monsterport.com/" if production else "https://fafagoback.github.io/FoodRadar-TW/"
-    title = "省錢怪獸｜拒絕假買一送一，比較實質歷史優惠價格"
+    title = "省錢怪獸｜找出真降價，排除假優惠｜Uber Eats 歷史價格比價"
     description = "拒絕假買一送一！省錢怪獸追蹤全台 Uber Eats 歷史優惠價格，以最後商品價格除以取得數量，換算實質單價，幫您查詢附近買一送一、商品降價及外送優惠。"
     image = url + "favicon.png"
     robots = "index, follow, max-image-preview:large" if production else "noindex, follow"
@@ -51,7 +51,7 @@ def apply_seo(web):
         (web / "sitemap.xml").write_text(
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-            f'<url><loc>{url}</loc></url></urlset>\n', encoding="utf-8")
+            f'<url><loc>{url}</loc></url><url><loc>{url}about.html</loc></url></urlset>\n', encoding="utf-8")
     else:
         # Do not block crawling: crawlers must read the noindex directive.
         for name in ("sitemap.xml", "robots.txt"):
@@ -59,17 +59,67 @@ def apply_seo(web):
     edit(web / "index.html", "  <title>省錢怪獸</title>",
          f"  <title>{title}</title>\n  <!-- FOODRADAR SEO START -->\n  "
          + "\n  ".join(tags) + "\n  <!-- FOODRADAR SEO END -->")
-    info = """  <!-- FOODRADAR SEO INFO START -->
-  <section aria-labelledby="seo-about-title" class="mx-auto w-full max-w-7xl px-4 py-4 text-sm leading-relaxed">
-    <h2 id="seo-about-title" class="font-semibold">拒絕假買一送一，比較實質歷史優惠價格</h2>
-    <p>省錢怪獸追蹤全台 Uber Eats 商品歷史價格，以最後商品價格除以取得數量，換算實質單價，協助比較優惠，而非只看促銷標籤。</p>
-    <details><summary>如何比較買一送一的實質價格？</summary><p>例如兩份商品合計 180 元，實質單價為 90 元；再與過去單價比較。運費、服務費及個人優惠以平台結帳為準。</p></details>
-    <details><summary>如何查詢附近外送優惠？</summary><p>取得目前位置或手動設定經緯度後，即可查詢已收錄的附近商品優惠。實際配送範圍以 Uber Eats 為準。</p></details>
-    <details><summary>省錢怪獸與 Uber Eats 有關係嗎？</summary><p>省錢怪獸是獨立價格資訊工具，實際價格、優惠及供應情況以 Uber Eats 顯示為準。</p></details>
-  </section>
+    # The shared location intro is hidden once the user has chosen a location.
+    edit(web / "index.html", """        <h2>今天附近有什麼好康？</h2>
+        <p>找出附近真正降價的美食，發現新店與新菜。</p>""", """        <h2>找出真降價，排除假優惠</h2>
+        <p>比較店家歷史價格，找出附近真正值得買的優惠。</p>
+        <div class="frt-fake-deals" role="group" aria-label="假優惠範例">
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>漲價兩倍才買一送一</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>永遠標註五折</span>
+        </div>""")
+    with (web / "style.css").open("a", encoding="utf-8") as style:
+        style.write("""
+/* FRT landing: visible examples, no extra heading. */
+#frt-location-panel .location-intro .frt-fake-deals{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:14px auto 0}
+#frt-location-panel .frt-fake-deals span{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:6px 11px;border:1px solid #efc9c1;border-radius:6px;background:#fce9e5;color:#a52c20;font-size:14px;font-weight:700;line-height:1.5}
+#frt-location-panel .frt-fake-deals svg{width:17px;height:17px;flex:none}
+html.dark #frt-location-panel .frt-fake-deals span{background:#402626;border-color:#74413c;color:#ffb4a6}
+.frt-footer-links{display:flex;justify-content:center;flex-wrap:wrap;gap:8px 16px;margin:0 0 8px}
+.frt-footer-links a{color:inherit;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:600px){#frt-location-panel .location-intro .frt-fake-deals{gap:6px;margin-top:12px}#frt-location-panel .frt-fake-deals span{padding:5px 8px;font-size:13px}}
+""")
+    edit(web / "index.html", "    <p>© 2026 省錢怪獸</p>", """  <!-- FOODRADAR SEO INFO START -->
+    <nav class="frt-footer-links" aria-label="網站資訊">
+      <a href="about.html">關於我們</a>
+      <a href="about.html#rules">優惠判定規則</a>
+      <a href="about.html#faq">常見問題</a>
+    </nav>
   <!-- FOODRADAR SEO INFO END -->
-"""
-    edit(web / "index.html", "  <!-- 底部 Footer -->", info + "  <!-- 底部 Footer -->")
+    <p>© 2026 省錢怪獸</p>""")
+    canonical = f'<link rel="canonical" href="{url}about.html">' if production else ""
+    (web / "about.html").write_text("""<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>關於我們與優惠判定規則｜省錢怪獸</title>
+<meta name="description" content="了解省錢怪獸如何比較 Uber Eats 歷史價格及實質單價，辨別假買一送一及常見外送優惠。">
+<meta name="robots" content="__ROBOTS__">
+__CANONICAL__
+<style>
+:root{color-scheme:light dark;--bg:#f8f8f5;--fg:#181818;--muted:#525c60;--line:#d6d6d0;--accent:#047857}
+@media(prefers-color-scheme:dark){:root{--bg:#171919;--fg:#f2f2ed;--muted:#bfc3c3;--line:#555b5b;--accent:#6ee7b7}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.8 system-ui,sans-serif;border-top:5px solid #ef442d}main{max-width:760px;margin:auto;padding:24px 20px 48px}a{color:var(--accent)}h1{font-size:clamp(26px,5vw,36px);line-height:1.3}h2{font-size:22px;margin:32px 0 8px}h3{font-size:17px;margin-bottom:4px}p{margin:0 0 14px}header,footer{border-bottom:1px solid var(--line);padding:16px 20px}footer{text-align:center;border:0;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><a href="./">← 返回省錢怪獸</a></header>
+<main>
+<h1>關於省錢怪獸</h1>
+<p>省錢怪獸追蹤全台 Uber Eats 商品歷史價格，協助比較實際優惠，而非只看促銷標籤。</p>
+<section id="rules"><h2>優惠判定規則</h2>
+<p>以最後商品價格除以取得數量，換算實質單價，再與歷史價格比較。例如漲價兩倍才買一送一，或長期標註五折卻沒有實質降價，都是需要留意的假優惠情境。</p>
+<p>例如兩份商品合計 180 元，實質單價為 90 元；再與過去單價比較。運費、服務費及個人優惠以平台結帳為準。</p></section>
+<section id="faq"><h2>常見問題</h2>
+<h3>如何比較買一送一的實質價格？</h3><p>以實付商品價格除以取得數量，並比較歷史單價。</p>
+<h3>如何查詢附近外送優惠？</h3><p>取得目前位置或手動設定經緯度後，即可查詢已收錄的附近商品優惠。實際配送範圍以 Uber Eats 為準。</p>
+<h3>省錢怪獸與 Uber Eats 有關係嗎？</h3><p>省錢怪獸是獨立價格資訊工具，實際價格、優惠及供應情況以 Uber Eats 顯示為準。</p>
+</section>
+</main>
+<footer>© 2026 省錢怪獸</footer>
+</body>
+</html>
+""".replace("__ROBOTS__", robots).replace("__CANONICAL__", canonical), encoding="utf-8")
 
 
 def main():
@@ -462,7 +512,7 @@ function frtTrapHistoryTab(event){
     };
     const schedule=e=>{
       clearTimeout(keywordTimer);
-      if(!e.isComposing)keywordTimer=setTimeout(search,150);
+      if(!e.isComposing)keywordTimer=setTimeout(search,300);
     };
     globalInput.addEventListener('input',schedule);
     globalInput.addEventListener('compositionstart',()=>clearTimeout(keywordTimer));

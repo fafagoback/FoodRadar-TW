@@ -4,9 +4,15 @@
 let selected;
 let lastVerifiedRoute;
 let epoch=0;
+let routeProbe=null,announcedGeneration=null;
+function sharedRouteProbe(){
+ if(!routeProbe){const probe=resolveRoute();routeProbe=probe;probe.finally(()=>{if(routeProbe===probe)routeProbe=null;}).catch(()=>{});}
+ return routeProbe;
+}
 export function resetGeneration(){
  epoch++;
  selected=null;
+ routeProbe=null;announcedGeneration=null;
  discardQueuedProduct();
 }
 const cfg=()=>window.UBER_RADAR_CONFIG||{};
@@ -89,7 +95,10 @@ const request=async(endpoint,method,args,generation=null,key=null)=>{
 };
 async function get(){
  if(!selected){const current=epoch;selected=(async()=>{
-   const route=routeEnabled()?await resolveRoute():null;
+   // A route can change between resolving its address and reading the version.
+   // Re-resolve on a failed initialization, with a strict retry bound.
+   for(let attempt=0;attempt<3;attempt++){
+   const route=routeEnabled()?await sharedRouteProbe():null;
    const endpoint=route?.endpoint||cfg().FRT_SQL_ENDPOINT;
    if(cfg().FRT_SQL_ENABLED===true&&/^https:\/\/[a-z0-9]+\.supabase\.co\/rest\/v1\/rpc\/frt_catalog_read_rpc$/.test(endpoint||"")){
      try{
@@ -113,17 +122,22 @@ async function get(){
            // authoritative route on failure; never select a staging database.
            if(current===epoch&&routeEnabled()){
              try{
-               const latest=await resolveRoute();
+               const latest=await sharedRouteProbe();
                if(latest.generation!==generation)error.generation=latest.generation;
              }catch(_routeError){}
            }
-           if(current===epoch&&error.generation)window.dispatchEvent(new CustomEvent('frt-catalog-generation-changed',{detail:error.generation}));
+           if(current===epoch&&error.generation&&announcedGeneration!==error.generation){
+             announcedGeneration=error.generation;
+             window.dispatchEvent(new CustomEvent('frt-catalog-generation-changed',{detail:error.generation}));
+           }
            throw error;
          }
        }};
-     }catch(error){throw error;}
+     }catch(error){if(!route||current!==epoch||attempt===2)throw error;continue;}
    }
    throw Error("FRT SQL endpoint is not configured");
+   }
+   throw Error("SQL version unavailable");
  })().catch(e=>{if(current===epoch)selected=null;throw e;});}
  return selected;
 }
@@ -144,9 +158,10 @@ export const searchStoresPage=opts=>call("searchStoresPage",opts);
 export const discountCount=opts=>call("discountCount",opts);
 export const packedCurrentProduct=(a,b)=>call("packedCurrentProduct",a,b);
 export const packedHistory=(a,b)=>call("packedHistory",a,b);
-// Keep at most the latest pending intent and one on-wire product RPC per document.
+// Keep only the latest pending intent and at most two on-wire product RPCs per document.
 // We don't assume aborting a browser fetch cancels work in PostgreSQL.
-let queuedProduct,productTimer,productRunning=false;
+let queuedProduct,productTimer,productRunning=0;
+const MAX_PRODUCT_INFLIGHT=2;
 const cancelledProduct=()=>Object.assign(Error("Obsolete FRT product request"),{name:"FRTStaleProductRequest"});
 function discardQueuedProduct(){
  clearTimeout(productTimer);
@@ -154,13 +169,13 @@ function discardQueuedProduct(){
 }
 function drainProducts(){
  clearTimeout(productTimer);
- if(productRunning||!queuedProduct)return;
+ if(productRunning>=MAX_PRODUCT_INFLIGHT||!queuedProduct)return;
  const job=queuedProduct;
  if(!job.current()){discardQueuedProduct();return;}
  const delay=job.readyAt-performance.now();
  if(delay>0){productTimer=setTimeout(drainProducts,delay);return;}
  queuedProduct=null;
- productRunning=true;
+ productRunning++;
  (async()=>{
   const client=await get();
   if(!job.current())throw cancelledProduct();
@@ -168,16 +183,16 @@ function drainProducts(){
  })().then(
   result=>job.current()?job.resolve(result):job.reject(cancelledProduct()),
   error=>job.reject(job.current()?error:cancelledProduct())
- ).finally(()=>{productRunning=false;drainProducts();});
+ ).finally(()=>{productRunning--;drainProducts();});
 }
 export async function searchProductsPage(opts={}){
  const {onCount,shouldCount,isCurrent,...safe}=opts;
  const generationEpoch=epoch;
  const current=()=>epoch===generationEpoch&&(!isCurrent||isCurrent());
  if(!current())throw cancelledProduct();
-// The inherited keyword handler debounces typing by 150 ms. Leave a short
+// The FRT keyword handler debounces typing by 300 ms. Leave a short
 // window for it to supersede an initial blank browse without losing blank browsing.
- const coalesce=(safe.page??1)===1&&!String(safe.keyword??"").trim()?250:0;
+ const coalesce=(safe.page??1)===1&&!String(safe.keyword??"").trim()?400:0;
  const value=await new Promise((resolve,reject)=>{
   discardQueuedProduct();
   queuedProduct={opts:safe,resolve,reject,current,readyAt:performance.now()+coalesce};

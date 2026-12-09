@@ -63,7 +63,7 @@ BEGIN
  PERFORM pg_advisory_xact_lock(hashtextextended('frt-catalog-route-v1',0));
  old:=frt_publish_api.route_snapshot();
  IF old->>'project_ref'=target_project AND old->>'generation'=target_generation AND old->>'sha256'=target_sha THEN RETURN old; END IF;
- IF old IS NULL OR old->>'generation' IS DISTINCT FROM expected_generation OR old->>'project_ref'=target_project OR left(target_generation,14)<=old->>'batch' THEN RAISE EXCEPTION 'route changed or target not newer'; END IF;
+ IF old IS NULL OR old->>'generation' IS DISTINCT FROM expected_generation OR old->>'project_ref'=target_project OR (left(target_generation,14)<old->>'batch' OR target_generation=old->>'generation') THEN RAISE EXCEPTION 'route changed or target older/conflicting'; END IF;
  -- DB16 already received an authenticated finish receipt. Switch now.
  INSERT INTO frt_publish_api."FRT_catalog_route"(singleton,project_ref,generation,batch,sha256)
  VALUES(true,target_project,target_generation,left(target_generation,14),target_sha)
@@ -82,7 +82,7 @@ BEGIN
  token:=coalesce(current_setting('request.headers',true),'{}')::jsonb->>'x-fr-workflow-token';
  c:=frt_publish_api.github_claims(token,'retire');
  IF c IS NULL THEN PERFORM set_config('response.status','401',true);RETURN jsonb_build_object('error','invalid_workflow_token');END IF;
- IF coalesce(old_generation,'') !~ '^[0-9]{14}_[a-f0-9]{16}$' OR coalesce(new_generation,'') !~ '^[0-9]{14}_[a-f0-9]{16}$' OR coalesce(old_sha,'') !~ '^[a-f0-9]{64}$' OR coalesce(new_sha,'') !~ '^[a-f0-9]{64}$' OR left(old_generation,14)>=left(new_generation,14) THEN RAISE EXCEPTION 'invalid retirement identity'; END IF;
+ IF coalesce(old_generation,'') !~ '^[0-9]{14}_[a-f0-9]{16}$' OR coalesce(new_generation,'') !~ '^[0-9]{14}_[a-f0-9]{16}$' OR coalesce(old_sha,'') !~ '^[a-f0-9]{64}$' OR coalesce(new_sha,'') !~ '^[a-f0-9]{64}$' OR (left(old_generation,14)>left(new_generation,14) OR old_generation=new_generation) THEN RAISE EXCEPTION 'invalid retirement identity'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('frt-catalog-publication-v1',0));
  route:=frt_publish_api.catalog_peer_rpc('fanffwnhkxpfhttylntw','frt_catalog_route_rpc','{}'::jsonb);
  IF route->>'mode' IS DISTINCT FROM 'dual-v1' OR route->>'project_ref' IS NULL OR route->>'project_ref'='fanffwnhkxpfhttylntw' OR route->>'generation' IS DISTINCT FROM new_generation OR route->>'sha256' IS DISTINCT FROM new_sha THEN RAISE EXCEPTION 'active route does not authorize local retirement'; END IF;
