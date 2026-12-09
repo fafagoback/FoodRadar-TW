@@ -207,6 +207,9 @@ def main():
     edit(web/"app.js", "function showDatabaseUnavailable(error, gridId) {", "function showDatabaseUnavailable(error, gridId) {\n  if (!hasDashboardSnapshot()) frtShowDataNotice('error', error);")
     edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) return false;")
     # The common FR app already passes locationFilter to all five catalog queries.
+    edit(web/"app.js", "      latest_batch_formatted: meta.latest_processed_at || formatBatchDate(meta.latest_batch),", "      latest_batch_formatted: meta.latest_processed_at || formatBatchDate(meta.latest_batch),\n      discovery_started_at: meta.discovery_started_at || null,")
+    edit(web/"app.js", "function updateStatsUI(stats) {", "function formatDiscoveryUpdateTime(value) {\n  if (!value || !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$/.test(String(value))) return '更新時間尚未記錄';\n  const date = new Date(value);\n  if (Number.isNaN(date.getTime())) return '更新時間尚未記錄';\n  const formatter = new Intl.DateTimeFormat('en-US', {\n    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',\n    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'\n  });\n  const parts = Object.fromEntries(formatter.formatToParts(date).map(({type, value}) => [type, value]));\n  return `更新至${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;\n}\n\nfunction updateStatsUI(stats) {")
+    edit(web/"app.js", "  document.getElementById('batch-time-text').textContent = formatDisplayBatchTime(stats.latest_batch_formatted || stats.latest_batch);", "  document.getElementById('batch-time-text').textContent = stats.intelligence_unavailable ? '資料載入失敗' : formatDiscoveryUpdateTime(stats.discovery_started_at);")
     edit(web/"app.js", "  initEventListeners();\n  if (frtHasLocation()", "  initEventListeners();\n  initFRTLocation();\n  if (frtHasLocation()")
     edit(web/"app.js", "client.metadata(), client.fastSummary()", "client.metadata(APP_STATE.locationFilter), client.fastSummary(APP_STATE.locationFilter)")
     # The shared HTML already loads frt-location.js before app.js.
@@ -277,6 +280,7 @@ export async function fastSummary(location){return (await scopedOverview(locatio
     sys.path.insert(0,str(ROOT/"scripts"))
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
+    edit(web/"app.js", "  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    window.location.reload();\n  });", "  // Never leave an old batch timestamp visible during refresh or BFCache restore.\n  const clearUpdateTime = () => {\n    const el = document.getElementById('batch-time-text');\n    if (el) el.textContent = '讀取中…';\n  };\n  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    clearUpdateTime();\n    window.location.reload();\n  });\n  window.addEventListener('pagehide', clearUpdateTime);\n  window.addEventListener('pageshow', event => {\n    if (!event.persisted) return;\n    clearUpdateTime();\n    window.location.reload();\n  });")
     edit(web/"app.js", "  initFRTLocation();\n", "  try { initFRTLocation(); } finally { if(typeof frtFinishLocationStartup==='function')frtFinishLocationStartup(); }\n")
     # Copy the rendered table, never the prior in-memory discount result.
     app_path=web/"app.js"
