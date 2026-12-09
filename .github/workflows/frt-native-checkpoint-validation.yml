@@ -1,0 +1,40 @@
+name: FRT｜Native 失敗接續驗收
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/frt-native-checkpoint-validation.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 準備固定版本核心
+        run: |
+          python3 frt/bootstrap.py
+          python3 -m pip install -r requirements.txt
+      - name: 驗證原生資料檔案、完整性及竄改拒絕
+        run: python frt/tests/test_direct_db16.py DirectDB16Tests.test_state_and_serving_parity
+      - name: 驗證 SQL 分包及發布入口
+        run: |
+          python frt/tests/test_prepared_sql_artifact.py
+          python frt/tests/test_resume_db16_gate.py
+          python -m py_compile frt/sql-serving/native_checkpoint.py frt/sql-serving/release.py
+          python - <<'PY'
+          import yaml
+          w=yaml.load(open('.github/workflows/crawl.yml'),Loader=yaml.BaseLoader)
+          steps=w['jobs']['db_merge']['steps']
+          assert 'resume_native' in w['on']['workflow_dispatch']['inputs']['mode']['options']
+          p=next(i for i,s in enumerate(steps) if s.get('id')=='prepare_sql')
+          u=next(i for i,s in enumerate(steps) if s.get('id')=='persist_sql')
+          c=next(i for i,s in enumerate(steps) if s.get('with',{}).get('name')=='frt-native-checkpoint' and s.get('uses','').startswith('actions/upload-artifact'))
+          assert p<u<c
+          assert 'failure()' in steps[c]['if'] and 'steps.persist_sql.outcome' in steps[c]['if']
+          print('FRT_NATIVE_RECOVERY_GATES_PASS')
+          PY
