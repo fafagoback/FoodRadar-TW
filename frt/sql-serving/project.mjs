@@ -46,14 +46,12 @@ const geos=new Map(geo.map(g=>[g[0],g]));
 if(geos.size!==meta.counts.stores||delivery.source.batch_id!==meta.batch)throw Error('Scope inventory mismatch');
 const {points,memberships,triangles}=deliveryProjection(delivery.points,seedRegions,idx,P.leb128Decode,geos,P.distance);
 console.log('FRT_DELIVERY_TRIANGLES',triangles.length);
-const routes=[];
-for(const [kind,items] of [['header',manifest.headers],['product',manifest.products]])for(const [key,ids,flags] of items)routes.push([key,kind,ids,flags??0]);
 const samples=[[25.033,121.5654,5],[25.0478,121.517,1],[24.1477,120.6736,5],[22.6273,120.3014,5],[23.991,121.611,5],[23.002,120.227,3]];
 const cases=samples.map(([latitude,longitude,radiusKm])=>{
   const scope=resolveFRTScope(geos,points,memberships,{enabled:true,latitude,longitude,radiusKm},P.distance,triangles);
   return {latitude,longitude,radiusKm,nearby:[...scope.nearby].sort((a,b)=>a-b),observed:[...scope.observed].sort((a,b)=>a-b),ids:scope.ids,products:0,promos:0,deals:0,newProducts:0,priceTop:[]};
 });
-fs.writeFileSync(path.join(out,'geo.json'),JSON.stringify({geo:geo.map(g=>g.slice(0,13)),points:points.map(([id,lat,lon])=>[id,lat,lon,memberships.get(id)]),triangles,routes,source:delivery.source}));
+fs.writeFileSync(path.join(out,'geo.json'),JSON.stringify({geo:geo.map(g=>g.slice(0,13)),points:points.map(([id,lat,lon])=>[id,lat,lon,memberships.get(id)]),triangles,source:delivery.source}));
 const prices=new Map((direct?table.relational_prices:sql.prepare('SELECT id,effective_cents FROM relational_prices').all()).map(p=>[Number(p.id),Number(p.effective_cents)]));
 const plainDictionary=raw&&sourceManifest.dictionary_codec==='plain-text-msgpack-v1';
 const cjk=plainDictionary?null:payload('dictionary','__cjk');

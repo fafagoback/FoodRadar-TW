@@ -151,7 +151,6 @@ class DirectDB16Tests(unittest.TestCase):
                         other=root/'raw-projection'/path.name
                         if path.name=='geo.json':
                             a_geo,b_geo=json.loads(path.read_text()),json.loads(other.read_text())
-                            a_geo.pop('routes');b_geo.pop('routes')
                             self.assertEqual(a_geo,b_geo)
                         elif path.name=='search.jsonl':
                             self.assertEqual(list(map(json.loads,path.read_text().splitlines())),list(map(json.loads,other.read_text().splitlines())))

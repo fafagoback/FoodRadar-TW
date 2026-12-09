@@ -1,4 +1,4 @@
-name: FRT｜配送格式與 SQL 完整驗收後接續
+name: FRT｜配送格式、發布身份與 SQL 驗收後接續
 on:
   push:
     branches: [main]
