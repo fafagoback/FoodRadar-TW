@@ -12,7 +12,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify-and-resume:
-    if: ${{ contains(github.event.head_commit.added, '.github/workflows/frt-recover-48262855632.yml') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -32,4 +31,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          test -f .github/workflows/frt-recover-48262855632.yml
           gh workflow run crawl.yml --ref main -f mode=resume_db16 -f source_run_id=48262855632 -f crawl_after_recovery=false
