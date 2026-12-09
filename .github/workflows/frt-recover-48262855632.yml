@@ -1,0 +1,35 @@
+name: FRT｜驗證修正並接續 48262855632
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/frt-recover-48262855632.yml'
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: frt-recover-48262855632
+  cancel-in-progress: false
+jobs:
+  verify-and-resume:
+    if: ${{ contains(github.event.head_commit.added, '.github/workflows/frt-recover-48262855632.yml') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 驗證原始設定及網格
+        run: node frt/tests/scope_regression.mjs
+      - name: 驗證 FR bootstrap 後設定及網格
+        run: |
+          python3 frt/bootstrap.py
+          node frt/sql-serving/seed_mesh.mjs
+          node frt/tests/scope_regression.mjs
+          node --check frt/sql-serving/project.mjs
+      - name: 接續既有 DB16（不重新爬取）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run crawl.yml --ref main -f mode=resume_db16 -f source_run_id=48262855632 -f crawl_after_recovery=false
