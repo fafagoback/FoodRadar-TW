@@ -86,7 +86,15 @@ def rows_for(src,out,*,serialized=False):
                     yield d
                 if t=='relational_meta':
                     triangles=geo['triangles']
-                    points={p[0]:(p[1],p[2]) for p in geo['points']}
+                    points={}
+                    for point_id,lat,lon,store_ids in geo['points']:
+                        if (type(point_id) is not int or not 0<point_id<=2147483647 or point_id in points
+                            or type(lat) not in (int,float) or type(lon) not in (int,float)
+                            or not -90<=lat<=90 or not -180<=lon<=180
+                            or not isinstance(store_ids,list) or any(type(i) is not int or i not in geo_by_id for i in store_ids)
+                            or store_ids!=sorted(set(store_ids))):
+                            raise ValueError('Invalid normalized delivery row '+str(point_id))
+                        points[point_id]=(lat,lon)
                     if not isinstance(triangles,list) or len(points)!=len(geo['points']):
                         raise ValueError('Invalid delivery triangle inventory')
                     prev=None

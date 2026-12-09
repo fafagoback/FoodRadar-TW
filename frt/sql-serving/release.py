@@ -10,7 +10,7 @@ from price_retention import retention_cutoff
 from datetime import datetime
 from huggingface_hub import HfApi,CommitOperationAdd,hf_hub_download
 from native import build_native
-from fr_db.serving_delivery import delivery_for_plan
+from validate_delivery import verified_delivery
 from urllib.request import Request,urlopen
 CFG=json.loads((ROOT/"config.json").read_text())
 REPO=CFG["hf_repo_id"]
@@ -30,6 +30,7 @@ def release(verified,plan,directory,prepare_only=False):
         os.link(verified/"state"/n,sd/n)
     index=read_index((sd/"stores.index.json.zst").read_bytes())
     worker_report=json.loads((verified/"report.json").read_text())
+    roster=verified_delivery(plan)
     state=StateCollection(verified/"state",plan)
     try:
         if state.meta.get("latest_batch")!=plan["batch_id"] or state.meta.get("price_history_cutoff")!=retention_cutoff(datetime.fromisoformat(plan["retention_at"])):
@@ -39,7 +40,9 @@ def release(verified,plan,directory,prepare_only=False):
         # Build the SQL serving representation once, directly from the worker collection.
         with tempfile.TemporaryDirectory(prefix="frt-native-") as tmp:
             native=Path(tmp)/"rows"
-            report=build_native(state,native,delivery_for_plan(plan))
+            report=build_native(state,native,roster)
+            del roster
+            print('FRT_NATIVE_BUILD_COMPLETE',report['counts']['stores'],report['counts']['searchable_links'],flush=True)
             if report["batch"]!=plan["batch_id"] or report["counts"]["stores"]!=packed["stores"]:raise ValueError("Native inventory mismatch")
             state.close();state=None
             batch=report["batch"];sha=report["sha256"];gen=batch+"_"+sha[:16]

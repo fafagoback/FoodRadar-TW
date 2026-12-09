@@ -1,4 +1,5 @@
 """Compare DB16 direct State to the old SQLite path without contacting SB/HF."""
+import csv
 import hashlib
 import json
 import os
@@ -31,6 +32,12 @@ BATCHES = ["20261124133219", "20261125133219"]
 NOW = "2026-11-25T13:32:19+08:00"
 IDS = ["ffffffff-ffff-4fff-8fff-ffffffffffff", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"]
 PID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+
+def production_points(ids):
+    cfg=json.loads((ROOT/'config.json').read_text())
+    with (ROOT/cfg['scan_points_csv']).open(encoding='utf-8',newline='') as f:
+        return [[row['id'],float(row['latitude']),float(row['longitude']),sorted(ids)] for row in csv.DictReader(f)]
 
 
 def fixture(root,ids=IDS,preprocessed=False):
@@ -107,7 +114,7 @@ class DirectDB16Tests(unittest.TestCase):
                 source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
                         "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
                 roster={"format":"delivery-roster-v1","source":source,
-                        "points":[["p",25.03,121.56,sorted(IDS)]]}
+                        "points":production_points(IDS)}
                 roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
                                    separators=(",",":"),allow_nan=False).encode()).hexdigest()
                 aa,bb=root/"old-rows",root/"new-rows"
@@ -159,6 +166,14 @@ class DirectDB16Tests(unittest.TestCase):
                             actual=[row for path in sorted((spool/table).glob('*.json')) for row in json.loads(path.read_text())]
                             self.assertEqual(expected,actual,table)
                     self.assertEqual(prepared[0],prepared[1], 'identical SQL generation and upload chunk hashes')
+                    if os.environ.get('FRT_TEST_POSTGRES')=='1':
+                        from measure_capacity import measure
+                        from publish import publish
+                        gen,manifest=prepared[1]
+                        measured=measure(gen,manifest,root/'raw-projection'/'spool',
+                            {'version_num':'170006','block_size':'8192','toast':'pglz','encoding':'UTF8','locale':'en-US','provider':'i'},publish,inline=True)
+                        self.assertTrue(measured['validated'])
+                        print('FRT_END_TO_END_POSTGRES_PASS',flush=True)
                 bad=bb/'dictionary.bin'
                 blob=bad.read_bytes();bad.write_bytes(bytes([blob[0]^1])+blob[1:])
                 with self.assertRaisesRegex(ValueError,'Binary payload identity mismatch'):
@@ -219,7 +234,7 @@ class DirectDB16Tests(unittest.TestCase):
                 source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
                         "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
                 roster={"format":"delivery-roster-v1","source":source,
-                        "points":[["p",25.03,121.56,sorted(IDS)]]}
+                        "points":production_points(IDS)}
                 roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
                     separators=(",",":"),allow_nan=False).encode()).hexdigest()
                 build_native(a,root/'a',roster);build_native(b,root/'b',roster)
@@ -326,7 +341,7 @@ class DirectDB16Tests(unittest.TestCase):
                 source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
                         "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
                 roster={"format":"delivery-roster-v1","source":source,
-                        "points":[["p",25.03,121.56,sorted(ids)]]}
+                        "points":production_points(ids)}
                 roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
                                    separators=(",",":"),allow_nan=False).encode()).hexdigest()
                 old,new=root/'old',root/'new'

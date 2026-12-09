@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {loadFRTSeed,validatedFRTTriangles,preflightFRTSeed} from '../sql-serving/seed_mesh.mjs';
+import {loadFRTSeed,validatedFRTTriangles,preflightFRTSeed,normalizeFRTPointId,deliveryProjection} from '../sql-serving/seed_mesh.mjs';
 import {resolveFRTScope,buildFRTTriangles,parseFRTRegions,findFRTTriangle} from '../sql-serving/scope.mjs';
 const distance=(a,b,c,d)=>12742*Math.asin(Math.min(1,Math.sqrt(Math.sin((c-a)*Math.PI/360)**2+Math.cos(a*Math.PI/180)*Math.cos(c*Math.PI/180)*Math.sin((d-b)*Math.PI/360)**2)));
 const points=[[10,25.023,121.5554],[11,25.023,121.5754],[12,25.045,121.5654],[13,25.15,121.5654]];
@@ -21,6 +21,16 @@ assert.throws(()=>resolveFRTScope(geos,points,m,{...loc,radiusKm:6},distance,tri
 const {config,regions:seeds}=loadFRTSeed();
 const actual=[...seeds].map(([id,p])=>[id,p.lat,p.lon]);
 const real=validatedFRTTriangles(actual,seeds,distance);
+assert.deepEqual(validatedFRTTriangles(actual.map(p=>[String(p[0]),...p.slice(1)]),seeds,distance),real);
+for(const invalid of ['', '001', '1e2', ' 10', 'p', null, true, 1.1, 2147483648])assert.throws(()=>normalizeFRTPointId(invalid),/Invalid FRT delivery point ID/);
+const production=actual.map(([id,lat,lon])=>[String(id),lat,lon,'delivery:'+Math.floor(id/16)]);
+const blocks=new Map();for(const [id,,,key] of production){if(!blocks.has(key))blocks.set(key,[]);blocks.get(key).push([id,1,new Uint8Array([1])]);}
+const projected=deliveryProjection(production,seeds,k=>blocks.get(k),b=>Array.from(b),geos,distance);
+assert.deepEqual(projected.triangles,real);assert.equal(projected.memberships.size,seeds.size);
+assert(projected.points.every(p=>typeof p[0]==='number'&&projected.memberships.get(p[0])[0]===1));
+const key=production[0][3],saved=blocks.get(key);blocks.set(key,saved.slice(1));
+assert.throws(()=>deliveryProjection(production,seeds,k=>blocks.get(k),b=>Array.from(b),geos,distance),/Missing delivery memberships/);
+blocks.set(key,saved);assert.throws(()=>deliveryProjection(production,seeds,k=>blocks.get(k),()=>[0],geos,distance),/Invalid store delta/);
 assert.throws(()=>validatedFRTTriangles(actual.slice(1),seeds,distance),/Incomplete/);
 assert.throws(()=>validatedFRTTriangles([[actual[0][0],NaN,actual[0][2]],...actual.slice(1)],seeds,distance),/Invalid/);
 assert.throws(()=>validatedFRTTriangles([actual[1],...actual.slice(1)],seeds,distance),/duplicate/);

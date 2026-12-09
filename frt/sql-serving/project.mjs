@@ -21,7 +21,7 @@ const meta=Object.fromEntries((direct?table.relational_meta:sql.prepare('SELECT 
 const {v10Primitives:P}=await import(pathToFileURL(path.join(core,'web','sqlite-catalog.js')));
 const {decodeV10Block}=await import(pathToFileURL(path.join(core,'web','catalog-v10-engine.js')));
 const {resolveFRTScope}=await import('./scope.mjs');
-const {loadFRTSeed,validatedFRTTriangles}=await import('./seed_mesh.mjs');
+const {loadFRTSeed,deliveryProjection}=await import('./seed_mesh.mjs');
 const {regions:seedRegions}=loadFRTSeed();
 const {decode:decodeMessagePack}=await import(pathToFileURL(path.join(core,'web','vendor','catalog-codecs.mjs')));
 const binaryFiles=raw?Object.fromEntries(['dictionary','relational_frontend_index'].map(t=>{
@@ -44,23 +44,16 @@ const idx=k=>payload('relational_frontend_index',k);
 const geo=idx('geo_stores'),manifest=idx('geo_manifest'),delivery=idx('delivery_points');
 const geos=new Map(geo.map(g=>[g[0],g]));
 if(geos.size!==meta.counts.stores||delivery.source.batch_id!==meta.batch)throw Error('Scope inventory mismatch');
-const memberships=new Map();
-for(const key of new Set(delivery.points.map(p=>p[3])))for(const [id,n,b] of idx(key)){
-  let prev=0;const ids=P.leb128Decode(new Uint8Array(b),n).map(v=>prev+=v);
-  if(memberships.has(id)||ids.some(x=>!geos.has(x)))throw Error('Invalid delivery membership');
-  memberships.set(id,ids);
-}
-if(memberships.size!==delivery.points.length)throw Error('Delivery coverage mismatch');
-const triangles=validatedFRTTriangles(delivery.points,seedRegions,P.distance);
+const {points,memberships,triangles}=deliveryProjection(delivery.points,seedRegions,idx,P.leb128Decode,geos,P.distance);
 console.log('FRT_DELIVERY_TRIANGLES',triangles.length);
 const routes=[];
 for(const [kind,items] of [['header',manifest.headers],['product',manifest.products]])for(const [key,ids,flags] of items)routes.push([key,kind,ids,flags??0]);
 const samples=[[25.033,121.5654,5],[25.0478,121.517,1],[24.1477,120.6736,5],[22.6273,120.3014,5],[23.991,121.611,5],[23.002,120.227,3]];
 const cases=samples.map(([latitude,longitude,radiusKm])=>{
-  const scope=resolveFRTScope(geos,delivery.points,memberships,{enabled:true,latitude,longitude,radiusKm},P.distance,triangles);
+  const scope=resolveFRTScope(geos,points,memberships,{enabled:true,latitude,longitude,radiusKm},P.distance,triangles);
   return {latitude,longitude,radiusKm,nearby:[...scope.nearby].sort((a,b)=>a-b),observed:[...scope.observed].sort((a,b)=>a-b),ids:scope.ids,products:0,promos:0,deals:0,newProducts:0,priceTop:[]};
 });
-fs.writeFileSync(path.join(out,'geo.json'),JSON.stringify({geo:geo.map(g=>g.slice(0,13)),points:delivery.points.map(([id,lat,lon])=>[id,lat,lon,memberships.get(id)]),triangles,routes,source:delivery.source}));
+fs.writeFileSync(path.join(out,'geo.json'),JSON.stringify({geo:geo.map(g=>g.slice(0,13)),points:points.map(([id,lat,lon])=>[id,lat,lon,memberships.get(id)]),triangles,routes,source:delivery.source}));
 const prices=new Map((direct?table.relational_prices:sql.prepare('SELECT id,effective_cents FROM relational_prices').all()).map(p=>[Number(p.id),Number(p.effective_cents)]));
 const plainDictionary=raw&&sourceManifest.dictionary_codec==='plain-text-msgpack-v1';
 const cjk=plainDictionary?null:payload('dictionary','__cjk');
