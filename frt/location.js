@@ -110,7 +110,11 @@ function initFRTLocation(){
     setManual(false);
   }
   const {saved,location}=prefix==='frt'?frtStartupLocation:frtReadStoredLocation(prefix);
-  remember.checked=Boolean(saved);
+  // Default to remembering location; respect any explicit opt-out on future visits.
+  const rememberKey=prefix+'-remember-location-v1';
+  let preference=null;
+  try{preference=localStorage.getItem(rememberKey);}catch{}
+  remember.checked=preference==='false'?false:true;
   if(location)APP_STATE.locationFilter=location;
   function saveLocation(f){
     try{sessionStorage.setItem(tabKey,JSON.stringify(f));}catch{}
@@ -120,6 +124,7 @@ function initFRTLocation(){
     }catch{}
   }
   remember.addEventListener('change',()=>{
+    try{localStorage.setItem(rememberKey,String(remember.checked));}catch{}
     if(frtHasLocation())saveLocation(APP_STATE.locationFilter);
     else if(!remember.checked){try{localStorage.removeItem(key);}catch{}}
   });
