@@ -80,3 +80,5 @@ Run 48019569740：本機 PostgreSQL 全量 FRT 268,697,600 bytes、86,897 家、
 - 超過期限後重新觀測到的店家或商品，先清除過期身分再套用新資料，因此重新建立上架時間，不會繼承過期價格。以各批次觀測時間處理歷史接續，最後再以共同 retention_at 清理。
 - 沿用 DB16 既有 removed_inactive_stores、removed_inactive_products 與 retired_observations 計數（欄名相容，現在也含過期 active 身分）。沒有新增排程或工作池統計。FR 不受此 FRT 專用 adapter 影響。
 - 回歸測試：`python frt/bootstrap.py` 後執行 `python frt/tests/test_entity_retention.py`。
+
+- 爬蟲請求間隔恢復 0.18～0.30 秒（保留 FIFO 與 429 冷卻）。每輪中央伺服器預留最後 20 分鐘收尾，停止派發新任務、工作機各自提交一包成果；已關閉或交接中的輪次禁止補機。FRT 最多四輪（約 22 小時爬取上限，不含復原/啟動），接手前核對已提交成果；若仍有未完成任務，停止發布，保留現行網站及已上傳成果。十分鐘統計與取消週期完整備份維持原設定。

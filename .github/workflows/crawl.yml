@@ -285,7 +285,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@5493fd5ef41a5bafc5dcd02cce84e9eab18cc028
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2357727151039c328bc617cb1a703b1c4ee603d
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -383,7 +383,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@5493fd5ef41a5bafc5dcd02cce84e9eab18cc028
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2357727151039c328bc617cb1a703b1c4ee603d
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -391,10 +391,206 @@ jobs:
       resume_run: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
       epoch: ${{ needs.discover_once.outputs.epoch }}
 
+  crawl_recovery_plan_2:
+    name: 爬蟲工作池復原 2｜僅接手尚未完成店家
+    needs: [discover_once, crawl_recovery_plan, crawl_recovery_coordinator, crawl_recovery_workers]
+    if: ${{ !cancelled() && needs.crawl_recovery_plan.result == 'success' && needs.crawl_recovery_plan.outputs.active == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      active: ${{ steps.check.outputs.active }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
+      - name: 準備 Python 執行環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安裝所需套件
+        run: pip install -r requirements-crawl.txt
+      - name: 取得前一輪最後可用快照
+        run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 1
+      - name: 核對已上傳成果並安全重分配未完成店家
+        id: check
+        env:
+          PYTHONPATH: src
+        run: python -m runner_pool.recovery_plan --phase crawl --pool data/pool.sqlite
+      - name: 保存復原工作池（包含已全部復原的情況）
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-runner-pool-crawl-a${{ github.run_attempt }}-w2-seed
+          path: data/pool.sqlite
+          retention-days: 7
+          if-no-files-found: error
+
+  crawl_recovery_coordinator_2:
+    name: 接手2 爬蟲 工作池中央伺服器 00
+    needs: [discover_once, crawl_recovery_plan_2]
+    if: ${{ !cancelled() && needs.crawl_recovery_plan_2.result == 'success' && needs.crawl_recovery_plan_2.outputs.active == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FR_RUNNER_POOL_FILE: data/pool.sqlite
+      FR_CRAWL_WAVE: '2'
+      FR_RUNNER_POOL_PREPARED: '1'
+      FR_RUNNER_POOL_JOB_PREFIX: '接手2 爬蟲工作機 '
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATIONS: '16'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
+      - name: 準備 Python 執行環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安裝所需套件
+        run: pip install -r requirements-crawl.txt
+      - name: 取得本 Run 最新可復原工作池快照
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 2
+      - name: 準備端點及備份 Artifact 傳輸
+        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
+      - name: 執行本機 SQLite 動態工作池
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: pool-crawl
+          index: 0
+
+  crawl_recovery_workers_2:
+    name: "接手2 爬蟲工作機 ${{ matrix.worker }}"
+    needs: [discover_once, crawl_recovery_plan_2]
+    if: ${{ !cancelled() && needs.crawl_recovery_plan_2.result == 'success' && needs.crawl_recovery_plan_2.outputs.active == 'true' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix: ${{ fromJSON(needs.discover_once.outputs.matrix) }}
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2357727151039c328bc617cb1a703b1c4ee603d
+    with:
+      phase: crawl
+      index: ${{ matrix.shard }}
+      wave: 2
+      resume_run: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
+      epoch: ${{ needs.discover_once.outputs.epoch }}
+
+  crawl_recovery_plan_3:
+    name: 爬蟲工作池復原 3｜僅接手尚未完成店家
+    needs: [discover_once, crawl_recovery_plan_2, crawl_recovery_coordinator_2, crawl_recovery_workers_2]
+    if: ${{ !cancelled() && needs.crawl_recovery_plan_2.result == 'success' && needs.crawl_recovery_plan_2.outputs.active == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      active: ${{ steps.check.outputs.active }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
+      - name: 準備 Python 執行環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安裝所需套件
+        run: pip install -r requirements-crawl.txt
+      - name: 取得前一輪最後可用快照
+        run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 2
+      - name: 核對已上傳成果並安全重分配未完成店家
+        id: check
+        env:
+          PYTHONPATH: src
+        run: python -m runner_pool.recovery_plan --phase crawl --pool data/pool.sqlite
+      - name: 保存復原工作池（包含已全部復原的情況）
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-runner-pool-crawl-a${{ github.run_attempt }}-w3-seed
+          path: data/pool.sqlite
+          retention-days: 7
+          if-no-files-found: error
+
+  crawl_recovery_coordinator_3:
+    name: 接手3 爬蟲 工作池中央伺服器 00
+    needs: [discover_once, crawl_recovery_plan_3]
+    if: ${{ !cancelled() && needs.crawl_recovery_plan_3.result == 'success' && needs.crawl_recovery_plan_3.outputs.active == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FR_RUNNER_POOL_FILE: data/pool.sqlite
+      FR_CRAWL_WAVE: '3'
+      FR_RUNNER_POOL_PREPARED: '1'
+      FR_RUNNER_POOL_JOB_PREFIX: '接手3 爬蟲工作機 '
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATIONS: '16'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
+      - name: 準備 Python 執行環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安裝所需套件
+        run: pip install -r requirements-crawl.txt
+      - name: 取得本 Run 最新可復原工作池快照
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 3
+      - name: 準備端點及備份 Artifact 傳輸
+        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
+      - name: 執行本機 SQLite 動態工作池
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: pool-crawl
+          index: 0
+
+  crawl_recovery_workers_3:
+    name: "接手3 爬蟲工作機 ${{ matrix.worker }}"
+    needs: [discover_once, crawl_recovery_plan_3]
+    if: ${{ !cancelled() && needs.crawl_recovery_plan_3.result == 'success' && needs.crawl_recovery_plan_3.outputs.active == 'true' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix: ${{ fromJSON(needs.discover_once.outputs.matrix) }}
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2357727151039c328bc617cb1a703b1c4ee603d
+    with:
+      phase: crawl
+      index: ${{ matrix.shard }}
+      wave: 3
+      resume_run: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
+      epoch: ${{ needs.discover_once.outputs.epoch }}
+
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
-    needs: [discover_once, crawl_shard, crawl_coordinator, crawl_recovery_plan, crawl_recovery_coordinator, crawl_recovery_workers]
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || needs.crawl_recovery_plan.result == 'success') }}
+    needs: [discover_once, crawl_shard, crawl_coordinator, crawl_recovery_plan, crawl_recovery_coordinator, crawl_recovery_workers, crawl_recovery_plan_2, crawl_recovery_coordinator_2, crawl_recovery_workers_2, crawl_recovery_plan_3, crawl_recovery_coordinator_3, crawl_recovery_workers_3]
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || (needs.crawl_recovery_plan.result == 'success' && (needs.crawl_recovery_plan_2.result == 'success' || needs.crawl_recovery_plan_2.result == 'skipped') && (needs.crawl_recovery_plan_3.result == 'success' || needs.crawl_recovery_plan_3.result == 'skipped'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     concurrency:
@@ -436,11 +632,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --source-run "${FR_POOL_RESUME_RUN:-$GITHUB_RUN_ID}"
       - name: 最終核對已上傳但尚未確認的爬蟲成果
+        id: crawl_final_reconcile
         if: ${{ steps.original_raw.outputs.found != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PYTHONPATH: src
         run: python -m runner_pool.recovery_plan --phase crawl --pool data/pool.sqlite
+      - name: 四輪仍有未完成任務則停止本次發布
+        if: ${{ steps.original_raw.outputs.found != 'true' && inputs.mode != 'resume' && steps.crawl_final_reconcile.outputs.active == 'true' }}
+        run: |
+          echo "::error::四輪爬蟲仍有未完成任務，保留成果及現行網站，不發布不完整資料。"
+          exit 1
       - name: 串流驗證工作機 ZIP 並直接合併上傳 HF Raw
         if: ${{ steps.original_raw.outputs.found != 'true' }}
         env:
@@ -527,7 +729,7 @@ jobs:
 
   report:
     name: 彙整本次繁體中文爬蟲報告
-    needs: [discover_once, crawl_shard, crawl_recovery_workers, ingest]
+    needs: [discover_once, crawl_shard, crawl_recovery_workers, crawl_recovery_workers_2, crawl_recovery_workers_3, ingest]
     if: ${{ !cancelled() && needs.ingest.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -869,7 +1071,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@5493fd5ef41a5bafc5dcd02cce84e9eab18cc028
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2357727151039c328bc617cb1a703b1c4ee603d
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -980,7 +1182,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@5493fd5ef41a5bafc5dcd02cce84e9eab18cc028
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2357727151039c328bc617cb1a703b1c4ee603d
     with:
       phase: db
       index: ${{ matrix.index }}
