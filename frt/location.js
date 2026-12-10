@@ -74,7 +74,7 @@ function frtEndLoading(state,ok){
   const {button,label,status,seconds,controls}=state;
   const success=ok===true&&!window.__FR_LAST_LOAD_ERROR__;
   if(button){button.disabled=false;button.classList.remove('frt-refresh-running');button.removeAttribute('aria-busy');}
-  for(const [el,disabled] of controls)el.disabled=disabled;
+  for(const [el,disabled] of controls)el.disabled=el.id==='frt-geolocate'?el.getAttribute('aria-busy')==='true':disabled;
   if(label)label.textContent='更新資料';
   if(status){
     status.classList.remove('frt-loading-text');
@@ -156,11 +156,15 @@ function initFRTLocation(){
   function finishGeolocate(request){
     if(pendingGeolocate!==request)return false;
     pendingGeolocate=null;
-    locate.disabled=false;
+    clearTimeout(request.timer);
+    clearTimeout(request.waitTimer);
+    locate.removeAttribute('aria-busy');
+    locate.disabled=Boolean(frtLoading);
     return true;
   }
   async function apply(next){
-    if(changing||frtLoading||frtScopeRefresh||!next.enabled||!frtValidLocation(next.latitude,next.longitude,next.radiusKm))return;
+    if(!next.enabled||!frtValidLocation(next.latitude,next.longitude,next.radiusKm))return;
+    if(changing||frtLoading||frtScopeRefresh){feedback('資料正在讀取，請於讀取完成後再搜尋。');return;}
     changing=true;
     // A valid manual search takes priority over a still-pending browser location.
     if(pendingGeolocate)finishGeolocate(pendingGeolocate);
@@ -193,26 +197,68 @@ function initFRTLocation(){
     return false;
   }
   locate.addEventListener('click',()=>{
-    if(changing||frtLoading||!canLocateWithRadius())return;
-    if(!navigator.geolocation){feedback('此瀏覽器不支援定位，請手動輸入經緯度。');setManual(true);return;}
-    const request=Symbol();
+    if(pendingGeolocate||changing||frtLoading){feedback('資料正在讀取或定位中，請稍候。');return;}
+    if(!canLocateWithRadius())return;
+    if(window.isSecureContext===false||!navigator.geolocation){
+      feedback('此頁面無法使用定位，請以 HTTPS 網址在 Safari 或 Chrome 開啟，或手動輸入。');
+      setManual(true);return;
+    }
+    const request={timer:null,waitTimer:null,attempt:0};
     pendingGeolocate=request;
     locate.disabled=true;
+    locate.setAttribute('aria-busy','true');
     feedback('正在取得目前位置…');
-    navigator.geolocation.getCurrentPosition(position=>{
+    function fail(message){
       if(!finishGeolocate(request))return;
-      const a=Number(position.coords.latitude.toFixed(6));
-      const b=Number(position.coords.longitude.toFixed(6));
-      const r=frtParseDecimal(radius.value);
-      if(changing||frtLoading)return;
-      if(!canLocateWithRadius())return;
-      if(!frtValidLocation(a,b,r)){feedback('無法取得有效位置，請重試或手動輸入。');setManual(true);return;}
-      lat.value=a;lon.value=b;
-      apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
-    },error=>{
-      if(!finishGeolocate(request)||changing)return;
-      feedback(error.code===1?'定位權限未開啟，請允許瀏覽器存取位置，或手動輸入經緯度。':error.code===3?'定位逾時，請重新取得位置或手動輸入。':'目前無法取得位置，請確認定位服務已開啟，或手動輸入經緯度。');
       setManual(true);
-    },{enableHighAccuracy:false,timeout:15000,maximumAge:0});
+      feedback(message);
+    }
+    function searchWhenReady(a,b){
+      if(pendingGeolocate!==request)return;
+      if(changing||frtLoading||frtScopeRefresh){
+        feedback('已取得位置，等待目前資料讀取完成後自動搜尋。');
+        request.waitTimer=setTimeout(()=>searchWhenReady(a,b),150);
+        return;
+      }
+      const r=frtParseDecimal(radius.value);
+      if(!frtValidRadius(r)){
+        finishGeolocate(request);setManual(true);canLocateWithRadius();return;
+      }
+      if(!finishGeolocate(request))return;
+      apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
+    }
+    function acquire(highAccuracy){
+      const attempt=++request.attempt;
+      const current=()=>pendingGeolocate===request&&request.attempt===attempt;
+      try{
+        navigator.geolocation.getCurrentPosition(position=>{
+          if(!current())return;
+          const a=Number(Number(position.coords.latitude).toFixed(6));
+          const b=Number(Number(position.coords.longitude).toFixed(6));
+          if(!Number.isFinite(a)||Math.abs(a)>90||!Number.isFinite(b)||Math.abs(b)>180){
+            fail('手機回傳無效位置，請重新定位或手動輸入。');return;
+          }
+          lat.value=String(a);lon.value=String(b);
+          lat.removeAttribute('aria-invalid');lon.removeAttribute('aria-invalid');
+          clearTimeout(request.timer);
+          request.timer=setTimeout(()=>fail('已取得經緯度，但資料仍在讀取。請稍後按搜尋。'),45000);
+          searchWhenReady(a,b);
+        },error=>{
+          if(!current())return;
+          if(error.code===1){
+            fail('定位權限未開啟。iPhone 請至設定 → 隱私權與安全性 → 定位服務，並允許 Safari 網站使用位置。');
+          }else if(!highAccuracy&&(error.code===2||error.code===3)){
+            feedback('第一次定位未成功，正在重新定位…');
+            acquire(true);
+          }else{
+            fail(error.code===3?'定位逾時，請重新取得位置或手動輸入。':'手機暫時無法取得位置，請確認定位服務已開啟。');
+          }
+        },{enableHighAccuracy:highAccuracy,timeout:highAccuracy?20000:12000,maximumAge:0});
+      }catch(error){
+        if(current())fail('瀏覽器無法啟動定位，請檢查網站定位權限或改用 Safari 開啟。');
+      }
+    }
+    request.timer=setTimeout(()=>fail('尚未取得手機定位回應，請確認定位權限後再試。'),45000);
+    acquire(false);
   });
 }

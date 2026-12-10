@@ -47,6 +47,7 @@ async function main(){
   if(await page.locator('#frt-lat').inputValue()!==''||await page.locator('#frt-lon').inputValue()!=='')throw Error('Empty coordinates must not look prefilled');
   for(const field of ['#frt-lat','#frt-lon']){
     if(await page.locator(field).getAttribute('inputmode')!=='decimal')throw Error('Missing decimal keyboard '+field);
+    if(await page.locator(field).getAttribute('placeholder')!==null)throw Error('Coordinate inputs must have no placeholder '+field);
   }
   await page.locator('#frt-search-location').click();
   if(await page.locator('#frt-lat').getAttribute('aria-invalid')!=='true')throw Error('Missing latitude validation');
@@ -127,6 +128,32 @@ async function main(){
   await page.waitForFunction(()=>document.getElementById('frt-load-status')?.textContent==='讀取完成',null,{timeout:180000});
   if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Storage-blocked search reloaded document');
   if(await page.evaluate(()=>APP_STATE.locationFilter.latitude)!==25.034)throw Error('Storage-blocked coordinates were not applied');
+  // Isolate GPS callback handling from the real SQL acceptance above.
+  const gps=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'zh-TW'});
+  try{
+    await gps.goto(BASE+'?gps='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
+    await gps.evaluate(()=>{
+      window.__gpsCalls=[];window.__gpsSearches=[];
+      Object.defineProperty(navigator,'geolocation',{configurable:true,value:{getCurrentPosition(success,error,options){window.__gpsCalls.push({success,error,options});}}});
+      frtRefreshDashboardScope=async()=>{window.__gpsSearches.push({...APP_STATE.locationFilter});return true;};
+    });
+    await gps.locator('#frt-geolocate').click();
+    await gps.evaluate(()=>window.__gpsCalls[0].error({code:1}));
+    if(!(await gps.locator('#frt-location-status').textContent()).includes('定位權限未開啟'))throw Error('GPS permission error not visible');
+    await gps.locator('#frt-geolocate').click();
+    await gps.evaluate(()=>window.__gpsCalls[1].error({code:3}));
+    if(!(await gps.evaluate(()=>window.__gpsCalls[2].options.enableHighAccuracy)))throw Error('GPS timeout did not retry');
+    await gps.evaluate(()=>{
+      frtScopeRefresh=Promise.resolve();
+      window.__gpsCalls[2].success({coords:{latitude:25.033,longitude:121.5654}});
+    });
+    if(await gps.locator('#frt-lat').inputValue()!=='25.033'||await gps.locator('#frt-lon').inputValue()!=='121.5654')throw Error('GPS callback coordinates discarded during refresh');
+    await gps.evaluate(()=>{frtScopeRefresh=null;});
+    await gps.waitForFunction(()=>window.__gpsSearches.length===1);
+    if(!(await gps.evaluate(()=>window.__gpsSearches[0].latitude===25.033&&window.__gpsSearches[0].longitude===121.5654)))throw Error('GPS did not trigger coordinate search');
+    if(await gps.locator('#frt-geolocate').isDisabled())throw Error('GPS button stuck disabled');
+    console.log('FRT_GPS_CALLBACK_ACCEPTANCE=PASS');
+  }finally{await gps.close();}
   let routeFallback=null;
   // Real deployed website and actual SB data, with only the route endpoint
   // blocked in an isolated browser. No mocked SQL responses or database writes.

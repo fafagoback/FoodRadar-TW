@@ -258,8 +258,8 @@ def main():
     edit(html, 'id="frt-remember-location" type="checkbox"', 'id="frt-remember-location" type="checkbox" checked')
     # Explicit decimal keyboards and app-owned validation, without numeric placeholder ambiguity.
     edit(html, '<form id="frt-location-form">', '<form id="frt-location-form" novalidate>')
-    edit(html, 'id="frt-lat" type="number" step="any" min="-90" max="90" placeholder="25.0330"', 'id="frt-lat" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="next" placeholder="請輸入緯度" aria-describedby="frt-location-status"')
-    edit(html, 'id="frt-lon" type="number" step="any" min="-180" max="180" placeholder="121.5654"', 'id="frt-lon" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="請輸入經度" aria-describedby="frt-location-status"')
+    edit(html, 'id="frt-lat" type="number" step="any" min="-90" max="90" placeholder="25.0330"', 'id="frt-lat" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="next" aria-describedby="frt-location-status"')
+    edit(html, 'id="frt-lon" type="number" step="any" min="-180" max="180" placeholder="121.5654"', 'id="frt-lon" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-describedby="frt-location-status"')
     # The global search header button is sticky; reveal the field even from
     # the bottom of a long result list, without forcing a phone's keyboard.
     edit(html, "  document.getElementById('btn-global-search')?.addEventListener('click',()=>switchTab('tab-global-search'));",
@@ -992,7 +992,6 @@ html.dark{--frt-deal-stripe:#202323;--frt-deal-divider:#717773}
 """)
     with (web/"style.css").open("a", encoding="utf-8") as style:
         style.write(r"""
-#frt-manual input::placeholder{color:var(--swiss-muted);opacity:.8;font-size:14px}
 #frt-location-form input[aria-invalid="true"]{border:2px solid var(--swiss-red)!important}
 #frt-location-status{display:block;flex:0 0 100%;width:100%;text-align:center;line-height:1.5}
 #frt-location-status:empty{display:none}
