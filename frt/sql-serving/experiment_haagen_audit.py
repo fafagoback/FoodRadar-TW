@@ -1,14 +1,26 @@
 """Reproduce exact #372 search_offer IDs in staging order, then audit real Haagen-Dazs rows."""
-import pathlib,sys,json,collections,re
+import pathlib,sys,json,collections,re,unicodedata
 from experiment_global_normalization import rows,bits,load_prepared
-from experiment_field_normalization import typed_search_arrays,OTHER
+from experiment_field_normalization import typed_search_arrays,OTHER,keyed,decode
 spool=pathlib.Path(sys.argv[1])
 gen,manifest=load_prepared(spool)
 names={}
-for r in rows(spool,"FRT_search_text"):
-    if r["kind"]==0:
-        for j,v in enumerate(r["vals"]):
-            if v and re.search(r"h[äa]agen|h[aä]gen|哈根達斯|哈根达斯",v,re.I):names[r["segment"]*2048+j]=v
+dictionary_count=0
+# FRT_search_text is a search index, not the canonical display-name dictionary.
+# Match the same product_name segments used by native_text in the SQL reader.
+for key,payload in keyed(spool,"FRT_dictionary","product_name:"):
+    seg=int(key.split(":")[1])
+    vals=decode(payload)
+    for j,v in enumerate(vals):
+        if not isinstance(v,str):continue
+        dictionary_count+=1
+        folded=unicodedata.normalize("NFKD",v.lower())
+        folded="".join(x for x in folded if not unicodedata.combining(x))
+        compact=re.sub(r"[^a-z0-9\u4e00-\u9fff]","",folded)
+        if re.search(r"haagendaz|hagendaz|哈根[達达]斯|哈根[達达]茲|哈根[達达]兹",compact):
+            names[seg*2048+j]=v
+assert dictionary_count>0,"canonical product dictionary missing"
+print("CANONICAL_NAMES_SCANNED",dictionary_count,flush=True)
 print("MATCHED_NAMES",len(names),flush=True)
 stores={r["id"]:r["name"] for r in rows(spool,"FRT_relational_stores")}
 prices={r["id"]:r for r in rows(spool,"FRT_relational_prices")}
