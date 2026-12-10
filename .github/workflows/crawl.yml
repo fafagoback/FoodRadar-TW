@@ -797,9 +797,9 @@ jobs:
         run: python frt/pipeline_handoff.py prepare
 
   db_plan:
-    needs: [ingest, publication_preflight]
+    needs: [ingest]
     name: 00｜核對 HF Raw 與既有 State（不重新爬取）
-    if: ${{ !cancelled() && needs.publication_preflight.result == 'success' && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
+    if: ${{ !cancelled() && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.plan.outputs.active }}
@@ -822,10 +822,6 @@ jobs:
           python-version: '3.11'
       - name: 安裝所需套件
         run: python3 -m pip install -r requirements.txt
-      - name: 恢復已發布但尚未提交的 HF State（在增量計畫之前）
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python frt/sql-serving/state_recovery.py
       - name: 核對同一次 01 已封存 HF Raw 的憑證
         if: ${{ inputs.mode != 'replay' && inputs.mode != 'rebuild_db' }}
         uses: actions/download-artifact@v4
@@ -1216,7 +1212,7 @@ jobs:
   db_merge:
     name: DB 16｜驗收、合併、直接發布 SB
     needs: [publication_preflight, db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
-    if: ${{ !cancelled() && needs.publication_preflight.result == 'success' && ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'resume_db16' || inputs.mode == 'resume_sql' || inputs.mode == 'resume_native')) || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'resume_db16' || inputs.mode == 'resume_sql' || inputs.mode == 'resume_native')) || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -1340,17 +1336,6 @@ jobs:
                   or sum(status.values())!=expected):
               raise SystemExit("Pool is not fully committed; refusing partial publication")
           PY
-      - name: 合併前確認 SQL 目標沒有待退役資料（唯讀）
-        if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}
-        timeout-minutes: 2
-        run: |
-          PYTHONPATH=frt/sql-serving python - <<'PYCODE'
-          import json
-          from pathlib import Path
-          from preflight_candidate import preflight_candidate_batch
-          batch=json.loads(Path("data/frt-db-plan.json").read_text())["batch_id"]
-          print("FRT_DB16_EARLY_PREFLIGHT="+json.dumps(preflight_candidate_batch(batch)),flush=True)
-          PYCODE
       - name: 依已提交工作池名冊下載實際成果（15 並行）
         if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}
         timeout-minutes: 100
@@ -1412,6 +1397,8 @@ jobs:
         if: ${{ steps.persist_sql.outcome == 'success' }}
         run: rm -rf -- data/frt-native-checkpoint
       - name: Artifact 成功後才實測容量及上傳 SB
+        env:
+          FRT_PUBLICATION_PREFLIGHT: ${{ needs.publication_preflight.result }}
         run: python frt/sql-serving/release.py --publish-staging data/frt-sql-staging --output data/frt-release
       - name: 新版 SQL 已切換，清空舊資料庫（不等待網站驗收）
         run: |

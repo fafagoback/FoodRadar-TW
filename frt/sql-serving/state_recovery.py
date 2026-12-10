@@ -6,7 +6,8 @@ from huggingface_hub import HfApi,CommitOperationAdd,CommitOperationDelete,hf_hu
 
 ROOT=Path(__file__).resolve().parents[2]
 CFG=json.loads((ROOT/"config.json").read_text())
-STATE="State/current/receipt.json"
+STATE="State/current/receipt.json"  # serving publication receipt
+COMPUTED="State/computed/receipt.json"  # independent historical checkpoint
 PENDING="State/pending/sql-receipt.json"
 
 def head(api,repo):
@@ -26,6 +27,74 @@ def write(api,repo,path,value,rev,clear_pending=False):
 def canonical_receipt(receipt):
     """Compare persisted JSON rather than Python tuple/list types."""
     return json.loads(json.dumps(receipt,ensure_ascii=False,allow_nan=False))
+
+def history_identity(receipt):
+    if receipt is None:return None
+    return (receipt["batch_id"],*(receipt["state"][k]["sha256"] for k in ("pack","index")))
+
+def validate_history(api,repo,receipt,rev):
+    import re
+    if (receipt.get("format")!="frt-incremental-state-v1"
+        or not re.fullmatch(r"\d{14}",str(receipt.get("batch_id","")))
+        or not isinstance(receipt.get("batches"),list)
+        or set(receipt.get("state",{}))!={"pack","index"}):
+        raise ValueError("Invalid historical State receipt")
+    for item in receipt["state"].values():
+        path=item.get("path","")
+        if (not path.startswith("State/versions/"+receipt["batch_id"]+"/")
+            or not re.fullmatch(r"[0-9a-f]{64}",str(item.get("sha256","")))
+            or not isinstance(item.get("bytes"),int) or item["bytes"]<=0
+            or not api.file_exists(repo,path,repo_type="dataset",revision=rev)):
+            raise ValueError("Missing or invalid historical State file: "+path)
+    return receipt
+
+def latest_history(api,repo,rev=None):
+    """Latest verified history, regardless of the currently served SQL batch."""
+    rev=rev or head(api,repo)
+    computed=read(api,repo,COMPUTED,rev)
+    published=read(api,repo,STATE,rev)
+    if computed is not None:
+        validate_history(api,repo,computed,rev)
+    if published is not None:
+        validate_history(api,repo,published,rev)
+    if computed is None:return published
+    if published is None:return computed
+    if computed["batch_id"]==published["batch_id"]:
+        if history_identity(computed)!=history_identity(published):
+            raise ValueError("Computed and published State differ for the same batch")
+        return computed
+    return max((computed,published),key=lambda r:r["batch_id"])
+
+def commit_computed(api,repo,receipt,expected_previous=None,allow_older=False):
+    """Commit only verified HF data; never consult or update Supabase."""
+    receipt=canonical_receipt({k:v for k,v in receipt.items() if k!="db"})
+    for attempt in range(3):
+        rev=head(api,repo)
+        validate_history(api,repo,receipt,rev)
+        current=latest_history(api,repo,rev)
+        if current is not None:
+            if current["batch_id"]>receipt["batch_id"]:
+                if allow_older:return current
+                raise ValueError("Computed State rollback")
+            if current["batch_id"]==receipt["batch_id"]:
+                if history_identity(current)!=history_identity(receipt):
+                    raise ValueError("Same-batch State checksum mismatch")
+                # A legacy serving receipt is already a valid historical baseline.
+                return current
+            if history_identity(current)!=history_identity(expected_previous):
+                raise ValueError("Historical State advanced since DB plan; replan without losing history")
+        elif expected_previous and not expected_previous.get("legacy_migrated"):
+            raise ValueError("Historical State baseline disappeared")
+        try:
+            write(api,repo,COMPUTED,receipt,rev)
+        except Exception:
+            if attempt==2 or head(api,repo)==rev:raise
+            continue
+        saved=read(api,repo,COMPUTED,head(api,repo))
+        if saved!=receipt:raise ValueError("Computed State pointer verification failed")
+        print("FRT_COMPUTED_STATE_COMMITTED="+receipt["batch_id"],flush=True)
+        return saved
+    raise RuntimeError("Unable to commit computed State")
 
 def matches(state,active):
     return bool(state and active and state.get("batch_id")==active.get("batch") and

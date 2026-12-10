@@ -32,13 +32,31 @@ def release(verified,plan,directory,prepare_only=False,checkpoint=None):
         os.link(verified/"state"/n,sd/n)
     index=read_index((sd/"stores.index.json.zst").read_bytes())
     worker_report=json.loads((verified/"report.json").read_text())
-    roster=verified_delivery(plan)
     state=StateCollection(verified/"state",plan)
     try:
         if state.meta.get("latest_batch")!=plan["batch_id"] or state.meta.get("price_history_cutoff")!=retention_cutoff(datetime.fromisoformat(plan["retention_at"])):
             raise ValueError("Worker retention/provenance mismatch")
         if set(index)!=set(state.ids()):raise ValueError("State roster mismatch")
         packed={"metadata":state.metadata(),"batches":state.batch_rows(),"stores":len(index)}
+        # Commit historical State immediately after DB16 verification, before any serving work.
+        batch=plan["batch_id"]
+        api=HfApi(token=os.environ["HF_TOKEN"])
+        rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
+        prior=read_pointer(api,rev)  # serving journal's prior, not the historical baseline
+        prefix=f"State/versions/{batch}/{plan['source_run_id']}"
+        entries={}
+        for key,name in (("pack","stores.pack.zst"),("index","stores.index.json.zst")):
+            f=sd/name;entries[key]={"path":prefix+"/"+name,"sha256":digest(f),"bytes":f.stat().st_size}
+            upload_verified(api,REPO,entries[key]["path"],f)
+        draft={"format":"frt-incremental-state-v1","batch_id":batch,"source_run_id":plan["source_run_id"],
+               "metadata":packed["metadata"],"batches":packed["batches"],"state":entries,
+               "retention_days":60,"retired_price_observations":worker_report.get("retired_observations",0),
+               "retired_entities":{k:v for k,v in worker_report.items() if k.startswith("removed_")},
+               "source_batches":plan["selected_batches"]}
+        from state_recovery import commit_computed
+        commit_computed(api,REPO,draft,plan.get("previous"))
+        print("FRT_HISTORY_READY="+batch,flush=True)
+        roster=verified_delivery(plan)
         # Build the SQL serving representation once, directly from the worker collection.
         if checkpoint is not None:
             if not prepare_only:raise ValueError('Native checkpoint requires prepare-only')
@@ -50,23 +68,7 @@ def release(verified,plan,directory,prepare_only=False,checkpoint=None):
             print('FRT_NATIVE_BUILD_COMPLETE',report['counts']['stores'],report['counts']['searchable_links'],flush=True)
             if report["batch"]!=plan["batch_id"] or report["counts"]["stores"]!=packed["stores"]:raise ValueError("Native inventory mismatch")
             state.close();state=None
-            batch=report["batch"];sha=report["sha256"];gen=batch+"_"+sha[:16]
-            api=HfApi(token=os.environ["HF_TOKEN"])
-            rev=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
-            prior=read_pointer(api,rev)
-            if prior and prior["batch_id"]>batch:raise ValueError("State rollback")
-            prefix=f"State/versions/{batch}/{plan['source_run_id']}"
-            entries={}
-            for key,name in (("pack","stores.pack.zst"),("index","stores.index.json.zst")):
-                f=sd/name;entries[key]={"path":prefix+"/"+name,"sha256":digest(f),"bytes":f.stat().st_size}
-                upload_verified(api,REPO,entries[key]["path"],f)
-            # Upload and verify SB before activating the new State receipt.
             import subprocess
-            draft={"format":"frt-incremental-state-v1","batch_id":batch,"source_run_id":plan["source_run_id"],
-                   "metadata":packed["metadata"],"batches":packed["batches"],"state":entries,
-                   "retention_days":60,"retired_price_observations":worker_report.get("retired_observations",0),
-                   "retired_entities":{k:v for k,v in worker_report.items() if k.startswith("removed_")},
-                   "source_batches":plan["selected_batches"]}
             draft_path=Path(tmp)/"state-draft.json"
             draft_path.write_text(json.dumps({"prior":prior,"receipt":draft,"counts":report["counts"]},ensure_ascii=False))
             if checkpoint is not None:
@@ -89,10 +91,10 @@ def release(verified,plan,directory,prepare_only=False,checkpoint=None):
 def prepare_from_native(checkpoint):
     import subprocess
     report,saved=verify_checkpoint(checkpoint)
-    actual=sb_version()
-    if actual['batch']>report['batch']:raise ValueError('Native checkpoint would roll back active SB batch')
-    api=HfApi(token=os.environ['HF_TOKEN']);rev=api.repo_info(repo_id=REPO,repo_type='dataset',revision='main').sha
-    if read_pointer(api,rev)!=saved['prior']:raise ValueError('Native checkpoint prior State changed')
+    api=HfApi(token=os.environ['HF_TOKEN'])
+    from state_recovery import commit_computed
+    commit_computed(api,REPO,saved["receipt"],saved.get("prior"),allow_older=True)
+    rev=api.repo_info(repo_id=REPO,repo_type='dataset',revision='main').sha
     for item in saved['receipt']['state'].values():
         if not api.file_exists(REPO,item['path'],repo_type='dataset',revision=rev):raise ValueError('Native checkpoint State missing')
     staging=Path(os.environ['FRT_SQL_STAGING_DIR'])
@@ -136,6 +138,11 @@ def publish_staging(staging,directory):
         raise ValueError("Prepared release batch/count mismatch")
     directory.mkdir(parents=True,exist_ok=True)
     api=HfApi(token=os.environ["HF_TOKEN"])
+    from state_recovery import commit_computed
+    # Also recover the historical State of pre-change saved SQL artifacts (e.g. #372).
+    commit_computed(api,REPO,saved["receipt"],saved.get("prior"),allow_older=True)
+    if os.environ.get("FRT_PUBLICATION_PREFLIGHT") not in (None,"success"):
+        raise ValueError("Serving preflight failed; historical State and SQL artifact remain saved")
     actual=sb_version()
     if actual["batch"]>manifest["batch"]:raise ValueError("Prepared release would roll back active SB batch")
     subprocess.run([sys.executable,str(ROOT/"frt/sql-serving/publish.py"),str(staging/"spool"),str(directory),

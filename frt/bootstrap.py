@@ -340,26 +340,9 @@ def main():
             encoding="utf-8",
         )
 
-        # The next DB plan checks the active SB generation rather than an obsolete HF serving file.
-        replace_file("src/fr_db/hf_plan.py", [
-            ('    live=hf_hub_download(repo,"DB/current.json",repo_type="dataset",token=token)\n'
-             '    pointer=json.loads(Path(live).read_text())',
-             '    if current.get("db",{}).get("backend")=="supabase" and json.loads((ROOT/"config.json").read_text())["sql_serving"].get("rotation",{}).get("enabled") is True:\n'
-             '        import sys\n'
-             '        sys.path.insert(0,str(ROOT/"frt/sql-serving"))\n'
-             '        from rotation import active_version\n'
-             '        pointer=active_version()\n'
-             '    elif current.get("db",{}).get("backend")=="supabase":\n'
-             '        from urllib.request import Request,urlopen\n'
-             '        endpoint=json.loads((ROOT/"config.json").read_text())["sql_serving"]["endpoint"]\n'
-             '        from runpy import run_path\n'
-             '        public_key=run_path(str(ROOT/"frt/sql-serving/publish.py"))["PUBLISHABLE_KEY"]\n'
-             '        req=Request(endpoint,data=b\'{"method":"version","args":[]}\',headers={"Content-Type":"application/json","apikey":public_key})\n'
-             '        with urlopen(req,timeout=30) as response: pointer=json.load(response)["data"]\n'
-             '    else:\n'
-             '        live=hf_hub_download(repo,"DB/current.json",repo_type="dataset",token=token)\n'
-             '        pointer=json.loads(Path(live).read_text())')
-        ])
+        # FRT historical State is independent of the serving SQL publication.
+        replace_file("src/fr_db/hf_plan.py", [("def read_current(api, repo, token):\n    if not api.file_exists(repo, RECEIPT, repo_type=\"dataset\"):\n        return migrate_legacy(api,repo,token)\n    file = hf_hub_download(repo, RECEIPT, repo_type=\"dataset\", token=token)\n    current = json.loads(Path(file).read_text(encoding=\"utf-8\"))\n    if (current.get(\"format\") != \"frt-incremental-state-v1\"\n            or not BATCH.fullmatch(str(current.get(\"batch_id\", \"\")))\n            or not isinstance(current.get(\"batches\"), list)):\n        raise ValueError(\"Invalid remote incremental provenance; refusing history loss\")\n    # The published serving SQLite and historical State must identify the same release.\n    live=hf_hub_download(repo,\"DB/current.json\",repo_type=\"dataset\",token=token)\n    pointer=json.loads(Path(live).read_text())\n    if pointer.get(\"batch\")!=current[\"batch_id\"] or pointer.get(\"sha256\")!=current.get(\"db\",{}).get(\"sha256\"):\n        raise ValueError(\"Published DB and historical State do not match\")\n    return current",
+             "def read_current(api, repo, token):\n    sys.path.insert(0,str(ROOT/\"frt/sql-serving\"))\n    from state_recovery import latest_history\n    current=latest_history(api,repo)\n    if current is None:return migrate_legacy(api,repo,token)\n    return current")])
         # FR native configuration is the authoritative structure; only FRT
         # scanning coordinates and storage identity are overlaid.
         frconfig = json.loads((old / "config.json").read_text(encoding="utf-8"))
