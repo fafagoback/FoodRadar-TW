@@ -204,10 +204,11 @@ function initFRTLocation(){
       setManual(true);return;
     }
     const request={timer:null,waitTimer:null,attempt:0};
+    const maxAttempts=3;
     pendingGeolocate=request;
     locate.disabled=true;
     locate.setAttribute('aria-busy','true');
-    feedback('正在取得目前位置…');
+    feedback('正在取得目前位置，如出現定位權限視窗請選擇允許。');
     function fail(message){
       if(!finishGeolocate(request))return;
       setManual(true);
@@ -227,38 +228,53 @@ function initFRTLocation(){
       if(!finishGeolocate(request))return;
       apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
     }
-    function acquire(highAccuracy){
+    function acquire(){
       const attempt=++request.attempt;
       const current=()=>pendingGeolocate===request&&request.attempt===attempt;
+      const highAccuracy=attempt===2;
+      function retry(code){
+        if(!current())return;
+        clearTimeout(request.timer);
+        if(code===1){
+          fail('定位權限未開啟或已遭拒絕。請在 Safari 網頁設定將位置改為「允許」或「詢問」，並確認 iPhone 設定 → 隱私權與安全性 → 定位服務已開啟；再按「取得目前位置」重新申請。');
+          return;
+        }
+        const reason=code===3?'定位逾時':code===2?'手機暫時無法取得位置':code===4?'手機未回傳定位結果':code===5?'手機回傳無效經緯度':'瀏覽器無法啟動定位';
+        if(attempt<maxAttempts){
+          feedback(reason+'，正在自動重新定位（第 '+(attempt+1)+'/'+maxAttempts+' 次）…');
+          acquire();
+        }else{
+          fail(reason+'（已嘗試 '+maxAttempts+' 次）。請確認定位服務已開啟、移至訊號較佳處，或改用 Safari 開啟後重試。');
+        }
+      }
+      // The native permission prompt must be initiated synchronously from the
+      // original click, not after a Permissions API query or a timeout.
+      // A watchdog handles WebViews which never deliver a callback. On a
+      // pending native prompt, give the user time to respond.
+      request.timer=setTimeout(()=>retry(4),attempt===1?90000:45000);
       try{
         navigator.geolocation.getCurrentPosition(position=>{
           if(!current())return;
-          const a=Number(Number(position.coords.latitude).toFixed(6));
-          const b=Number(Number(position.coords.longitude).toFixed(6));
+          const coords=position?.coords;
+          const a=Number.isFinite(coords?.latitude)?Number(coords.latitude.toFixed(6)):NaN;
+          const b=Number.isFinite(coords?.longitude)?Number(coords.longitude.toFixed(6)):NaN;
           if(!Number.isFinite(a)||Math.abs(a)>90||!Number.isFinite(b)||Math.abs(b)>180){
-            fail('手機回傳無效位置，請重新定位或手動輸入。');return;
+            retry(5);return;
           }
           lat.value=String(a);lon.value=String(b);
           lat.removeAttribute('aria-invalid');lon.removeAttribute('aria-invalid');
           clearTimeout(request.timer);
           request.timer=setTimeout(()=>fail('已取得經緯度，但資料仍在讀取。請稍後按搜尋。'),45000);
           searchWhenReady(a,b);
-        },error=>{
-          if(!current())return;
-          if(error.code===1){
-            fail('定位權限未開啟。iPhone 請至設定 → 隱私權與安全性 → 定位服務，並允許 Safari 網站使用位置。');
-          }else if(!highAccuracy&&(error.code===2||error.code===3)){
-            feedback('第一次定位未成功，正在重新定位…');
-            acquire(true);
-          }else{
-            fail(error.code===3?'定位逾時，請重新取得位置或手動輸入。':'手機暫時無法取得位置，請確認定位服務已開啟。');
-          }
-        },{enableHighAccuracy:highAccuracy,timeout:highAccuracy?20000:12000,maximumAge:0});
+        },error=>retry(error.code),{
+          enableHighAccuracy:highAccuracy,
+          timeout:attempt===1?12000:20000,
+          maximumAge:0
+        });
       }catch(error){
-        if(current())fail('瀏覽器無法啟動定位，請檢查網站定位權限或改用 Safari 開啟。');
+        retry(6);
       }
     }
-    request.timer=setTimeout(()=>fail('尚未取得手機定位回應，請確認定位權限後再試。'),45000);
-    acquire(false);
+    acquire();
   });
 }

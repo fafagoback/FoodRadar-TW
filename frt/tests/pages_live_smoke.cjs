@@ -143,15 +143,26 @@ async function main(){
     await gps.locator('#frt-geolocate').click();
     await gps.evaluate(()=>window.__gpsCalls[1].error({code:3}));
     if(!(await gps.evaluate(()=>window.__gpsCalls[2].options.enableHighAccuracy)))throw Error('GPS timeout did not retry');
+    await gps.evaluate(()=>window.__gpsCalls[2].error({code:2}));
+    if(await gps.evaluate(()=>window.__gpsCalls.length)!==4)throw Error('GPS second failure did not trigger third attempt');
     await gps.evaluate(()=>{
       frtScopeRefresh=Promise.resolve();
-      window.__gpsCalls[2].success({coords:{latitude:25.033,longitude:121.5654}});
+      window.__gpsCalls[3].success({coords:{latitude:25.033,longitude:121.5654}});
     });
     if(await gps.locator('#frt-lat').inputValue()!=='25.033'||await gps.locator('#frt-lon').inputValue()!=='121.5654')throw Error('GPS callback coordinates discarded during refresh');
     await gps.evaluate(()=>{frtScopeRefresh=null;});
     await gps.waitForFunction(()=>window.__gpsSearches.length===1);
     if(!(await gps.evaluate(()=>window.__gpsSearches[0].latitude===25.033&&window.__gpsSearches[0].longitude===121.5654)))throw Error('GPS did not trigger coordinate search');
     if(await gps.locator('#frt-geolocate').isDisabled())throw Error('GPS button stuck disabled');
+    await gps.locator('#frt-geolocate').click();
+    await gps.evaluate(()=>{
+      window.__gpsCalls[4].error({code:3});
+      window.__gpsCalls[5].error({code:2});
+      window.__gpsCalls[6].error({code:3});
+    });
+    if(!(await gps.locator('#frt-location-status').textContent()).includes('定位逾時（已嘗試 3 次）'))throw Error('GPS final failure reason not shown');
+    if(await gps.locator('#frt-geolocate').isDisabled())throw Error('GPS failed button stuck disabled');
+    if(await gps.evaluate(()=>window.__gpsCalls.length)!==7)throw Error('GPS retry limit exceeded');
     console.log('FRT_GPS_CALLBACK_ACCEPTANCE=PASS');
   }finally{await gps.close();}
   let routeFallback=null;
