@@ -95,6 +95,9 @@ function initFRTLocation(){
   radius.addEventListener('input',()=>{if(frtParseDecimal(radius.value)>5)radius.value='5';});
   const status=document.getElementById('frt-location-status');
   const locate=document.getElementById('frt-geolocate');
+  const locateDefaultMarkup=locate.innerHTML;
+  const externalMessage='此介面無法取得定位，請使用外部瀏覽器';
+  let externalBrowserRequired=false;
   const prefix=window.UBER_RADAR_CONFIG?.SINGLE_POINT?'fr':'frt';
   const key=prefix+'-location-v1';
   const tabKey=prefix+'-location-tab-v1';
@@ -109,7 +112,7 @@ function initFRTLocation(){
   for(const field of [lat,lon,radius]){
     field.addEventListener('input',()=>{
       field.removeAttribute('aria-invalid');
-      if(![lat,lon,radius].some(el=>el.getAttribute('aria-invalid')==='true'))status.textContent='';
+      if(![lat,lon,radius].some(el=>el.getAttribute('aria-invalid')==='true'))feedback(externalBrowserRequired?externalMessage:'');
     });
   }
   initDashboardLoading();
@@ -119,7 +122,10 @@ function initFRTLocation(){
     lon.value=f.enabled?f.longitude:'';
     radius.value=f.enabled?f.radiusKm:3;
     document.documentElement.classList.toggle('frt-location-ready',frtHasLocation()&&!window.FRT_DATA_PENDING);
-    status.textContent='';
+    externalBrowserRequired=false;
+    locate.innerHTML=locateDefaultMarkup;
+    locate.removeAttribute('data-external-browser');
+    feedback('');
     for(const field of [lat,lon,radius])field.removeAttribute('aria-invalid');
     setManual(false);
   }
@@ -148,6 +154,14 @@ function initFRTLocation(){
   document.getElementById('frt-data-retry')?.addEventListener('click',()=>window.location.reload());
   function feedback(message){
     status.textContent=message;
+    const externalWarning=message===externalMessage;
+    if(externalWarning){
+      status.style.setProperty('color','#b42318','important');
+      status.style.setProperty('font-weight','700');
+    }else{
+      status.style.removeProperty('color');
+      status.style.removeProperty('font-weight');
+    }
     const header=document.getElementById('inline-feedback');
     if(header)header.textContent=message;
   }
@@ -197,39 +211,38 @@ function initFRTLocation(){
     return false;
   }
   function showExternalBrowser(){
-    feedback('此介面無法取得定位，請使用外部瀏覽器');
-    const button=document.createElement('button');
-    button.type='button';
-    button.id='frt-open-external-browser';
-    button.textContent='使用外部瀏覽器開啟 ↗';
-    button.style.cssText='display:block;width:100%;max-width:340px;min-height:50px;margin:12px auto 0;padding:12px 16px;background:#047857;color:#fff;border:0;border-radius:4px;font-size:18px;font-weight:700;line-height:1.4;cursor:pointer;box-sizing:border-box';
+    externalBrowserRequired=true;
+    locate.setAttribute('data-external-browser','true');
+    const icon=locate.querySelector('svg,i')?.cloneNode(true);
+    locate.textContent='使用外部瀏覽器開啟，取得目前位置';
+    if(icon)locate.prepend(icon);
+    feedback(externalMessage);
+  }
+  function openExternalBrowser(){
+    feedback(externalMessage);
     const hint=document.createElement('p');
-    hint.style.cssText='margin:8px auto 0;max-width:340px;font-size:14px;line-height:1.5;color:inherit';
-    hint.hidden=true;
+    hint.style.cssText='margin:8px auto 0;max-width:340px;font-size:14px;line-height:1.5;color:#505b60;font-weight:400';
     const ua=navigator.userAgent||'';
     const line=/\bLine\//i.test(ua);
     const android=/Android/i.test(ua);
     const inApp=line||/FBAN|FBAV|FB_IAB|FB4A|Messenger|Instagram|;\s*wv\b/i.test(ua);
-    button.addEventListener('click',()=>{
-      // An ordinary web page cannot force the host app to hand off navigation.
-      // Always leave a visible manual route when automatic handoff is blocked.
-      hint.hidden=false;
-      hint.textContent=inApp
-        ?'若未跳轉，請點右上角「⋯」，選擇「使用瀏覽器開啟」；或複製網址至 Chrome／Safari。'
-        :'請使用 Chrome／Safari 開啟本頁，並確認瀏覽器及手機的定位權限已開啟。';
-      const url=new URL(window.location.href);
-      url.searchParams.delete('openExternalBrowser');
-      if(line){
-        url.searchParams.set('openExternalBrowser','1');
-        window.location.assign(url.href);
-      }else if(android&&inApp&&url.protocol==='https:'){
-        const target='intent://'+url.host+url.pathname+url.search+'#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;package=com.android.chrome;end';
-        try{window.location.assign(target);}catch{}
-      }
-    });
-    status.append(button,hint);
+    // A webpage cannot force the host app to hand off navigation.
+    hint.textContent=inApp
+      ?'若未跳轉，請點右上角「⋯」，選擇「使用瀏覽器開啟」；或複製網址至 Chrome／Safari。'
+      :'請使用 Chrome／Safari 開啟本頁，並確認瀏覽器及手機的定位權限已開啟。';
+    status.append(hint);
+    const url=new URL(window.location.href);
+    url.searchParams.delete('openExternalBrowser');
+    if(line){
+      url.searchParams.set('openExternalBrowser','1');
+      window.location.assign(url.href);
+    }else if(android&&inApp&&url.protocol==='https:'){
+      const target='intent://'+url.host+url.pathname+url.search+'#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;package=com.android.chrome;end';
+      try{window.location.assign(target);}catch{}
+    }
   }
   locate.addEventListener('click',()=>{
+    if(externalBrowserRequired){openExternalBrowser();return;}
     if(pendingGeolocate||changing||frtLoading){feedback('資料正在讀取或定位中，請稍候。');return;}
     if(!canLocateWithRadius())return;
     if(window.isSecureContext===false||!navigator.geolocation){
