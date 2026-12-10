@@ -241,9 +241,26 @@ console.log('FRT visible product request coalescing and bounded latest-intent re
  assert.equal(snapshotCalls.length,4);
  snapshotClient.resetGeneration();
  snapshotSupported=false;
+ const legacyStart=snapshotCalls.length;
  await snapshotClient.searchProductsPage({...scope,sort:'discount_desc'});
- assert.equal(snapshotCalls.at(-1).pageSize,50);
+ assert.equal(snapshotCalls.length-legacyStart,11);
+ assert.ok(snapshotCalls.slice(legacyStart).every(o=>o.pageSize===50));
  const before=snapshotCalls.length;
- await snapshotClient.searchProductsPage({...scope,sort:'discount_desc'});
+ await snapshotClient.searchProductsPage({...scope,sort:'price_asc',page:2});
  assert.equal(snapshotCalls.length,before);
- console.log('FRT complete discount snapshot, local sorting and legacy fallback regression PASS');
+ // No partial page is published when a later batch fails.
+ snapshotClient.resetGeneration();
+ snapshotSupported=true;
+ const originalFetch=globalThis.fetch;
+ let failOnce=true;
+ globalThis.fetch=async(url,opts)=>{
+  const q=JSON.parse(opts.body);
+  if(q.method==='searchProductsPage'&&q.args[0].page===2&&failOnce){failOnce=false;throw Error('synthetic second batch failure');}
+  return originalFetch(url,opts);
+ };
+ await assert.rejects(snapshotClient.searchProductsPage({...scope,sort:'discount_desc'}),/synthetic second batch failure/);
+ const retryStart=snapshotCalls.length;
+ const recovered=await snapshotClient.searchProductsPage({...scope,sort:'price_desc',page:2});
+ assert.equal(recovered.total,503);
+ assert.equal(snapshotCalls.length-retryStart,2);
+ console.log('FRT complete discount snapshot, local sorting and paging, atomic retry regression PASS');

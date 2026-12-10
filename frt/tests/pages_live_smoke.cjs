@@ -26,8 +26,13 @@ async function main(){
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
  const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1,locale:'zh-TW'});
  page.setDefaultTimeout(120000);
- const errors=[],hf=[],observed=[],edge=[];
- page.on('request',r=>{if(r.url().includes('/functions/v1/'))edge.push(r.url());});
+ const errors=[],hf=[],observed=[],edge=[],sqlRequests=[];
+ page.on('request',r=>{
+  if(r.url().includes('/functions/v1/'))edge.push(r.url());
+  if(r.url().includes('/rest/v1/rpc/frt_catalog_read_rpc')&&r.method()==='POST'){
+   try{sqlRequests.push(r.postDataJSON());}catch(_){}
+  }
+ });
  page.on('pageerror',e=>errors.push(String(e.message).slice(0,300)));
  page.on('request',req=>{if(/huggingface\.co\/.*\/DB\/|hf\.co\/.*\/DB\//.test(req.url()))hf.push(req.url());});
  page.on('response',async r=>{
@@ -42,12 +47,41 @@ async function main(){
   await page.locator('#frt-lon').fill('121.5654');
   const radius=page.locator('#frt-radius');
   if(await radius.getAttribute('max')!=='5')throw Error('Radius contract');
+  if(process.env.CHECK_ROUTE_FALLBACK==='true'){
+   if(await radius.inputValue()!=='3')throw Error('Radius default must be 3 km');
+   await radius.fill('9');
+   if(await radius.inputValue()!=='5')throw Error('Radius input must clamp to 5 km');
+  }
   await radius.fill('5');
   await page.locator('#frt-search-location').click();
   await page.waitForFunction(()=>{const e=document.getElementById('stat-total-stores');return e&&/\d/.test(e.textContent)&&window.__FRT_SQL_RELEASE__?.generation;},null,{timeout:180000});
   if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Coordinate search reloaded the document');
   const actual=await page.evaluate(()=>window.__FRT_SQL_RELEASE__);
   if(actual.generation!==GENERATION||(PROJECT&&actual.project_ref!==PROJECT))throw Error('Browser generation or project mismatch '+JSON.stringify(actual));
+  let localDiscounts=null;
+  if(process.env.CHECK_ROUTE_FALLBACK==='true'){
+   await page.waitForFunction(()=>APP_STATE.loadedTabs.has('tab-discounts')&&document.getElementById('frt-load-status')?.textContent==='讀取完成',null,{timeout:180000});
+   const initial=await page.evaluate(()=>({total:APP_STATE.discountsTotal,rows:APP_STATE.discounts.length}));
+   if(initial.total<1)throw Error('No real discounts for local sorting test');
+   const reads=sqlRequests.length;
+   const priceSort=page.locator('[data-frt-discount-sort="price"]');
+   await priceSort.click();
+   await page.waitForFunction(()=>APP_STATE.loadedTabs.has('tab-discounts')&&APP_STATE.filters.discountSort==='price_desc');
+   await priceSort.click();
+   await page.waitForFunction(()=>APP_STATE.loadedTabs.has('tab-discounts')&&APP_STATE.filters.discountSort==='price_asc');
+   if(initial.total>50){
+    await page.evaluate(()=>changeDiscountsPage(2));
+    await page.waitForFunction(()=>APP_STATE.loadedTabs.has('tab-discounts')&&APP_STATE.discountsPage===2);
+    await page.evaluate(()=>changeDiscountsPage(1));
+    await page.waitForFunction(()=>APP_STATE.loadedTabs.has('tab-discounts')&&APP_STATE.discountsPage===1);
+   }
+   await pause(500);
+   if(sqlRequests.length!==reads)throw Error('Local discount sort or pagination issued SQL');
+   const final=await page.evaluate(()=>({total:APP_STATE.discountsTotal,prices:APP_STATE.discounts.map(x=>Number(x.current_price))}));
+   if(final.total!==initial.total||final.prices.some((x,i)=>i>0&&x<final.prices[i-1]))throw Error('Local discount ordering or total mismatch');
+   localDiscounts={status:'PASS',total:initial.total,additionalSQL:sqlRequests.length-reads};
+   console.log('FRT_LOCAL_DISCOUNT_ACCEPTANCE='+JSON.stringify(localDiscounts));
+  }
   await page.locator('#btn-global-search').click();
   const input=page.locator('#global-search-input');
   await input.fill('雞');
@@ -114,7 +148,7 @@ async function main(){
    }catch(error){await backup.screenshot({path:DIR+'/route-fallback-failed.png',fullPage:true}).catch(()=>{});throw error;}
    finally{await backup.close();}
   }
-  const report={status:'PASS',url:BASE,batch:EXPECTED,generation:GENERATION,version,visible_products:products,observed,hf,errors,routeFallback};
+  const report={status:'PASS',url:BASE,batch:EXPECTED,generation:GENERATION,version,visible_products:products,observed,hf,errors,routeFallback,localDiscounts};
   await fs.writeFile(DIR+'/report.json',JSON.stringify(report,null,2));
   console.log('FRT_REAL_PAGES_BROWSER_ACCEPTANCE='+JSON.stringify(report));
  }catch(error){await page.screenshot({path:DIR+'/failed.png',fullPage:true}).catch(()=>{});await fs.writeFile(DIR+'/report.json',JSON.stringify({status:'FAIL',url:BASE,error:String(error),observed,hf,errors},null,2));throw error;}

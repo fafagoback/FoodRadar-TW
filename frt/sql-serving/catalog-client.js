@@ -175,13 +175,12 @@ const discountCollator=new Intl.Collator('zh-Hant-TW',{numeric:true,sensitivity:
 function cacheForDiscounts(opts){
  const {page,pageSize,sort,discountSnapshot,expandGroup,...filters}=opts;
  const key=JSON.stringify(Object.keys(filters).sort().map(k=>[k,filters[k]]));
- if(discountCache?.key!==key)discountCache={key,rows:null,ordered:new Map(),pages:new Map(),bulkFailed:false};
+ if(discountCache?.key!==key)discountCache={key,rows:null,ordered:new Map()};
  return discountCache;
 }
-const discountPageKey=opts=>JSON.stringify([opts.sort||'discount_desc',opts.page||1,opts.pageSize||50]);
 function sortedDiscountPage(cache,opts){
  const sort=opts.sort||'discount_desc';
- if(!cache.rows)return cache.pages.get(discountPageKey(opts));
+ if(!cache.rows)return undefined;
  let rows=cache.ordered.get(sort);
  if(!rows){
   const asc=sort.endsWith('_asc'),field=sort.replace(/_(asc|desc)$/,'');
@@ -202,41 +201,24 @@ function sortedDiscountPage(cache,opts){
  return {rows:rows.slice(start,start+size),total:rows.length,hasNext:start+size<rows.length};
 }
 async function loadDiscountSnapshot(client,opts,cache,current){
- const size=client.discountSnapshotPageSize;
- if(size&&!cache.bulkFailed){
-  try{
-   const rows=[];
-   let total=null;
-   for(let page=1;;page++){
-    if(!current())throw cancelledProduct();
-    const result=await loadSQLProductPage(client.call,{...opts,sort:'discount_desc',page,pageSize:size,discountSnapshot:true});
-    if(!current())throw cancelledProduct();
-    if(total===null)total=result.total;
-    if(total!==result.total)throw Error('Discount snapshot total changed');
-    rows.push(...result.rows);
-    if(rows.length===total)break;
-    if(!result.rows.length||rows.length>total)throw Error('Incomplete discount snapshot');
-   }
-   if(cache!==discountCache||!current())throw cancelledProduct();
-   cache.rows=rows;
-   cache.ordered.set('discount_desc',rows);
-   const result=sortedDiscountPage(cache,opts);
-   if(result)return result;
-  }catch(error){
-   if(!current()||cache!==discountCache||error.generation||error.name==='FRTStaleProductRequest')throw error;
-   // A failed bulk read must not make ordinary browsing unavailable.
-   cache.bulkFailed=true;
-  }
+ // Older readers are also fully loaded before any page is exposed. No per-page fallback.
+ const size=client.discountSnapshotPageSize||50;
+ const rows=[];
+ let total=null;
+ for(let page=1;;page++){
+  if(!current()||cache!==discountCache)throw cancelledProduct();
+  const result=await loadSQLProductPage(client.call,{...opts,sort:'discount_desc',page,pageSize:size,discountSnapshot:size>50});
+  if(!current()||cache!==discountCache)throw cancelledProduct();
+  if(total===null)total=result.total;
+  if(total!==result.total)throw Error('Discount snapshot total changed');
+  rows.push(...result.rows);
+  if(rows.length===total)break;
+  if(!result.rows.length||rows.length>total)throw Error('Incomplete discount snapshot');
  }
- const result=await loadSQLProductPage(client.call,opts);
- if(current()&&cache===discountCache){
-  if(cache.pages.size>=20)cache.pages.delete(cache.pages.keys().next().value);
-  cache.pages.set(discountPageKey(opts),result);
-  if((opts.page||1)===1&&result.rows.length===result.total&&(opts.sort||'discount_desc')==='discount_desc'){
-   cache.rows=result.rows;
-   cache.ordered.set('discount_desc',result.rows);
-  }
- }
+ cache.rows=rows;
+ cache.ordered.set('discount_desc',rows);
+ const result=sortedDiscountPage(cache,opts);
+ if(!result)throw Error('Unsupported discount sort');
  return result;
 }
 // Keep only the latest pending intent and at most two on-wire product RPCs per document.
