@@ -947,6 +947,25 @@ function renderSingleDiscountCard(item) {''')
  html #tab-discounts .frt-sort-icon{width:22px;height:20px}
 }
 """)
+    # Product boundaries are stronger than the thin per-store dividers inside a group.
+    with (web/"style.css").open("a", encoding="utf-8") as style:
+        style.write(r"""
+html{--frt-product-divider:#969b95}
+html.dark{--frt-product-divider:#797f7a}
+@media(min-width:901px){
+  html :is(#discounts-grid,#new-products-grid,#promos-grid,#global-products-grid)>tr>td{
+    border-bottom:2px solid var(--frt-product-divider)!important;
+  }
+}
+@media(max-width:900px){
+  html :is(#discounts-grid,#new-products-grid,#promos-grid,#global-products-grid)>tr{
+    border-bottom:2px solid var(--frt-product-divider)!important;
+  }
+  html :is(#discounts-grid,#new-products-grid,#promos-grid,#global-products-grid)>tr>td{
+    border-bottom:0!important;
+  }
+}
+""")
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":
