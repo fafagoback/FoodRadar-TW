@@ -14,11 +14,11 @@ class LayoutParser(HTMLParser):
             self.lines.append(m.end())
         self.stack = []
         self.nodes = []
-    def offset(self):
+    def source_position(self):
         line, col = self.getpos()
         return self.lines[line-1] + col
     def handle_starttag(self, tag, attrs):
-        start = self.offset()
+        start = self.source_position()
         raw = self.get_starttag_text()
         node = dict(tag=tag, attrs=dict(attrs), start=start, open_end=start+len(raw),
                     end=start+len(raw), raw=raw, parent=self.stack[-1] if self.stack else None, children=[])
@@ -34,7 +34,7 @@ class LayoutParser(HTMLParser):
     def handle_endtag(self, tag):
         for i in range(len(self.stack)-1,-1,-1):
             if self.stack[i]["tag"]==tag:
-                self.stack[i]["end"]=self.source.index(">",self.offset())+1
+                self.stack[i]["end"]=self.source.index(">",self.source_position())+1
                 del self.stack[i:]
                 break
 
