@@ -756,22 +756,23 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
 }
 function renderDiscountCard(item) {
   const members=item.group_members;
-  if(!Array.isArray(members)||members.length<2)return renderSingleDiscountCard(item);
+  if(!Array.isArray(members)||!members.length)return renderSingleDiscountCard(item);
   const count=Number(item.group_count)||members.length;
+  if(count<2)return renderSingleDiscountCard(item);
   const money=window.UBER_DATA_CONTRACT.unitMoney;
   const discount=Number(item.discount_pct).toLocaleString('zh-TW',{maximumFractionDigits:1});
   const groupId=escapeHtml(JSON.stringify([item.store_uuid,item.product_uuid]));
   const names=Array.isArray(item.group_store_names)?item.group_store_names:members.map(m=>m.store_name);
-  const list=actions=>members.slice(0,3).map(m=>frtRenderDealMember(item,m,actions)).join('');
-  const tail=actions=>'<div class="frt-group-tail" hidden>'+members.slice(3).map(m=>frtRenderDealMember(item,m,actions)).join('')+'</div>';
-  const button=count>3?'<button type="button" class="frt-group-extra" aria-expanded="false">另 '+(count-3)+' 家店 ▾</button><div class="frt-group-status" role="status"></div>':'';
+  const list=actions=>members.slice(0,1).map(m=>frtRenderDealMember(item,m,actions)).join('');
+  const tail=actions=>'<div class="frt-group-tail" hidden>'+members.slice(1).map(m=>frtRenderDealMember(item,m,actions)).join('')+'</div>';
+  const button=count>1?'<button type="button" class="frt-group-extra" aria-expanded="false">另有 '+(count-1)+' 家店 ▾</button><div class="frt-group-status" role="status"></div>':'';
   frtScheduleDealAlignment();
   return '<tr class="swiss-deal-row frt-grouped-deal" data-frt-group-id="'+groupId+'"><td class="deal-store" data-frt-copy-text="'+escapeHtml(names.join('、'))+'">'+
-    '<div class="frt-group-list">'+list(false)+(count>3?tail(false):'')+'</div>'+button+'</td>'+
-    '<td class="deal-product">'+escapeHtml(item.product_name)+' <small>共 '+count+' 家店</small></td>'+
+    '<div class="frt-group-list">'+list(false)+(count>1?tail(false):'')+'</div>'+button+'</td>'+
+    '<td class="deal-product">'+escapeHtml(item.product_name)+'</td>'+
     '<td class="deal-prices"><span class="deal-price-before">'+money(item.original_price)+'</span> <span class="deal-price-arrow">→</span> <span class="deal-price-after">'+money(item.current_price)+'</span></td>'+
     '<td class="deal-discount">−'+discount+'%</td><td class="deal-saving">'+money(item.savings_amount)+'</td>'+
-    '<td class="deal-actions"><div class="frt-group-list">'+list(true)+(count>3?tail(true):'')+'</div></td></tr>';
+    '<td class="deal-actions"><div class="frt-group-list">'+list(true)+(count>1?tail(true):'')+'</div></td></tr>';
 }
 let frtDealAlignmentFrame=0;
 function frtScheduleDealAlignment(){
@@ -805,12 +806,12 @@ document.addEventListener('click',async event=>{
   if(!item)return;
   const opening=button.getAttribute('aria-expanded')!=='true';
   button.setAttribute('aria-expanded',String(opening));
-  button.textContent=opening?'收合店家 ▴':'另 '+(item.group_count-3)+' 家店 ▾';
+  button.textContent=opening?'收合店家 ▴':'另有 '+(item.group_count-1)+' 家店 ▾';
   tails.forEach(t=>{t.hidden=!opening;});
   if(!opening){status.textContent='';frtScheduleDealAlignment();return;}
   const fill=()=>{
-    tails[0].innerHTML=item.group_members.slice(3).map(m=>frtRenderDealMember(item,m,false)).join('');
-    tails[1].innerHTML=item.group_members.slice(3).map(m=>frtRenderDealMember(item,m,true)).join('');
+    tails[0].innerHTML=item.group_members.slice(1).map(m=>frtRenderDealMember(item,m,false)).join('');
+    tails[1].innerHTML=item.group_members.slice(1).map(m=>frtRenderDealMember(item,m,true)).join('');
     status.textContent='';
     frtScheduleDealAlignment();
   };
@@ -964,6 +965,24 @@ html.dark{--frt-product-divider:#797f7a}
   html :is(#discounts-grid,#new-products-grid,#promos-grid,#global-products-grid)>tr>td{
     border-bottom:0!important;
   }
+}
+""")
+    # Compact discount rows; only the representative store is visible until expanded.
+    with (web/"style.css").open("a", encoding="utf-8") as style:
+        style.write(r"""
+html{--frt-deal-stripe:#f3f3ef;--frt-deal-divider:#a5aaa4}
+html.dark{--frt-deal-stripe:#202323;--frt-deal-divider:#717773}
+#discounts-grid>tr:nth-child(even){background:var(--frt-deal-stripe)}
+#discounts-grid .frt-group-member{padding:2px 0}
+#discounts-grid .frt-group-extra{display:block;margin-top:0;padding:2px 0;font-size:13px;font-weight:500;color:var(--swiss-muted);text-decoration:underline;text-underline-offset:2px}
+#discounts-grid .frt-group-status:empty{display:none}
+#discounts-grid .frt-group-tail .frt-group-member{padding:5px 0}
+@media(min-width:901px){
+  html #discounts-grid>tr.swiss-deal-row>td{padding-top:9px;padding-bottom:9px;border-bottom:1px solid var(--frt-deal-divider)!important}
+}
+@media(max-width:900px){
+  html #discounts-grid>tr.swiss-deal-row{padding-top:10px;padding-bottom:10px;border-bottom:1px solid var(--frt-deal-divider)!important}
+  html #tab-discounts #discounts-grid .frt-group-extra{min-height:44px}
 }
 """)
     print("FRT shared FR web revision:",SHA)
