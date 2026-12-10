@@ -844,31 +844,14 @@ function renderSingleDiscountCard(item) {''')
 
     apply_discount_header_sort(web)
 
-    # Mobile-only disclosure for the existing five toolbars.
+    # Build the mobile disclosure into the delivered HTML, before first paint.
+    from static_filter_layout import render_mobile_filter_layout
+    html.write_text(render_mobile_filter_layout(html.read_text(encoding="utf-8")),encoding="utf-8")
     edit(html, "</body>", r"""
 <script>
 (function(){
-  for(const bar of document.querySelectorAll('.tab-content :is(.discount-filter-row,.swiss-list-filters)')){
-    const items=Array.from(bar.children);
-    const search=items.find(el=>el.querySelector('input[id$="-search-input"]'));
-    if(!search)continue;
-    const extra=items.filter(el=>el!==search);
-    if(!extra.length)continue;
-    bar.classList.add('frt-filter-bar');
-    bar.parentElement.classList.add('frt-filter-panel');
-    search.classList.add('frt-filter-search');
-    extra.forEach((el,i)=>{
-      el.classList.add('frt-filter-extra');
-      if(!el.id)el.id=bar.closest('.tab-content').id+'-filter-'+i;
-    });
-    const button=document.createElement('button');
-    button.type='button';
-    button.className='frt-filter-toggle';
-    button.setAttribute('aria-expanded','false');
-    button.setAttribute('aria-controls',extra.map(el=>el.id).join(' '));
-    button.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/><circle cx="8" cy="6" r="2" fill="#047857"/><circle cx="15" cy="12" r="2" fill="#047857"/><circle cx="10" cy="18" r="2" fill="#047857"/></svg><span>'+ (bar.closest('#tab-discounts')?'篩選':'篩選與排序') +'</span><span aria-hidden="true">⌄</span>';
-    const summary=document.createElement('div');
-    summary.className='frt-filter-summary';
+  for(const bar of document.querySelectorAll('.frt-filter-bar')){
+    const button=bar.querySelector('.frt-filter-toggle'),summary=bar.querySelector('.frt-filter-summary');
     function update(){
       const parts=Array.from(bar.querySelectorAll('select'),s=>s.selectedOptions[0]?.textContent.trim()).filter(Boolean);
       const direction=bar.querySelector('[data-direction]');
@@ -883,8 +866,6 @@ function renderSingleDiscountCard(item) {''')
     bar.addEventListener('change',update);
     const observer=new MutationObserver(update);
     bar.querySelectorAll('select,[data-direction]').forEach(el=>observer.observe(el,{childList:true,subtree:true,attributes:true,attributeFilter:['data-direction','selected']}));
-    // After expanding, Tab moves from the toggle into the newly visible fields.
-    search.after(button,summary);
     update();
   }
 })();
