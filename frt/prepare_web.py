@@ -256,6 +256,10 @@ def main():
     edit(ROOT/"scripts/build_sqlite_site_version.py", "fafagoback.github.io/FoodRadar/version.json", "fafagoback.github.io/FoodRadar-TW/version.json")
     html=web/"index.html"
     edit(html, 'id="frt-remember-location" type="checkbox"', 'id="frt-remember-location" type="checkbox" checked')
+    # Explicit decimal keyboards and app-owned validation, without numeric placeholder ambiguity.
+    edit(html, '<form id="frt-location-form">', '<form id="frt-location-form" novalidate>')
+    edit(html, 'id="frt-lat" type="number" step="any" min="-90" max="90" placeholder="25.0330"', 'id="frt-lat" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="next" placeholder="請輸入緯度" aria-describedby="frt-location-status"')
+    edit(html, 'id="frt-lon" type="number" step="any" min="-180" max="180" placeholder="121.5654"', 'id="frt-lon" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="請輸入經度" aria-describedby="frt-location-status"')
     # The global search header button is sticky; reveal the field even from
     # the bottom of a long result list, without forcing a phone's keyboard.
     edit(html, "  document.getElementById('btn-global-search')?.addEventListener('click',()=>switchTab('tab-global-search'));",
@@ -298,7 +302,7 @@ def main():
     # Keep desktop sort controls in one flex row; avoid mobile sizing leaking into tables.
     with (web/"style.css").open("a",encoding="utf-8") as style:
         style.write("\n/* Wide layouts keep the original single-line Swiss toolbar. */\n@media(min-width:901px) {\n html .tab-content :is(.discount-filter-row,.swiss-list-filters) [data-sort-control] {\n   display:flex!important;flex-wrap:nowrap!important;align-items:center;gap:6px;white-space:nowrap!important;min-width:0\n }\n html .tab-content :is(.discount-filter-row,.swiss-list-filters) [data-sort-control] label {flex:0 0 auto;white-space:nowrap}\n html .tab-content :is(.discount-filter-row,.swiss-list-filters) [data-sort-control] select {flex:1 1 0;min-width:0;width:0;max-width:100%}\n html .tab-content :is(.discount-filter-row,.swiss-list-filters) [data-sort-control] button {flex:0 0 auto;white-space:nowrap}\n html .swiss-deals-table .deal-actions :is(a,button) {min-height:30px}\n}\n@media(min-width:1091px) {\n html #tab-discounts .discount-filter-row {grid-template-columns:minmax(170px,2fr) minmax(140px,1fr) minmax(155px,1fr) minmax(242px,1.7fr) auto!important;align-items:center}\n}\n@media(min-width:901px) and (max-width:1090px) {\n html :is(#tab-products,#tab-global-search) .swiss-list-filters {grid-template-columns:repeat(2,minmax(0,1fr))!important;overflow:visible}\n html :is(#tab-products,#tab-global-search) .swiss-list-filters [data-sort-control] {grid-column:1/-1!important}\n}\n")
-    edit(html, 'id="frt-radius" aria-label="搜尋半徑（公里）" type="number" min="0.1" max="100" step="any" value="5"', 'id="frt-radius" aria-label="搜尋半徑（公里）" type="number" min="0.1" max="5" step="any" value="3"')
+    edit(html, 'id="frt-radius" aria-label="搜尋半徑（公里）" type="number" min="0.1" max="100" step="any" value="5"', 'id="frt-radius" aria-label="搜尋半徑（公里）" type="number" inputmode="decimal" min="0.1" max="5" step="any" value="3" aria-describedby="frt-location-status"')
     edit(web/"app.js", "radiusKm: 5,", "radiusKm: 3,")
     # Insert immediately after main, before the first FR dashboard card.
     marker='<!-- 1. 頂部四大關鍵數據卡片 (Quick Metrics) -->'
@@ -984,6 +988,21 @@ html.dark{--frt-deal-stripe:#202323;--frt-deal-divider:#717773}
 @media(max-width:900px){
   html #discounts-grid>tr.swiss-deal-row{padding-top:10px;padding-bottom:10px;border-bottom:1px solid var(--frt-deal-divider)!important}
   html #tab-discounts #discounts-grid .frt-group-extra{min-height:44px}
+}
+""")
+    with (web/"style.css").open("a", encoding="utf-8") as style:
+        style.write(r"""
+#frt-manual input::placeholder{color:var(--swiss-muted);opacity:.8;font-size:14px}
+#frt-location-form input[aria-invalid="true"]{border:2px solid var(--swiss-red)!important}
+#frt-location-status{display:block;flex:0 0 100%;width:100%;text-align:center;line-height:1.5}
+#frt-location-status:empty{display:none}
+#frt-manual[hidden]{display:none!important}
+@media(max-width:600px){
+  html #frt-manual:not([hidden]){display:grid;width:100%;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  html #frt-manual label{display:flex;flex-direction:column;align-items:stretch;min-width:0}
+  html #frt-manual input{width:100%;box-sizing:border-box;font-size:16px!important;min-height:44px}
+  html #frt-search-location{grid-column:1/-1;width:100%;min-height:44px}
+  html #frt-location-panel{scroll-margin-top:12px;scroll-margin-bottom:max(16px,env(safe-area-inset-bottom))}
 }
 """)
     print("FRT shared FR web revision:",SHA)

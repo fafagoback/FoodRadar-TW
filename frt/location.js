@@ -1,4 +1,10 @@
 /* FRT-only coordinate control; all rendering and querying remains FR core. */
+// Parse typed/pasted decimal coordinates consistently, including iOS locale keyboards.
+function frtParseDecimal(value){
+  const normalized=String(value??'').trim().normalize('NFKC').replace(/\u2212/g,'-').replace(/,/g,'.');
+  if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized))return NaN;
+  return Number(normalized);
+}
 function frtValidRadius(r){return Number.isFinite(r)&&r>=0.1&&r<=5;}
 function frtValidLocation(a,b,r){
   return [a,b].every(Number.isFinite)&&Math.abs(a)<=90&&Math.abs(b)<=180&&frtValidRadius(r);
@@ -86,7 +92,7 @@ async function frtRunDashboard(task){
 function initFRTLocation(){
   const form=document.getElementById('frt-location-form');
   const lat=document.getElementById('frt-lat'),lon=document.getElementById('frt-lon'),radius=document.getElementById('frt-radius');
-  radius.addEventListener('input',()=>{if(radius.valueAsNumber>5)radius.value='5';});
+  radius.addEventListener('input',()=>{if(frtParseDecimal(radius.value)>5)radius.value='5';});
   const status=document.getElementById('frt-location-status');
   const locate=document.getElementById('frt-geolocate');
   const prefix=window.UBER_RADAR_CONFIG?.SINGLE_POINT?'fr':'frt';
@@ -97,9 +103,15 @@ function initFRTLocation(){
   const toggle=document.getElementById('frt-manual-toggle');
   function setManual(open){
     manual.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
-    if(open)lat.focus();
+    if(!open&&manual.contains(document.activeElement))document.activeElement.blur();
   }
   toggle.addEventListener('click',()=>setManual(manual.hidden));
+  for(const field of [lat,lon,radius]){
+    field.addEventListener('input',()=>{
+      field.removeAttribute('aria-invalid');
+      if(![lat,lon,radius].some(el=>el.getAttribute('aria-invalid')==='true'))status.textContent='';
+    });
+  }
   initDashboardLoading();
   function sync(){
     const f=APP_STATE.locationFilter;
@@ -108,6 +120,7 @@ function initFRTLocation(){
     radius.value=f.enabled?f.radiusKm:3;
     document.documentElement.classList.toggle('frt-location-ready',frtHasLocation()&&!window.FRT_DATA_PENDING);
     status.textContent='';
+    for(const field of [lat,lon,radius])field.removeAttribute('aria-invalid');
     setManual(false);
   }
   const {saved,location}=prefix==='frt'?frtStartupLocation:frtReadStoredLocation(prefix);
@@ -152,6 +165,7 @@ function initFRTLocation(){
     // A valid manual search takes priority over a still-pending browser location.
     if(pendingGeolocate)finishGeolocate(pendingGeolocate);
     feedback('');
+    if(form.contains(document.activeElement))document.activeElement.blur();
     APP_STATE.locationFilter=next;
     saveLocation(next);
     sync();
@@ -161,14 +175,21 @@ function initFRTLocation(){
   }
   form.addEventListener('submit',e=>{
     e.preventDefault();
-    const a=lat.valueAsNumber,b=lon.valueAsNumber,r=radius.valueAsNumber;
-    if(!frtValidLocation(a,b,r)){feedback('請輸入有效經緯度及 0.1–5 公里範圍。');setManual(true);return;}
+    const a=frtParseDecimal(lat.value),b=frtParseDecimal(lon.value),r=frtParseDecimal(radius.value);
+    if(!Number.isFinite(a)||Math.abs(a)>90){invalidField(lat,'請輸入有效緯度（-90 至 90）。');return;}
+    if(!Number.isFinite(b)||Math.abs(b)>180){invalidField(lon,'請輸入有效經度（-180 至 180）。');return;}
+    if(!canLocateWithRadius())return;
     apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
   });
+  function invalidField(field,message){
+    for(const el of [lat,lon,radius])el.removeAttribute('aria-invalid');
+    field.setAttribute('aria-invalid','true');
+    if(field!==radius)setManual(true);
+    feedback(message);
+  }
   function canLocateWithRadius(){
-    if(frtValidRadius(radius.valueAsNumber))return true;
-    feedback('請輸入有效的搜尋半徑（0.1–5 公里）。');
-    radius.focus();
+    if(frtValidRadius(frtParseDecimal(radius.value)))return true;
+    invalidField(radius,'請輸入有效的搜尋半徑（0.1–5 公里）。');
     return false;
   }
   locate.addEventListener('click',()=>{
@@ -182,7 +203,7 @@ function initFRTLocation(){
       if(!finishGeolocate(request))return;
       const a=Number(position.coords.latitude.toFixed(6));
       const b=Number(position.coords.longitude.toFixed(6));
-      const r=radius.valueAsNumber;
+      const r=frtParseDecimal(radius.value);
       if(changing||frtLoading)return;
       if(!canLocateWithRadius())return;
       if(!frtValidLocation(a,b,r)){feedback('無法取得有效位置，請重試或手動輸入。');setManual(true);return;}
@@ -190,7 +211,7 @@ function initFRTLocation(){
       apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
     },error=>{
       if(!finishGeolocate(request)||changing)return;
-      feedback(error.code===1?'未取得定位權限，請允許瀏覽器存取位置或手動輸入。':'無法取得目前位置，請重試或手動輸入。');
+      feedback(error.code===1?'定位權限未開啟，請允許瀏覽器存取位置，或手動輸入經緯度。':error.code===3?'定位逾時，請重新取得位置或手動輸入。':'目前無法取得位置，請確認定位服務已開啟，或手動輸入經緯度。');
       setManual(true);
     },{enableHighAccuracy:false,timeout:15000,maximumAge:0});
   });

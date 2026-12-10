@@ -43,7 +43,17 @@ async function main(){
   await page.goto(BASE+'?smoke='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
   await page.evaluate(()=>{window.__frtNavigationSentinel='same-document';});
   await page.locator('#frt-manual-toggle').click();
+  if(await page.locator('#frt-lat').evaluate(el=>document.activeElement===el))throw Error('Manual toggle must not force keyboard');
+  if(await page.locator('#frt-lat').inputValue()!==''||await page.locator('#frt-lon').inputValue()!=='')throw Error('Empty coordinates must not look prefilled');
+  for(const field of ['#frt-lat','#frt-lon']){
+    if(await page.locator(field).getAttribute('inputmode')!=='decimal')throw Error('Missing decimal keyboard '+field);
+  }
+  await page.locator('#frt-search-location').click();
+  if(await page.locator('#frt-lat').getAttribute('aria-invalid')!=='true')throw Error('Missing latitude validation');
   await page.locator('#frt-lat').fill('25.033');
+  await page.locator('#frt-search-location').click();
+  if(await page.locator('#frt-lon').getAttribute('aria-invalid')!=='true')throw Error('Missing longitude validation');
+  if(!(await page.evaluate(()=>frtParseDecimal('２５．０３３')===25.033&&frtParseDecimal('121,5654')===121.5654&&Number.isNaN(frtParseDecimal(''))&&Number.isNaN(frtParseDecimal('25.1x')))))throw Error('Coordinate decimal parsing');
   await page.locator('#frt-lon').fill('121.5654');
   const radius=page.locator('#frt-radius');
   if(await radius.getAttribute('max')!=='5')throw Error('Radius contract');
@@ -54,6 +64,7 @@ async function main(){
   }
   await radius.fill('5');
   await page.locator('#frt-search-location').click();
+  if(!(await page.locator('#frt-manual').isHidden()))throw Error('Successful manual search must collapse controls');
   await page.waitForFunction(()=>{const e=document.getElementById('stat-total-stores');return e&&/\d/.test(e.textContent)&&window.__FRT_SQL_RELEASE__?.generation;},null,{timeout:180000});
   if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Coordinate search reloaded the document');
   const actual=await page.evaluate(()=>window.__FRT_SQL_RELEASE__);
