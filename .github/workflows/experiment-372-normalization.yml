@@ -1,5 +1,5 @@
-name: FRT #372 global normalization experiment
-run-name: FRT #372｜跨店正規化容量實驗
+name: FRT #372 parallel normalization experiment
+run-name: FRT #372｜三路並行正規化實驗
 on:
   push:
     branches: [experiment/frt-372-global-normalization]
@@ -8,7 +8,11 @@ permissions:
   contents: read
   actions: read
 jobs:
-  normalize:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [baseline, search, detail]
     runs-on: ubuntu-latest
     timeout-minutes: 110
     steps:
@@ -16,32 +20,70 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Download immutable run 372 staging
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: frt-sql-staging
           run-id: '48329068098'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: data/experiment-372
-      - name: Install local-only PostgreSQL client
-        run: pip install 'psycopg[binary]==3.2.9'
-      - name: Measure baseline and candidate with full SQL parity
+      - run: pip install 'psycopg[binary]==3.2.9'
+      - name: Independent experiment
         shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
-          python -m py_compile frt/sql-serving/experiment_global_normalization.py
+          python -m py_compile frt/sql-serving/experiment_global_normalization.py frt/sql-serving/experiment_parallel_normalization.py
           manifest=$(find data/experiment-372 -name manifest.json -print -quit)
           test -n "$manifest"
           spool="$(dirname "$manifest")/spool"
           test -d "$spool"
-          python -u frt/sql-serving/experiment_global_normalization.py "$spool" 2>&1 | tee normalization.log
-      - name: Upload experimental measurements
+          mkdir -p stage
+          python -u frt/sql-serving/experiment_parallel_normalization.py "$MODE" "$spool" 2>&1 | tee stage/normalization.log
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
+        with:
+          name: frt-372-stage-${{ matrix.mode }}
+          path: stage/
+          if-no-files-found: warn
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
+  integrate:
+    needs: measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-sql-staging
+          run-id: '48329068098'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: data/experiment-372
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frt-372-stage-*
+          path: inputs
+      - run: pip install 'psycopg[binary]==3.2.9'
+      - name: Restore validated candidates, measure combined size and RPC parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=$(find data/experiment-372 -name manifest.json -print -quit)
+          test -n "$manifest"
+          spool="$(dirname "$manifest")/spool"
+          test -d "$spool"
+          mkdir -p stage
+          python -u frt/sql-serving/experiment_parallel_normalization.py integrate "$spool" --inputs inputs 2>&1 | tee stage/normalization.log
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: frt-372-normalization-report
-          path: |
-            normalization-report.json
-            normalization.log
+          path: stage/
           if-no-files-found: warn
+          overwrite: true
           retention-days: 7
