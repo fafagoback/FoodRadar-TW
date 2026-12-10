@@ -1,0 +1,140 @@
+const {webkit,devices}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const mode=process.argv[2],base=process.argv[3];
+const dir='iphone-results';
+const coords={latitude:25.033,longitude:121.5654,accuracy:15};
+const report={mode,base,engine:'WebKit',device:'iPhone 13',coordinates:coords,checks:[],errors:[]};
+const check=(name,details={})=>{report.checks.push({name,status:'PASS',...details});console.log('PASS',name,JSON.stringify(details));};
+const status=p=>p.locator('#frt-location-status').textContent();
+async function ready(p){
+  await p.goto(base+'?iphone-test='+Date.now(),{waitUntil:'domcontentloaded',timeout:90000});
+  await p.waitForFunction(()=>typeof frtHasLocation==='function'&&typeof APP_STATE!=='undefined'&&typeof frtRefreshDashboardScope==='function'&&document.getElementById('frt-geolocate')?.getBoundingClientRect().height>0,{},{timeout:90000});
+  await p.locator('#frt-geolocate').waitFor({state:'visible'});
+}
+async function tap(p,selector){await p.locator(selector).tap({timeout:60000});}
+async function screenshot(p,name){await p.screenshot({path:dir+'/'+name+'.png',timeout:30000});}
+async function coordinates(p){
+  assert.equal(await p.locator('#frt-lat').inputValue(),String(coords.latitude));
+  assert.equal(await p.locator('#frt-lon').inputValue(),String(coords.longitude));
+}
+async function installMockSearch(p){
+  // Only for isolated callback cases on the freshly compiled website.
+  // Live mode never replaces the dashboard search or any SQL response.
+  await p.evaluate(()=>{
+    window.__gpsSearches=[];
+    frtRefreshDashboardScope=async()=>{window.__gpsSearches.push({...APP_STATE.locationFilter});return true;};
+  });
+}
+async function main(){
+ await fs.mkdir(dir,{recursive:true});
+ const browser=await webkit.launch();
+ let context,page;
+ async function open(native){
+   if(context)await context.close();
+   context=await browser.newContext({...devices['iPhone 13'],locale:'zh-TW',timezoneId:'Asia/Taipei',...(native?{geolocation:coords,permissions:['geolocation']}:{})});
+   page=await context.newPage();
+   page.on('pageerror',e=>report.errors.push(e.message));
+   page.setDefaultTimeout(30000);
+   await ready(page);
+   return page;
+ }
+ try{
+  await open(true);
+  report.ua=await page.evaluate(()=>navigator.userAgent);
+  assert.match(report.ua,/iPhone/);
+  assert.equal(await page.evaluate(()=>navigator.maxTouchPoints>0),true);
+  check('iPhone Safari user agent and touch input',{ua:report.ua});
+  await screenshot(page,'01-initial');
+  if(mode==='built'){
+   await installMockSearch(page);
+   await tap(page,'#frt-manual-toggle');
+   for(const f of ['#frt-lat','#frt-lon']){
+    assert.equal(await page.locator(f).getAttribute('placeholder'),null);
+    assert.equal(await page.locator(f).getAttribute('inputmode'),'decimal');
+    assert.equal(await page.locator(f).inputValue(),'');
+   }
+   assert.equal(await page.locator('#frt-lat').evaluate(e=>document.activeElement===e),false);
+   assert.equal(await page.locator('#frt-radius').inputValue(),'3');
+   await screenshot(page,'02-empty-coordinate-fields');
+   await tap(page,'#frt-search-location');
+   assert.match(await status(page),/緯度/);
+   await tap(page,'#frt-manual-toggle');
+   check('Empty coordinates, no placeholder, decimal keyboard and validation');
+   await tap(page,'#frt-geolocate');
+   await page.waitForFunction(()=>window.__gpsSearches.length===1);
+   await coordinates(page);
+   assert.equal(await page.locator('#frt-geolocate').isDisabled(),false);
+   assert.equal(await page.evaluate(()=>window.__gpsSearches[0].radiusKm),3);
+   await tap(page,'#frt-manual-toggle');
+   await screenshot(page,'03-native-webkit-location');
+   check('Actual WebKit geolocation API with emulated coordinates and granted permission');
+   await open(false);
+   await installMockSearch(page);
+   await page.evaluate(()=>{
+    window.__gpsCalls=[];
+    Object.defineProperty(navigator,'geolocation',{configurable:true,value:{getCurrentPosition(success,error,options){window.__gpsCalls.push({success,error,options});}}});
+   });
+   await tap(page,'#frt-geolocate');
+   assert.equal(await page.evaluate(()=>window.__gpsCalls.length),1);
+   await page.evaluate(()=>window.__gpsCalls[0].error({code:1}));
+   assert.match(await status(page),/定位權限未開啟/);
+   assert.equal(await page.locator('#frt-geolocate').isDisabled(),false);
+   assert.equal(await page.evaluate(()=>window.__gpsCalls.length),1);
+   await screenshot(page,'04-permission-denied');
+   check('Permission denied callback explains recovery without looping');
+   await tap(page,'#frt-geolocate');
+   await page.evaluate(()=>window.__gpsCalls[1].error({code:3}));
+   assert.match(await status(page),/2\/3/);
+   assert.equal(await page.evaluate(()=>window.__gpsCalls[2].options.enableHighAccuracy),true);
+   await screenshot(page,'05-retry');
+   await page.evaluate(()=>window.__gpsCalls[2].error({code:2}));
+   assert.match(await status(page),/3\/3/);
+   await page.evaluate(c=>{frtScopeRefresh=Promise.resolve();window.__gpsCalls[3].success({coords:c});},coords);
+   await coordinates(page);
+   assert.match(await status(page),/已取得位置/);
+   assert.equal(await page.evaluate(()=>window.__gpsSearches.length),0);
+   await page.evaluate(()=>{frtScopeRefresh=null;});
+   await page.waitForFunction(()=>window.__gpsSearches.length===1);
+   check('Two automatic retries, coordinates retained during refresh and search starts once');
+   await tap(page,'#frt-geolocate');
+   await page.evaluate(()=>{window.__gpsCalls[4].error({code:3});window.__gpsCalls[5].error({code:2});window.__gpsCalls[6].error({code:3});});
+   assert.match(await status(page),/定位逾時（已嘗試 3 次）/);
+   assert.equal(await page.locator('#frt-geolocate').isDisabled(),false);
+   assert.equal(await page.evaluate(()=>window.__gpsCalls.length),7);
+   await screenshot(page,'06-three-failures');
+   check('Final failure explains reason and restores location button');
+  }else{
+   try{const r=await context.request.get(new URL('version.json',base).href+'?t='+Date.now());report.version=r.ok()?await r.json():{http:r.status()};}catch(e){report.versionError=e.message;}
+   const responses=[];
+   page.on('response',async r=>{
+    if(!r.url().includes('/rest/v1/rpc/frt_catalog_read_rpc')||r.request().method()!=='POST')return;
+    try{const q=r.request().postDataJSON();responses.push({method:q.method,status:r.status(),args:q.args});}catch{}
+   });
+   await tap(page,'#frt-geolocate');
+   await page.waitForFunction(()=>APP_STATE.locationFilter?.enabled&&APP_STATE.locationFilter.latitude===25.033&&APP_STATE.locationFilter.longitude===121.5654,{},{timeout:90000});
+   await coordinates(page);
+   check('Live website received coordinates from real WebKit geolocation API');
+   await page.waitForFunction(()=>{const s=document.getElementById('frt-load-status')?.textContent||'';return /讀取完成|搜尋完成/.test(s);},{},{timeout:180000});
+   await page.waitForFunction(()=>APP_STATE.loadedTabs.has('tab-discounts'),{},{timeout:180000});
+   assert.ok(responses.some(r=>r.method==='overview'&&r.status>=200&&r.status<300),'No real successful overview SQL request');
+   report.sql=responses;
+   check('Live SQL search completed',{stores:await page.locator('#stat-total-stores').textContent(),discountRows:await page.locator('#discounts-grid tr').count()});
+   await screenshot(page,'02-live-search-results');
+   await tap(page,'#frt-manual-toggle');
+   await coordinates(page);
+   await screenshot(page,'03-live-coordinate-fields');
+   for(const f of ['#frt-lat','#frt-lon'])assert.equal(await page.locator(f).getAttribute('placeholder'),null,'Live placeholder still present: '+f);
+   check('Live coordinate fields have no placeholders');
+  }
+ }catch(e){
+  report.failure=e.stack||String(e);
+  if(page){try{report.uiStatus=await status(page);await screenshot(page,'99-failure');}catch{}}
+  throw e;
+ }finally{
+  await fs.writeFile(dir+'/report.json',JSON.stringify(report,null,2));
+  console.log('IPHONE_REPORT='+JSON.stringify(report));
+  await browser.close();
+ }
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

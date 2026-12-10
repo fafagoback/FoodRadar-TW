@@ -1,0 +1,73 @@
+name: FRT iPhone Safari 定位驗收
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/iphone-safari.yml'
+      - 'frt/tests/iphone_safari.cjs'
+      - 'frt/location.js'
+      - 'frt/prepare_web.py'
+permissions:
+  contents: read
+jobs:
+  built:
+    name: 最新程式｜iPhone WebKit 定位與重試
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build actual FRT website
+        run: |
+          python -m pip install Pillow==11.3.0
+          python frt/prepare_web.py
+      - name: Install WebKit
+        run: |
+          npm install --no-save playwright@1.56.1
+          npx playwright install --with-deps webkit
+      - name: Start local website
+        run: |
+          python -m http.server 8765 --bind 127.0.0.1 --directory web > /tmp/frt-iphone-http.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8765/index.html >/dev/null && exit 0; sleep 1; done
+          exit 1
+      - name: Test iPhone Safari
+        run: node frt/tests/iphone_safari.cjs built http://127.0.0.1:8765/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-built-screenshots
+          path: iphone-results/
+  live:
+    name: 線上實測｜${{ matrix.site }}｜iPhone WebKit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - site: test
+            url: https://fafagoback.github.io/FoodRadar-TW/
+          - site: production
+            url: https://discount.monsterport.com/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install WebKit
+        run: |
+          npm install --no-save playwright@1.56.1
+          npx playwright install --with-deps webkit
+      - name: Open real website and perform live search
+        run: node frt/tests/iphone_safari.cjs live "${{ matrix.url }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-live-${{ matrix.site }}-screenshots
+          path: iphone-results/
