@@ -289,7 +289,7 @@ def main():
             # actual running handoff step instead; the exact parent, successful
             # DB16 and completed writers are still required by the shared guard.
             ('    gates=[j for j in jobs if j.get("name")=="01｜SB 正式 SQL 完成後才啟動網站 02"]',
-             '    gates=[j for j in jobs if any(s.get("name") in ("FRT_HANDOFF｜交接 02 網站及 03 清理", "本 Run SQL 驗證及發布成功才進行 Pages") and s.get("status")=="in_progress" for s in (j.get("steps") or []))]'),
+             '    gates=[j for j in jobs if any(s.get("name") in ("FRT_HANDOFF｜觸發 02 網站部署", "FRT_HANDOFF｜交接 02 網站及 03 清理", "本 Run SQL 驗證及發布成功才進行 Pages") and s.get("status")=="in_progress" for s in (j.get("steps") or []))]'),
         ])
 
         # FRT production also reads the live HF pointer; check the actual

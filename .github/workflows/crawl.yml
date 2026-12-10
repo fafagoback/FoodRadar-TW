@@ -1420,15 +1420,15 @@ jobs:
         run: python3 frt/action_report.py db16
 
   final_gate:
-    name: 02／03｜網站部署與清理交接
+    name: 交接｜觸發 02 網站部署
     needs: [discover_once, ingest, db_plan, db_workers, db_recovery_workers, db_merge]
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 135
+    timeout-minutes: 5
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: FRT_HANDOFF｜交接 02 網站及 03 清理
+      - name: FRT_HANDOFF｜觸發 02 網站部署
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.db_plan.result }}
@@ -1446,10 +1446,7 @@ jobs:
             [[ "$PUBLISH" == success ]] || { echo "::error::DB16 接續發布失敗"; exit 1; }
             [[ "$GITHUB_REF_NAME" == main ]] || exit 0
             python frt/pipeline_handoff.py complete
-            if [[ "$CRAWL_AFTER_RECOVERY" == true ]]; then
-              gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
-            fi
-            echo "DB16 接續發布、02 網站、03 清理均完成。" >> "$GITHUB_STEP_SUMMARY"
+            echo "DB16 接續發布成功，02 網站已觸發；03 由 02 交接。" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           [[ "$PLAN" == success ]] || { echo "::error::DB 計畫失敗"; exit 1; }
@@ -1468,7 +1465,7 @@ jobs:
           [[ "$PUBLISH" == success ]] || { echo "::error::DB16/SQL 發布失敗"; exit 1; }
           [[ "$GITHUB_REF_NAME" == main ]] || exit 0
           python frt/pipeline_handoff.py complete
-          echo "01 SQL、02 網站、03 清理均完成。" >> "$GITHUB_STEP_SUMMARY"
+          echo "01 SQL 發布成功，02 網站已觸發；03 由 02 交接。" >> "$GITHUB_STEP_SUMMARY"
       - name: 交接結果報告（不重複驗證已發布資料）
         if: ${{ !cancelled() }}
         env:
@@ -1478,15 +1475,15 @@ jobs:
           RUN_MODE: ${{ inputs.mode || 'crawl' }}
         run: |
           if [[ "$FINAL_RESULT" != success ]]; then
-            echo '## 整套流程失敗：資料、SQL、網站或清理驗收未通過' >> "$GITHUB_STEP_SUMMARY"
+            echo '## 01 失敗：資料、SQL 發布或 02 觸發未通過' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$GITHUB_REF_NAME" == main && "$PUBLISH" == success && ( "$DB_ACTIVE" == true || "$RUN_MODE" == resume_db16 || "$RUN_MODE" == resume_sql || "$RUN_MODE" == resume_native ) ]]; then
-            echo '## 整套流程成功：01 SQL 發布、02 網站及 03 清理均通過' >> "$GITHUB_STEP_SUMMARY"
+            echo '## 01 成功：SQL 已發布，02 已確認觸發；後續各自回報結果' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$DB_ACTIVE" == false ]]; then
             echo '## 本次無新資料：維持既有 SQL 與網站，未重新部署' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$GITHUB_REF_NAME" != main ]]; then
-            echo '## 非 MAIN：未執行正式網站發布，不判定整套流程成功' >> "$GITHUB_STEP_SUMMARY"
+            echo '## 非 MAIN：未觸發正式網站部署' >> "$GITHUB_STEP_SUMMARY"
           else
-            echo '## 尚未確認整套流程成功' >> "$GITHUB_STEP_SUMMARY"
+            echo '## 尚未確認 01 發布與交接成功' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           echo '個別失敗工作機保留紅叉；以上以實際驗收為準。' >> "$GITHUB_STEP_SUMMARY"

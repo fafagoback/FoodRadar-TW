@@ -193,7 +193,7 @@ class WorkflowParity(unittest.TestCase):
         self.assertIn("retire_live.py",str(retirement["steps"]))
         self.assertIn("actions/deploy-pages@v4",str(jobs["release"]))
         self.assertIn("pages_live_smoke.cjs",str(jobs))
-        self.assertIn("gh workflow run fr-retention.yml",str(jobs["retire_old_catalog"]))
+        self.assertIn("python3 frt/pipeline_handoff.py cleanup",str(jobs["retire_old_catalog"]))
         self.assertNotIn("src/fr_db/prepare_release.py",str(pages))
         self.assertNotIn("src/fr_db/hf_cleanup.py",str(pages))
         crawl=load("crawl.yml")

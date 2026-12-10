@@ -10,13 +10,17 @@ on:
         type: string
         required: false
       parent_crawl_run_id:
-        description: '正在等待 03 的 01 Run ID'
+        description: '來源 01 Run ID（安全檢查）'
         type: string
         required: false
       source_run_id:
         description: '02 網站部署 Run ID（留空為獨立清理）'
         type: string
         required: false
+      crawl_after_recovery:
+        description: '本次清理成功後啟動新爬蟲'
+        type: boolean
+        default: false
       db_only:
         description: '只刪除已退役的 HF DB/ 網站資料，不動 Raw、State 或 Artifact'
         type: boolean
@@ -123,6 +127,11 @@ jobs:
       - name: 確認本次清理確實完成
         if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
         run: echo '03 完成受保護的清理，保留 SB 正式資料、State 和 180 天 Raw；DB 歷史維持 60 天。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 接續發布完成後啟動新爬蟲
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true && inputs.db_only != true && inputs.crawl_after_recovery == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
       - name: 本階段中文成果報告
         if: ${{ !cancelled() }}
         continue-on-error: true
