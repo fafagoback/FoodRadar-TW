@@ -90,7 +90,8 @@ async function main(){
     assert.match(await status(page),/此介面無法取得定位，請使用外部瀏覽器/);
     assert.equal(await page.locator(fallback).isVisible(),true);
     assert.match(await page.locator(fallback).textContent(),/使用外部瀏覽器開啟，取得目前位置/);
-    assert.equal(await page.locator('#frt-location-status').evaluate(e=>getComputedStyle(e).color),'rgb(180, 35, 24)');
+    assert.equal(await page.locator('#frt-location-status').evaluate(e=>getComputedStyle(e).color),'rgb(255, 0, 0)');
+    assert.equal(await page.locator('#frt-location-status').evaluate(e=>getComputedStyle(e).fontSize),'20px');
     assert.equal(await page.locator('#frt-geolocate').isDisabled(),false);
     assert.equal(await page.evaluate(()=>window.__gpsCalls.length),1);
     assert.equal(await page.locator('#frt-open-external-browser').count(),0);
