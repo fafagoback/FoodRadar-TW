@@ -50,4 +50,28 @@ class IndependentStateTest(unittest.TestCase):
         self.files.update({v["path"]:True for v in later["state"].values()})
         with self.assertRaises(ValueError):r.commit_computed(self.api,"repo",later,self.old)
         self.assertEqual(r.latest_history(self.api,"repo"),self.new)
+    def test_old_pending_can_be_adopted_without_sb(self):
+        self.new["db"]={"batch":self.new["batch_id"],"generation":"g","sha256":"x"}
+        self.files[r.PENDING]={"prior":self.old,"receipt":self.new}
+        with patch.object(r,"active_version",side_effect=AssertionError("SB must not be called")):
+            got=r.recover_history_only(self.api,"repo")
+        self.assertEqual(got["batch_id"],self.new["batch_id"])
+        self.assertEqual(self.files[r.STATE],self.old)
+        self.assertIn(r.PENDING,self.files)
+    def test_serving_rebase_without_history_rollback(self):
+        other=state("20261209120000","c")
+        self.new["batches"]=[[other["batch_id"]]]
+        self.assertEqual(r.publication_parent(other,{"prior":self.old},self.new),other)
+        with self.assertRaises(ValueError):
+            r.publication_parent(self.new,{"prior":self.old},other)
+        with self.assertRaises(ValueError):
+            r.publication_parent(other,{"prior":self.old},dict(self.new,batches=[]))
+    def test_cleanup_keeps_unpublished_recent_artifact(self):
+        from datetime import datetime,timezone
+        later=state("20261210100000","c")
+        self.files.update({v["path"]:True for v in later["state"].values()})
+        r.commit_computed(self.api,"repo",later,self.old)
+        paths=set(self.files)
+        now=datetime(2026,12,10,12,tzinfo=timezone.utc)
+        self.assertFalse(set(selection(paths,self.old,now,computed=later)) & {v["path"] for v in self.new["state"].values()})
 if __name__=="__main__":unittest.main()

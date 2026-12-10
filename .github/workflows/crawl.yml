@@ -55,8 +55,6 @@ jobs:
         uses: actions/checkout@v4
       - name: 使用唯一 FR 核心程式
         run: python3 frt/bootstrap.py
-      - name: 雙庫例行發布前置檢查（僅讀取版本與權限狀態）
-        run: python3 frt/sql-serving/rotation.py
       - name: 驗證掃描點設定及三角網格（爬取前）
         run: node frt/sql-serving/seed_mesh.mjs
       - name: 準備 Python 執行環境
@@ -772,30 +770,6 @@ jobs:
           INGEST_RESULT: ${{ needs.ingest.result }}
         run: python scripts/action_summary.py crawl
 
-  publication_preflight:
-    name: 發布前復原舊批次與退役資料庫
-    concurrency:
-      group: foodradar-database-publisher
-      cancel-in-progress: false
-    needs: [ingest]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db' || inputs.mode == 'resume_db16' || inputs.mode == 'resume_sql' || inputs.mode == 'resume_native'))) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 65
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 準備 Python 執行環境
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: 安裝所需套件
-        run: python -m pip install 'huggingface_hub>=0.30,<2' requests
-      - name: 恢復待發布資料並確認已退役 DB 清空
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python frt/pipeline_handoff.py prepare
-
   db_plan:
     needs: [ingest]
     name: 00｜核對 HF Raw 與既有 State（不重新爬取）
@@ -1211,7 +1185,7 @@ jobs:
 
   db_merge:
     name: DB 16｜驗收、合併、直接發布 SB
-    needs: [publication_preflight, db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
+    needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
     if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'resume_db16' || inputs.mode == 'resume_sql' || inputs.mode == 'resume_native')) || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
     concurrency:
       group: foodradar-database-publisher
@@ -1346,6 +1320,9 @@ jobs:
       - name: 平行驗證及直接合併店家 State（不重算價格、不建立 SQLite）
         if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}
         run: python frt/sql-serving/direct_db16.py
+      - name: 已驗證 State 獨立提交 HF（不依賴 SB 或 SQL 建置）
+        if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}
+        run: python frt/sql-serving/history_checkpoint.py --verified-dir data/db16 --plan data/frt-db-plan.json
       - name: 清除已驗證且已合併的工作機本機暫存
         if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}
         run: |
@@ -1360,8 +1337,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: 安裝本機 PostgreSQL 容量實測驅動
-        run: python -m pip install 'psycopg[binary]==3.2.9'
       - name: DB16 建立待上傳 SB 的完整 SQL 資料（不建立中間 SQLite）
         id: prepare_sql
         if: ${{ inputs.mode != 'resume_sql' }}
@@ -1396,9 +1371,9 @@ jobs:
       - name: 完整 SQL Artifact 保存成功後移除 Native 本機暫存
         if: ${{ steps.persist_sql.outcome == 'success' }}
         run: rm -rf -- data/frt-native-checkpoint
+      - name: 安裝本機 PostgreSQL 容量實測驅動
+        run: python -m pip install 'psycopg[binary]==3.2.9'
       - name: Artifact 成功後才實測容量及上傳 SB
-        env:
-          FRT_PUBLICATION_PREFLIGHT: ${{ needs.publication_preflight.result }}
         run: python frt/sql-serving/release.py --publish-staging data/frt-sql-staging --output data/frt-release
       - name: 新版 SQL 已切換，清空舊資料庫（不等待網站驗收）
         run: |

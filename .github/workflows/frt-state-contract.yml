@@ -7,6 +7,7 @@ on:
       - '.github/workflows/crawl.yml'
       - 'frt/bootstrap.py'
       - 'frt/sql-serving/state_recovery.py'
+      - 'frt/sql-serving/history_checkpoint.py'
       - 'frt/sql-serving/release.py'
       - 'frt/sql-serving/cleanup.py'
       - 'frt/tests/test_independent_state.py'
@@ -28,14 +29,19 @@ jobs:
         run: python -m pip install 'huggingface_hub>=0.30,<2' PyYAML
       - name: Python 語法及工作流程檢查
         run: |
-          python -m py_compile frt/bootstrap.py frt/sql-serving/release.py frt/sql-serving/state_recovery.py frt/sql-serving/cleanup.py
+          python -m py_compile frt/bootstrap.py frt/sql-serving/release.py frt/sql-serving/state_recovery.py frt/sql-serving/cleanup.py frt/sql-serving/history_checkpoint.py
           python - <<'PY'
           import yaml
           from pathlib import Path
           jobs=yaml.safe_load(Path(".github/workflows/crawl.yml").read_text())["jobs"]
-          assert "publication_preflight" not in jobs["db_plan"]["needs"]
-          assert "publication_preflight.result == 'success'" not in jobs["db_merge"]["if"]
-          assert "FRT_PUBLICATION_PREFLIGHT" in str(jobs["db_merge"]["steps"])
+          assert "publication_preflight" not in jobs
+          assert "rotation.py" not in str(jobs["discovery_plan"]["steps"])
+          steps=jobs["db_merge"]["steps"]
+          history=next(i for i,s in enumerate(steps) if "history_checkpoint.py" in s.get("run",""))
+          native=next(i for i,s in enumerate(steps) if "--prepare-only" in s.get("run",""))
+          node=next(i for i,s in enumerate(steps) if s.get("uses","").startswith("actions/setup-node"))
+          sql=next(i for i,s in enumerate(steps) if "psycopg" in s.get("run",""))
+          assert history<node<native<sql
           PY
       - name: 歷史 State、舊發布復原及清理保護測試
         run: |

@@ -76,7 +76,13 @@ def selection(paths,state,now=None,pending=None,computed=None):
     targets=set()
     for p in paths:
         if p.startswith("DB/"):targets.add(p);continue
-        if p.startswith("State/versions/") and p not in protected:targets.add(p);continue
+        if p.startswith("State/versions/") and p not in protected:
+            # Keep unpublished checkpoints while their SQL artifacts are within
+            # the seven-day recovery window. Do not grow indefinitely.
+            m=re.fullmatch(r"State/versions/(\d{14})/.+",p)
+            recovery_cutoff=(now or datetime.now(timezone(timedelta(hours=8))))-timedelta(days=7)
+            if m and m[1]>batch and datetime.strptime(m[1],"%Y%m%d%H%M%S").replace(tzinfo=timezone(timedelta(hours=8)))>=recovery_cutoff:continue
+            targets.add(p);continue
         if p.startswith("State/current/") and p!=STATE:targets.add(p);continue
         m=re.fullmatch(r"Raw/(\d{14})/.+",p)
         if m and m[1]<=batch and datetime.strptime(m[1],"%Y%m%d%H%M%S").replace(tzinfo=timezone(timedelta(hours=8)))<cutoff:targets.add(p)

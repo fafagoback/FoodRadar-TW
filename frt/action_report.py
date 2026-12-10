@@ -26,6 +26,8 @@ def main(stage):
     title={"db16":"01｜資料庫彙整與發布","pages":"02｜網站部署","retire":"02｜舊資料庫退役","cleanup":"03｜儲存空間清理"}[stage]
     rows=[("執行結果",status(job))]
     if stage=="db16":
+        history=read("data/db16/history-commit.json") or read("data/frt-release/history-ready.json")
+        rows.extend([("歷史 State 獨立更新","已完成" if history else "未確認"),("歷史 State 批次",history.get("batch_id","未確認"))])
         report=read("data/frt-release/sql-publish-report.json")
         published=read("data/frt-release/published.json").get("db",{})
         rows.extend([("正式資料批次",published.get("batch","未確認")),("店家數",count(report.get("stores"))),("商品數",count(report.get("products"))),("來源資料大小",size(report.get("source_bytes"))),("正式發布憑證","已產生" if published else "未取得")])

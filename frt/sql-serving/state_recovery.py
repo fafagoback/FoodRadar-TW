@@ -96,6 +96,34 @@ def commit_computed(api,repo,receipt,expected_previous=None,allow_older=False):
         return saved
     raise RuntimeError("Unable to commit computed State")
 
+def recover_history_only(api,repo):
+    """Adopt a pre-upgrade durable pending journal without consulting SB."""
+    rev=head(api,repo)
+    current=latest_history(api,repo,rev)
+    pending=read(api,repo,PENDING,rev)
+    published=read(api,repo,STATE,rev)
+    if not pending or pending.get("prior")!=published:return current
+    receipt=pending.get("receipt") or {}
+    if current is not None and receipt.get("batch_id","")<=current["batch_id"]:return current
+    # A legacy pending journal was created only after State and capacity validation.
+    if not matches(receipt,receipt.get("db")):raise ValueError("Invalid historical recovery journal")
+    return commit_computed(api,repo,receipt,published)
+
+def publication_parent(current,draft,receipt):
+    """Rebase only the serving journal; never change the historical checkpoint."""
+    if current is None:raise ValueError("Missing active serving receipt")
+    if current["batch_id"]>receipt["batch_id"]:raise ValueError("SQL publication rollback")
+    if current["batch_id"]==receipt["batch_id"]:
+        if history_identity(current)!=history_identity(receipt):
+            raise ValueError("Same-batch rebuild must use exact retained State")
+        return current
+    if current!=draft["prior"]:
+        # A later serving cutover can be an ancestor of the immutable artifact.
+        known={row[0] for row in receipt.get("batches",[]) if isinstance(row,(list,tuple)) and row}
+        if current["batch_id"] not in known:
+            raise ValueError("Serving batch not covered by prepared history")
+    return current
+
 def matches(state,active):
     return bool(state and active and state.get("batch_id")==active.get("batch") and
         all(state.get("db",{}).get(k)==active.get(k) for k in ("batch","generation","sha256")))
@@ -137,11 +165,7 @@ def stage(draft_path,generation,manifest):
     api=HfApi(token=os.environ["HF_TOKEN"]);repo=CFG["hf_repo_id"]
     active=active_version();current=recover(api,repo,active)
     if current==receipt:return
-    if current!=draft["prior"]:raise ValueError("Concurrent State change before SB publication")
-    if current is not None and receipt["batch_id"]==current["batch_id"]:
-        for key in ("pack","index"):
-            if receipt["state"][key]["sha256"]!=current["state"][key]["sha256"]:
-                raise ValueError("Same-batch rebuild must use the exact retained State")
+    publication_parent(current,draft,receipt)
     rev=head(api,repo)
     if read(api,repo,STATE,rev)!=current:raise ValueError("Concurrent State change before journal")
     for item in receipt["state"].values():
