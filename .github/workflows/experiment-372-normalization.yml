@@ -1,5 +1,5 @@
 name: FRT #372 shared normalization and SQL compression matrix
-run-name: FRT #372｜共同正規化 → 四組 SQL 壓縮比較
+run-name: FRT #372｜沿用共同成果 → SQL 查詢加速驗證
 on:
   push:
     branches: [experiment/frt-372-global-normalization]
@@ -11,53 +11,11 @@ concurrency:
   group: frt-372-shared-compression-matrix
   cancel-in-progress: true
 jobs:
-  prepare:
-    runs-on: ubuntu-latest
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - uses: actions/download-artifact@v4
-        with:
-          name: frt-sql-staging
-          run-id: '48329068098'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: data/experiment-372
-      - run: pip install 'psycopg[binary]==3.2.9'
-      - name: Normalize and build shared templates once
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m py_compile frt/sql-serving/experiment_field_normalization.py frt/sql-serving/experiment_menu_templates.py frt/sql-serving/experiment_compression_matrix.py
-          manifest=$(find data/experiment-372 -name manifest.json -print -quit)
-          test -n "$manifest"
-          spool="$(dirname "$manifest")/spool"
-          test -d "$spool"
-          python -u frt/sql-serving/experiment_field_normalization.py "$spool" prepare 2>&1 | tee normalization.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frt-372-shared-normalized
-          path: common/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: frt-372-shared-report
-          path: |
-            normalization-report.json
-            normalization.log
-          if-no-files-found: warn
-          retention-days: 7
   compress:
-    needs: prepare
     strategy:
       fail-fast: false
       matrix:
-        mode: [pglz, lz4, hybrid, hybrid_default_toast]
+        mode: [lz4, hybrid]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -74,6 +32,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: frt-372-shared-normalized
+          run-id: '48467584684'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: common
       - run: pip install 'psycopg[binary]==3.2.9'
       - name: Recompress identical normalized data and benchmark SQL
@@ -86,6 +46,7 @@ jobs:
           test -n "$manifest"
           spool="$(dirname "$manifest")/spool"
           test -d "$spool"
+          python -m py_compile frt/sql-serving/experiment_fast_menu_reader.py frt/sql-serving/experiment_field_normalization.py frt/sql-serving/experiment_compression_matrix.py
           python -u frt/sql-serving/experiment_compression_matrix.py "$spool" "$MODE" --common common 2>&1 | tee normalization.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -97,8 +58,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   compare:
-    needs: [prepare, compress]
-    if: always() && needs.prepare.result == 'success'
+    needs: compress
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -110,7 +71,7 @@ jobs:
         run: |
           python - <<'PY'
           import json,os,pathlib
-          modes=["pglz","lz4","hybrid","hybrid_default_toast"]
+          modes=["lz4","hybrid"]
           out=[]
           for mode in modes:
               p=pathlib.Path("results")/("frt-372-compression-"+mode)/"normalization-report.json"

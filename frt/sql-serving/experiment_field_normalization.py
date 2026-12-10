@@ -393,44 +393,11 @@ def benchmark(pg,gen,manifest,report):
     exp.phase("baseline_rpc")
     expected,report["baseline_rpc"],report["baseline_rpc_errors"]=rpc(pg,gen,manifest,"baseline")
     exp.save()
-    search=(ROOT/"search.sql").read_text()
-    reader=(ROOT/"sql-native-reader.sql").read_text()
-    # Search directly against the normalized relationship storage. Avoid
-    # rebuilding every store's name-ID array for each ordinary query.
-    source='frt_catalog."FRT_search_store"'
-    assert search.count(source)==1
-    search=search.replace(source,"frt_field.store_product")
-    select="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,u.*"
-    assert search.count(select)==1
-    select_new="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,p.name_ids[(u.product_id-1)%2048+1] AS name_id,u.category_id,u.price_id,u.flags,u.discount_pct,u.savings,u.verified_pct,u.seen_id,u.first_id,u.ord"
-    search=search.replace(select,select_new)
-    old_expand="""CROSS JOIN LATERAL unnest(s.name_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
- WITH ORDINALITY u(name_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)"""
-    assert search.count(old_expand)==1
-    new_expand="""CROSS JOIN LATERAL unnest(s.product_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
- WITH ORDINALITY u(product_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)"""
-    search=search.replace(old_expand,new_expand+" LEFT JOIN frt_field.product_segment p ON x.need_names AND p.segment=(u.product_id-1)/2048"+
-                          (" CROSS JOIN frt_field.number_dictionary nd" if numeric else ""))
-    if numeric:
-        # Decode only the three original numeric values in the expanded
-        # search stage; downstream sorting and filters see float8 again.
-        start=search.index("), expanded AS MATERIALIZED (")
-        end=search.index("), names AS MATERIALIZED",start)
-        section=search[start:end]
-        for k in FLOAT_FIELDS:
-            section=section.replace("u."+k+",","nd."+k+"[u."+k+"] AS "+k+",",1)
-            section=section.replace("u."+k+">=","nd."+k+"[u."+k+"]>=")
-        search=search[:start]+section+search[end:]
-    search=search.replace('frt_catalog."FRT_relational_prices"',"frt_field.price_view")
-    for old,new in (("FRT_search_store","search_view"),("FRT_relational_prices","price_view")):
-        reader=reader.replace('frt_catalog."'+old+'"',"frt_field."+new)
-    reader=reader.replace('frt_catalog."FRT_shop_chunks"',"frt_field.shop").replace('frt_catalog."FRT_dictionary"',"frt_field.dictionary")
-    reader,n=re.subn(r"desc0:=CASE WHEN dr=-1 THEN NULL WHEN dr=-2 THEN '' WHEN dr>=0 THEN .*? END;",
-      "SELECT d.value INTO STRICT desc0 FROM frt_field.store_product l JOIN frt_field.product_segment p ON p.segment=(l.product_ids[j]-1)/2048 JOIN frt_field.description d ON d.id=p.description_ids[(l.product_ids[j]-1)%2048+1] WHERE l.generation=g AND l.store_id=id0;",reader)
-    assert n==1,"description reader replacement"
-    pg.execute("GRANT USAGE ON SCHEMA frt_field TO frt_catalog_reader; GRANT SELECT ON ALL TABLES IN SCHEMA frt_field TO frt_catalog_reader")
+    from experiment_fast_menu_reader import install, reader_sql, search_sql
     exp.phase("candidate_reader_install")
-    pg.execute(search);pg.execute(reader)
+    install(pg)
+    pg.execute("GRANT USAGE ON SCHEMA frt_field TO frt_catalog_reader; GRANT SELECT ON ALL TABLES IN SCHEMA frt_field TO frt_catalog_reader")
+    pg.execute(search_sql());pg.execute(reader_sql())
     exp.phase("candidate_rpc")
     got,report["candidate_rpc"],report["candidate_rpc_errors"]=rpc(pg,gen,manifest,"candidate")
     report["rpc_exact_parity"]=got==expected and not report["baseline_rpc_errors"] and not report["candidate_rpc_errors"]

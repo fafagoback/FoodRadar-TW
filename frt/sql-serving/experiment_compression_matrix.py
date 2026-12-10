@@ -3,7 +3,7 @@ import argparse, hashlib, json, pathlib, subprocess, time
 from psycopg import sql
 import experiment_global_normalization as exp
 
-MODES=("pglz","lz4","hybrid","hybrid_default_toast")
+MODES=("lz4","hybrid")
 ART=pathlib.Path("common")
 PK={"description":"id","product_segment":"segment","number_dictionary":"singleton","price":"id",
     "promotion":"id","offer":"id","shop":"generation,id","dictionary":"generation,key",
