@@ -50,8 +50,13 @@ class ResumeDB16Gate(unittest.TestCase):
     def test_success_explicit_crawl(self):
         code, calls = self.run_gate("success", "true")
         self.assertEqual(code, 0)
-        self.assertEqual(len(calls), 2)
-        self.assertIn("mode=crawl", calls[1])
+        # 01 only hands off to 02; the requested fresh crawl starts after 03.
+        self.assertEqual(calls, ["frt/pipeline_handoff.py complete"])
+        handoff = (ROOT / "frt/pipeline_handoff.py").read_text()
+        self.assertIn('"crawl_after_recovery":os.environ.get("CRAWL_AFTER_RECOVERY","false")', handoff)
+        retention = (ROOT / ".github/workflows/fr-retention.yml").read_text()
+        self.assertIn("inputs.crawl_after_recovery == true", retention)
+        self.assertIn("mode=crawl", retention)
 
     def test_failed_publish_never_dispatches(self):
         self.assertEqual(self.run_gate("failure", "true"), (1, []))
