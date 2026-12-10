@@ -380,60 +380,70 @@ def main(spool,mode):
         report["full_sql_parity"]={"search_store_mismatches":mismatches,"description_store_mismatches":desc_mismatch,"offer_mismatches":price_mismatch}
         exp.phase("full_data_validation")
         assert mismatches==desc_mismatch==price_mismatch==0
-        exp.phase("baseline_rpc")
-        expected,report["baseline_rpc"],report["baseline_rpc_errors"]=rpc(pg,gen,manifest,"baseline")
-        exp.save()
-        search=(ROOT/"search.sql").read_text()
-        reader=(ROOT/"sql-native-reader.sql").read_text()
-        # Search directly against the normalized relationship storage. Avoid
-        # rebuilding every store's name-ID array for each ordinary query.
-        source='frt_catalog."FRT_search_store"'
-        assert search.count(source)==1
-        search=search.replace(source,"frt_field.store_product")
-        select="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,u.*"
-        assert search.count(select)==1
-        select_new="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,p.name_ids[(u.product_id-1)%2048+1] AS name_id,u.category_id,u.price_id,u.flags,u.discount_pct,u.savings,u.verified_pct,u.seen_id,u.first_id,u.ord"
-        search=search.replace(select,select_new)
-        old_expand="""CROSS JOIN LATERAL unnest(s.name_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
+        if mode=="prepare":
+            from experiment_compression_matrix import export_common
+            export_common(pg,report)
+            report["status"]="complete"
+            exp.phase("common_ready")
+            return
+        benchmark(pg,gen,manifest,report)
+
+def benchmark(pg,gen,manifest,report):
+    numeric=True
+    exp.phase("baseline_rpc")
+    expected,report["baseline_rpc"],report["baseline_rpc_errors"]=rpc(pg,gen,manifest,"baseline")
+    exp.save()
+    search=(ROOT/"search.sql").read_text()
+    reader=(ROOT/"sql-native-reader.sql").read_text()
+    # Search directly against the normalized relationship storage. Avoid
+    # rebuilding every store's name-ID array for each ordinary query.
+    source='frt_catalog."FRT_search_store"'
+    assert search.count(source)==1
+    search=search.replace(source,"frt_field.store_product")
+    select="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,u.*"
+    assert search.count(select)==1
+    select_new="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,p.name_ids[(u.product_id-1)%2048+1] AS name_id,u.category_id,u.price_id,u.flags,u.discount_pct,u.savings,u.verified_pct,u.seen_id,u.first_id,u.ord"
+    search=search.replace(select,select_new)
+    old_expand="""CROSS JOIN LATERAL unnest(s.name_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
  WITH ORDINALITY u(name_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)"""
-        assert search.count(old_expand)==1
-        new_expand="""CROSS JOIN LATERAL unnest(s.product_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
+    assert search.count(old_expand)==1
+    new_expand="""CROSS JOIN LATERAL unnest(s.product_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
  WITH ORDINALITY u(product_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)"""
-        search=search.replace(old_expand,new_expand+" LEFT JOIN frt_field.product_segment p ON x.need_names AND p.segment=(u.product_id-1)/2048"+
-                              (" CROSS JOIN frt_field.number_dictionary nd" if numeric else ""))
-        if numeric:
-            # Decode only the three original numeric values in the expanded
-            # search stage; downstream sorting and filters see float8 again.
-            start=search.index("), expanded AS MATERIALIZED (")
-            end=search.index("), names AS MATERIALIZED",start)
-            section=search[start:end]
-            for k in FLOAT_FIELDS:
-                section=section.replace("u."+k+",","nd."+k+"[u."+k+"] AS "+k+",",1)
-                section=section.replace("u."+k+">=","nd."+k+"[u."+k+"]>=")
-            search=search[:start]+section+search[end:]
-        search=search.replace('frt_catalog."FRT_relational_prices"',"frt_field.price_view")
-        for old,new in (("FRT_search_store","search_view"),("FRT_relational_prices","price_view")):
-            reader=reader.replace('frt_catalog."'+old+'"',"frt_field."+new)
-        reader=reader.replace('frt_catalog."FRT_shop_chunks"',"frt_field.shop").replace('frt_catalog."FRT_dictionary"',"frt_field.dictionary")
-        reader,n=re.subn(r"desc0:=CASE WHEN dr=-1 THEN NULL WHEN dr=-2 THEN '' WHEN dr>=0 THEN .*? END;",
-          "SELECT d.value INTO STRICT desc0 FROM frt_field.store_product l JOIN frt_field.product_segment p ON p.segment=(l.product_ids[j]-1)/2048 JOIN frt_field.description d ON d.id=p.description_ids[(l.product_ids[j]-1)%2048+1] WHERE l.generation=g AND l.store_id=id0;",reader)
-        assert n==1,"description reader replacement"
-        pg.execute("GRANT USAGE ON SCHEMA frt_field TO frt_catalog_reader; GRANT SELECT ON ALL TABLES IN SCHEMA frt_field TO frt_catalog_reader")
-        exp.phase("candidate_reader_install")
-        pg.execute(search);pg.execute(reader)
-        exp.phase("candidate_rpc")
-        got,report["candidate_rpc"],report["candidate_rpc_errors"]=rpc(pg,gen,manifest,"candidate")
-        report["rpc_exact_parity"]=got==expected and not report["baseline_rpc_errors"] and not report["candidate_rpc_errors"]
-        report["rpc_differences"]=[{"index":i,"method":a[0]} for i,(a,b) in enumerate(zip(expected,got)) if a!=b]
-        report["rpc_case_counts"]=[len(expected),len(got)]
-        report["status"]="complete" if report["rpc_exact_parity"] else "validation_failed"
-        exp.phase("complete")
-        if not report["rpc_exact_parity"]:raise ValueError("RPC acceptance failed; candidate is not deployable")
+    search=search.replace(old_expand,new_expand+" LEFT JOIN frt_field.product_segment p ON x.need_names AND p.segment=(u.product_id-1)/2048"+
+                          (" CROSS JOIN frt_field.number_dictionary nd" if numeric else ""))
+    if numeric:
+        # Decode only the three original numeric values in the expanded
+        # search stage; downstream sorting and filters see float8 again.
+        start=search.index("), expanded AS MATERIALIZED (")
+        end=search.index("), names AS MATERIALIZED",start)
+        section=search[start:end]
+        for k in FLOAT_FIELDS:
+            section=section.replace("u."+k+",","nd."+k+"[u."+k+"] AS "+k+",",1)
+            section=section.replace("u."+k+">=","nd."+k+"[u."+k+"]>=")
+        search=search[:start]+section+search[end:]
+    search=search.replace('frt_catalog."FRT_relational_prices"',"frt_field.price_view")
+    for old,new in (("FRT_search_store","search_view"),("FRT_relational_prices","price_view")):
+        reader=reader.replace('frt_catalog."'+old+'"',"frt_field."+new)
+    reader=reader.replace('frt_catalog."FRT_shop_chunks"',"frt_field.shop").replace('frt_catalog."FRT_dictionary"',"frt_field.dictionary")
+    reader,n=re.subn(r"desc0:=CASE WHEN dr=-1 THEN NULL WHEN dr=-2 THEN '' WHEN dr>=0 THEN .*? END;",
+      "SELECT d.value INTO STRICT desc0 FROM frt_field.store_product l JOIN frt_field.product_segment p ON p.segment=(l.product_ids[j]-1)/2048 JOIN frt_field.description d ON d.id=p.description_ids[(l.product_ids[j]-1)%2048+1] WHERE l.generation=g AND l.store_id=id0;",reader)
+    assert n==1,"description reader replacement"
+    pg.execute("GRANT USAGE ON SCHEMA frt_field TO frt_catalog_reader; GRANT SELECT ON ALL TABLES IN SCHEMA frt_field TO frt_catalog_reader")
+    exp.phase("candidate_reader_install")
+    pg.execute(search);pg.execute(reader)
+    exp.phase("candidate_rpc")
+    got,report["candidate_rpc"],report["candidate_rpc_errors"]=rpc(pg,gen,manifest,"candidate")
+    report["rpc_exact_parity"]=got==expected and not report["baseline_rpc_errors"] and not report["candidate_rpc_errors"]
+    report["rpc_differences"]=[{"index":i,"method":a[0]} for i,(a,b) in enumerate(zip(expected,got)) if a!=b]
+    report["rpc_case_counts"]=[len(expected),len(got)]
+    report["status"]="complete" if report["rpc_exact_parity"] else "validation_failed"
+    exp.phase("complete")
+    if not report["rpc_exact_parity"]:raise ValueError("RPC acceptance failed; candidate is not deployable")
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("spool",type=pathlib.Path)
-    p.add_argument("mode",choices=["menu_pglz","menu_lz4"])
+    p.add_argument("mode",choices=["prepare","menu_pglz","menu_lz4"])
     args=p.parse_args()
     try:main(args.spool,args.mode)
     except BaseException as e:

@@ -1,5 +1,5 @@
-name: FRT #372 field normalization experiment
-run-name: FRT #372｜跨店共用商品清單＋差異＋SQL 壓縮
+name: FRT #372 shared normalization and SQL compression matrix
+run-name: FRT #372｜共同正規化 → 四組 SQL 壓縮比較
 on:
   push:
     branches: [experiment/frt-372-global-normalization]
@@ -8,33 +8,10 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: frt-372-field-normalization
+  group: frt-372-shared-compression-matrix
   cancel-in-progress: true
 jobs:
-  retire-obsolete:
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - name: Cancel only superseded experiments
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for id in 48450162931 48453228573 48465891353; do
-            status=$(gh api "repos/${{ github.repository }}/actions/runs/$id" --jq .status)
-            if [ "$status" != completed ]; then
-              gh run cancel "$id" --repo "${{ github.repository }}" || echo "Cancel request failed: $id"
-            else
-              echo "Already finished: $id"
-            fi
-          done
-  field:
-    needs: retire-obsolete
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [menu_pglz, menu_lz4]
+  prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -49,24 +26,115 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: data/experiment-372
       - run: pip install 'psycopg[binary]==3.2.9'
-      - name: Full field normalization and SQL parity
+      - name: Normalize and build shared templates once
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile frt/sql-serving/experiment_field_normalization.py frt/sql-serving/experiment_menu_templates.py frt/sql-serving/experiment_compression_matrix.py
+          manifest=$(find data/experiment-372 -name manifest.json -print -quit)
+          test -n "$manifest"
+          spool="$(dirname "$manifest")/spool"
+          test -d "$spool"
+          python -u frt/sql-serving/experiment_field_normalization.py "$spool" prepare 2>&1 | tee normalization.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-372-shared-normalized
+          path: common/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frt-372-shared-report
+          path: |
+            normalization-report.json
+            normalization.log
+          if-no-files-found: warn
+          retention-days: 7
+  compress:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [pglz, lz4, hybrid, hybrid_default_toast]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-sql-staging
+          run-id: '48329068098'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: data/experiment-372
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-372-shared-normalized
+          path: common
+      - run: pip install 'psycopg[binary]==3.2.9'
+      - name: Recompress identical normalized data and benchmark SQL
         env:
           MODE: ${{ matrix.mode }}
         shell: bash
         run: |
           set -euo pipefail
-          python -m py_compile frt/sql-serving/experiment_field_normalization.py frt/sql-serving/experiment_menu_templates.py
           manifest=$(find data/experiment-372 -name manifest.json -print -quit)
           test -n "$manifest"
           spool="$(dirname "$manifest")/spool"
           test -d "$spool"
-          python -u frt/sql-serving/experiment_field_normalization.py "$spool" "$MODE" 2>&1 | tee normalization.log
+          python -u frt/sql-serving/experiment_compression_matrix.py "$spool" "$MODE" --common common 2>&1 | tee normalization.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: frt-372-field-${{ matrix.mode }}
+          name: frt-372-compression-${{ matrix.mode }}
           path: |
             normalization-report.json
             normalization.log
           if-no-files-found: warn
+          retention-days: 7
+  compare:
+    needs: [prepare, compress]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frt-372-compression-*
+          path: results
+      - name: Compare physical size, exact parity and query latency
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json,os,pathlib
+          modes=["pglz","lz4","hybrid","hybrid_default_toast"]
+          out=[]
+          for mode in modes:
+              p=pathlib.Path("results")/("frt-372-compression-"+mode)/"normalization-report.json"
+              r=json.loads(p.read_text()) if p.exists() else {"mode":mode,"status":"missing"}
+              out.append(r)
+          valid=[r for r in out if r.get("eligible") and r.get("phase")=="compression_comparison_complete"]
+          winner=min(valid,key=lambda r:r["candidate_catalog_bytes"])["mode"] if valid else None
+          result={"winner":winner,"results":out}
+          pathlib.Path("compression-comparison.json").write_text(json.dumps(result,ensure_ascii=False,indent=2))
+          def mb(n):return f"{n/1e6:.2f}" if n is not None else "—"
+          lines=["## #372 shared normalization — native SQL compression","",
+                 "| Mode | DB MB | Saved MB | Search p50 ratio | Search p95 ratio | Lossless | Eligible |",
+                 "|---|---:|---:|---:|---:|---|---|"]
+          for r in out:
+              q=r.get("latency_ratio",{}).get("searchProductsPage",{})
+              lines.append(f"| {r['mode']} | {mb(r.get('candidate_catalog_bytes'))} | {mb(r.get('saved_bytes'))} | {q.get('p50','—')} | {q.get('p95','—')} | {bool(r.get('compression_exact_parity') and r.get('rpc_exact_parity'))} | {bool(r.get('eligible'))} |")
+          lines.extend(["","Winner under strict observed no-slower gate: "+(winner or "none"),"",
+                        "Ratios compare each worker against its own unchanged baseline. No production writes."])
+          summary="\n".join(lines)
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:f.write(summary+"\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-372-compression-comparison
+          path: compression-comparison.json
           retention-days: 7
