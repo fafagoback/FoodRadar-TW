@@ -156,10 +156,12 @@ function initFRTLocation(){
     status.textContent=message;
     const externalWarning=message===externalMessage;
     if(externalWarning){
-      status.style.setProperty('color','#b42318','important');
+      status.style.setProperty('color','#ff0000','important');
+      status.style.setProperty('font-size','20px','important');
       status.style.setProperty('font-weight','700');
     }else{
       status.style.removeProperty('color');
+      status.style.removeProperty('font-size');
       status.style.removeProperty('font-weight');
     }
     const header=document.getElementById('inline-feedback');
