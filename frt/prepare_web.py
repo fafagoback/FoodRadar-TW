@@ -740,6 +740,67 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
         with (web/"config.js").open("a",encoding="utf-8") as cfg_file:
             cfg_file.write("\nObject.assign(window.UBER_RADAR_CONFIG,"+json.dumps({"FRT_SQL_ENABLED":True,"FRT_SQL_ENDPOINT":sql_serving["endpoint"],"FRT_SQL_ROTATION":{**sql_serving.get("rotation",{}),"enabled":bool(sql_serving.get("rotation",{}).get("enabled") or sql_serving.get("rotation",{}).get("reader_enabled"))}})+");\n")
 
+    # FRT grouped deal rows: keep each store's own map, order and history identity.
+    if sql_serving.get("enabled") is True:
+        edit(web/"app.js", "function renderDiscountCard(item) {", r'''function frtRenderDealMember(item,m) {
+  const orderUrl=m.order_action_url||'#';
+  const historyArgs=escapeHtml(JSON.stringify([m.store_uuid,m.product_uuid,item.product_name,m.store_name,orderUrl,storeMapAddress(m)]));
+  const orderArgs=escapeHtml(JSON.stringify([orderUrl,item.product_name,m.store_name]));
+  const date=swissShortDate(m.discount_started_at);
+  return '<div class="frt-group-member">'+storeMapLink(m)+(date?' <small>('+escapeHtml(date)+')</small>':'')+
+    '<div class="frt-member-actions"><button type="button" data-action="history" data-args=\''+historyArgs+'\'>價格歷史</button> '+
+    '<a href="'+escapeHtml(safeOrderUrl(orderUrl))+'" target="_blank" rel="noopener noreferrer" data-action="order" data-args=\''+orderArgs+'\'>前往下單</a></div></div>';
+}
+function renderDiscountCard(item) {
+  const members=item.group_members;
+  if(!Array.isArray(members)||members.length<2)return renderSingleDiscountCard(item);
+  const count=Number(item.group_count)||members.length;
+  const money=window.UBER_DATA_CONTRACT.unitMoney;
+  const discount=Number(item.discount_pct).toLocaleString('zh-TW',{maximumFractionDigits:1});
+  const groupId=escapeHtml(JSON.stringify([item.store_uuid,item.product_uuid]));
+  const tail=count>3?'<details class="frt-group-extra" data-frt-group-id="'+groupId+'"><summary>另 '+(count-3)+' 家店</summary><div class="frt-group-tail">'+members.slice(3).map(m=>frtRenderDealMember(item,m)).join('')+'</div></details>':'';
+  const names=Array.isArray(item.group_store_names)?item.group_store_names:members.map(m=>m.store_name);
+  return '<tr class="swiss-deal-row"><td class="deal-store" data-frt-copy-text="'+escapeHtml(names.join('、'))+'">'+
+    members.slice(0,3).map(m=>frtRenderDealMember(item,m)).join('')+tail+'</td>'+
+    '<td class="deal-product">'+escapeHtml(item.product_name)+' <small>共 '+count+' 家店</small></td>'+
+    '<td class="deal-prices"><span class="deal-price-before">'+money(item.original_price)+'</span> <span class="deal-price-arrow">→</span> <span class="deal-price-after">'+money(item.current_price)+'</span></td>'+
+    '<td class="deal-discount">−'+discount+'%</td><td class="deal-saving">'+money(item.savings_amount)+'</td>'+
+    '<td class="deal-actions"><small>各店操作見店家欄</small></td></tr>';
+}
+document.addEventListener('toggle',async event=>{
+  const details=event.target;
+  if(!details.matches?.('details[data-frt-group-id]')||!details.open||details.dataset.loading||details.dataset.loaded)return;
+  let id;
+  try{id=JSON.parse(details.dataset.frtGroupId);}catch(_){return;}
+  const item=(APP_STATE.discounts||[]).find(p=>p.store_uuid===id[0]&&p.product_uuid===id[1]);
+  if(!item)return;
+  const tail=details.querySelector('.frt-group-tail');
+  if(!tail)return;
+  if(item.group_members.length>=item.group_count){details.dataset.loaded='1';return;}
+  if(!item.group_lookup)return;
+  details.dataset.loading='1';
+  tail.textContent='讀取中…';
+  try{
+    const generation=window.__FRT_SQL_RELEASE__?.generation;
+    const client=await getCatalogClient();
+    const expanded=await client.expandDiscountGroup(item.group_lookup);
+    if(!details.isConnected)return;
+    if(generation!==window.__FRT_SQL_RELEASE__?.generation||expanded?.store_uuid!==item.store_uuid||
+       expanded?.product_uuid!==item.product_uuid||expanded.group_count!==item.group_count||
+       expanded.group_members?.length!==item.group_count)throw Error('商品資料已更新');
+    item.group_members=expanded.group_members;
+    tail.innerHTML=expanded.group_members.slice(3).map(m=>frtRenderDealMember(item,m)).join('');
+    details.dataset.loaded='1';
+  }catch(_){
+    if(details.isConnected)tail.textContent='無法讀取，請收合後重新展開。';
+  }finally{delete details.dataset.loading;}
+},true);
+
+function renderSingleDiscountCard(item) {''')
+        edit(web/"app.js", "clean(cell.innerText)", "clean(cell.dataset.frtCopyText ?? cell.innerText)")
+        with (web/"style.css").open("a",encoding="utf-8") as style:
+            style.write("\n.frt-group-member{padding:4px 0;overflow-wrap:anywhere}.frt-group-member+.frt-group-member{border-top:1px solid var(--swiss-line)}.frt-member-actions{display:flex;flex-wrap:wrap;gap:8px;font-size:12px}.frt-member-actions :is(button,a){text-decoration:underline;color:inherit}.frt-group-extra summary{cursor:pointer;font-size:13px;font-weight:600;padding:5px 0}.frt-group-extra{margin-top:4px}\n")
+
     apply_discount_header_sort(web)
 
     # Mobile-only disclosure for the existing five toolbars.

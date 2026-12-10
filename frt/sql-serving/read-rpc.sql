@@ -81,6 +81,8 @@ BEGIN
   OR sort0 NOT IN ('price_asc','price_desc','discount_asc','discount_desc','savings_asc','savings_desc','rating_asc','rating_desc','new_asc','new_desc','promo_first','promo_only','name_asc','store_name_asc','store_name_desc','product_name_asc','product_name_desc','items_asc','items_desc','reviews_asc','reviews_desc') THEN RAISE EXCEPTION 'invalid_filter';END IF;
   IF kind0 IN ('global','newProducts') AND pr IN ('0-100','100-200','200-500','500-') THEN lo:=split_part(pr,'-',1)::bigint*100;hi:=nullif(split_part(pr,'-',2),'')::bigint*100;END IF;
   o:=jsonb_build_object('a',a,'b',b,'r',r,'kind',kind0,'sort',sort0,'page',p,'pageSize',n,'city',coalesce(v->>'city',''),'category',coalesce(v->>'category',''),'promoType',coalesce(v->>'promoType',''),'minDiscount',coalesce(nullif((v->>'minDiscount')::float8,0),30),'minSavings',coalesce((v->>'minSavings')::float8,0),'priceLo',lo,'priceHi',hi,'newOnly',coalesce((v->>'newOnly')::boolean,true),
+  'groupDeals',method='searchProductsPage' AND kind0='discounts' AND v->'groupDeals'='true'::jsonb,
+  'expandGroup',method='searchProductsPage' AND kind0='discounts' AND n=1 AND v->'groupDeals'='true'::jsonb AND v->'expandGroup'='true'::jsonb,
   'words',CASE WHEN trim(kw)='' THEN '[]'::jsonb ELSE to_jsonb(regexp_split_to_array(lower(normalize(trim(kw),NFKC)),'\s+')) END);
   IF (o->>'minDiscount')::float8 NOT BETWEEN 0 AND 100 OR (o->>'minSavings')::float8 NOT BETWEEN 0 AND 100000000 THEN RAISE EXCEPTION 'invalid_discount';END IF;
   IF method IN ('overview','metadata','fastSummary') THEN data:=frt_catalog.native_overview(g,o,ptr.batch);IF method='metadata' THEN data:=data->'meta';ELSIF method='fastSummary' THEN data:=data->'summary';END IF;

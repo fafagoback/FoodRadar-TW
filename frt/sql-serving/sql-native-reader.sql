@@ -264,8 +264,11 @@ $$;
 CREATE OR REPLACE FUNCTION frt_catalog.native_products(g text,o jsonb) RETURNS jsonb
 LANGUAGE plpgsql STABLE SET search_path=pg_catalog,frt_catalog AS $$
 DECLARE selection jsonb;rows jsonb:='[]'::jsonb;e jsonb;card jsonb;tokens bytea;latest text;kind text:=o->>'kind';id0 int;ord0 int;d bytea;
+ member jsonb;member_card jsonb;members jsonb;member_count int;store_names jsonb;
 BEGIN
- selection:=frt_catalog.search_products(g,o);
+ IF kind='discounts' AND o->'groupDeals'='true'::jsonb AND o->>'sort' IN('price_asc','price_desc','discount_asc','discount_desc','savings_asc','savings_desc','product_name_asc','product_name_desc','name_asc') THEN
+  selection:=frt_catalog.search_grouped_discounts(g,o);
+ ELSE selection:=frt_catalog.search_products(g,o); END IF;
  IF jsonb_array_length(selection->'selected')=0 THEN RETURN jsonb_build_object('rows',rows,'total',selection->'total','hasNext',false);END IF;
  tokens:=frt_catalog.native_dict(g,'__tokens');latest:=frt_catalog.native_latest(g);
  FOR e IN SELECT value FROM jsonb_array_elements(selection->'selected') LOOP
@@ -276,7 +279,27 @@ BEGIN
    IF kind='newProducts' THEN card:=card||jsonb_build_object('listing_started_at',card->'first_seen');END IF;
    IF o->>'promoType'='實質降價30' THEN d:=frt_catalog.native_deal_entry(g,id0,ord0);card:=card||jsonb_build_object('discount_started_at',frt_native_codec.j(frt_native_codec.at(d,1)));END IF;
   END IF;
-  rows:=rows||jsonb_build_array(frt_catalog.native_evidence(card,o,(e->>2)::boolean,left(g,14)));
+  card:=frt_catalog.native_evidence(card,o,(e->>2)::boolean,left(g,14));
+  IF kind='discounts' AND jsonb_typeof(e->3)='array' THEN
+   members:='[]'::jsonb;
+   member_count:=jsonb_array_length(e->3);
+   SELECT jsonb_agg(st.name ORDER BY m.ord) INTO store_names
+   FROM jsonb_array_elements(e->3) WITH ORDINALITY m(value,ord)
+   JOIN frt_catalog."FRT_relational_stores" st ON st.generation=g AND st.id=(m.value->>0)::int;
+   FOR member IN SELECT value FROM jsonb_array_elements(e->3) WITH ORDINALITY m(value,ord)
+    WHERE m.ord<=CASE WHEN o->'expandGroup'='true'::jsonb AND (o->>'pageSize')::int=1 THEN member_count ELSE 3 END LOOP
+    IF (member->>0)::int=id0 AND (member->>1)::int=ord0 THEN member_card:=card;
+    ELSE member_card:=frt_catalog.native_evidence(frt_catalog.native_deal(g,(member->>0)::int,(member->>1)::int,tokens,latest),o,(member->>2)::boolean,left(g,14));END IF;
+    -- Only per-store fields travel on the wire; shared prices/name stay on the parent.
+    members:=members||jsonb_build_array(jsonb_build_object(
+     'store_name',member_card->'store_name','store_uuid',member_card->'store_uuid','product_uuid',member_card->'product_uuid',
+     'city',member_card->'city','locality',member_card->'locality','street_address',member_card->'street_address',
+     'order_action_url',member_card->'order_action_url','discount_started_at',member_card->'discount_started_at',
+     'delivery_observed_outside_radius',member_card->'delivery_observed_outside_radius'));
+   END LOOP;
+   card:=card||jsonb_build_object('group_members',members,'group_count',member_count,'group_store_names',store_names);
+  END IF;
+  rows:=rows||jsonb_build_array(card);
  END LOOP;
  RETURN jsonb_build_object('rows',rows,'total',selection->'total','hasNext',(o->>'page')::bigint*(o->>'pageSize')::bigint<(selection->>'total')::bigint);
 END $$;

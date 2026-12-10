@@ -144,11 +144,21 @@ async function get(){
 const call=async(method,...args)=>(await get()).call(method,...args);
 // The native SQL reader returns one complete ordered page, including details.
 export async function loadSQLProductPage(invoke,opts={}){
- const result=await invoke("searchProductsPage",opts);
+ const requestOpts=opts.kind==="discounts"?{...opts,groupDeals:true}:opts;
+ const result=await invoke("searchProductsPage",requestOpts);
  const size=Math.min(50,Math.max(1,Math.floor(Number(opts.pageSize)||50)));
  const page=Math.max(1,Math.floor(Number(opts.page)||1));
  if(!Array.isArray(result?.rows)||!Number.isSafeInteger(result.total)||result.total<0||result.rows.length!==Math.min(size,Math.max(0,result.total-(page-1)*size)))throw Error("SQL page mismatch");
+ if(requestOpts.kind==="discounts"&&!requestOpts.expandGroup){
+   result.rows.forEach((row,i)=>{
+     if(Number(row.group_count)>3) row.group_lookup={...requestOpts,page:(page-1)*size+i+1,pageSize:1,expandGroup:true};
+   });
+ }
  return result;
+}
+export async function expandDiscountGroup(lookup){
+ const result=await loadSQLProductPage(call,lookup);
+ return result.rows[0]||null;
 }
 export const scopedOverview=location=>call("overview",location);
 export const frScopedOverview=scopedOverview;
