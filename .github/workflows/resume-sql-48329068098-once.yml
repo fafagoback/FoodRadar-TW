@@ -1,0 +1,19 @@
+name: Dispatch saved FRT SQL 48329068098 once
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/resume-sql-48329068098-once.yml'
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch existing SQL-only recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=resume_sql -f source_run_id=48329068098 -f crawl_after_recovery=false
