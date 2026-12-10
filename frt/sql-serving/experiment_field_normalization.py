@@ -163,7 +163,8 @@ baseline_details={}
 
 def main(spool,mode):
     exp.report["mode"]=mode
-    numeric=mode=="compact_numeric"
+    numeric=True
+    compression="lz4" if mode=="menu_lz4" else "pglz"
     exp.phase("preflight");selftest()
     gen,manifest=exp.load_prepared(spool)
     report=exp.report
@@ -329,6 +330,10 @@ def main(spool,mode):
         # assume all other consumers are absent.
         pg.execute('INSERT INTO frt_field.dictionary SELECT * FROM frt_catalog."FRT_dictionary" WHERE %s OR key NOT LIKE %s',(fallback>0,'shared_descs:%'))
         report["description_rewrite"]={"chunks_rewritten":rewritten,"chunks_retained":fallback,"original_shared_dictionary_retained":fallback>0}
+        exp.phase("shared_menu_templates")
+        from experiment_menu_templates import build
+        report["menu_templates"]=build(pg,compression)
+        assert report["menu_templates"]["products"]==manifest["products"]
         exp.phase("relation_layout")
         if numeric:
             fields=[]
@@ -428,7 +433,7 @@ def main(spool,mode):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("spool",type=pathlib.Path)
-    p.add_argument("mode",choices=["compact","compact_numeric"])
+    p.add_argument("mode",choices=["menu_pglz","menu_lz4"])
     args=p.parse_args()
     try:main(args.spool,args.mode)
     except BaseException as e:

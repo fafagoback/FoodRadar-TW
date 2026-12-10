@@ -1,5 +1,5 @@
 name: FRT #372 field normalization experiment
-run-name: FRT #372｜分段商品主表＋窄型別數值字典
+run-name: FRT #372｜跨店共用商品清單＋差異＋SQL 壓縮
 on:
   push:
     branches: [experiment/frt-372-global-normalization]
@@ -17,11 +17,11 @@ jobs:
       actions: write
       contents: read
     steps:
-      - name: Cancel only the two superseded experiments
+      - name: Cancel only superseded experiments
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for id in 48450162931 48453228573; do
+          for id in 48450162931 48453228573 48465891353; do
             status=$(gh api "repos/${{ github.repository }}/actions/runs/$id" --jq .status)
             if [ "$status" != completed ]; then
               gh run cancel "$id" --repo "${{ github.repository }}" || echo "Cancel request failed: $id"
@@ -30,12 +30,13 @@ jobs:
             fi
           done
   field:
+    needs: retire-obsolete
     strategy:
       fail-fast: false
       matrix:
-        mode: [compact, compact_numeric]
+        mode: [menu_pglz, menu_lz4]
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,7 +55,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m py_compile frt/sql-serving/experiment_field_normalization.py
+          python -m py_compile frt/sql-serving/experiment_field_normalization.py frt/sql-serving/experiment_menu_templates.py
           manifest=$(find data/experiment-372 -name manifest.json -print -quit)
           test -n "$manifest"
           spool="$(dirname "$manifest")/spool"
