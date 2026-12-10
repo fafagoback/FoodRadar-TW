@@ -1,5 +1,5 @@
 """Run 372 field-level normalization; actual PostgreSQL sizes, no hosted writes."""
-import argparse, collections, functools, json, pathlib, re, time, math
+import argparse, collections, functools, json, pathlib, re, time, math, struct
 from psycopg.types.json import Jsonb
 import experiment_global_normalization as exp
 from sql_native_codec import at, count, decode, encode
@@ -8,6 +8,9 @@ from sql_native_adaptive import plain, checkpoint, templates
 ROOT=pathlib.Path(__file__).resolve().parent
 F=exp.FIELDS
 OTHER=F[1:]
+SEGMENT=2048
+FLOAT_FIELDS=("discount_pct","savings","verified_pct")
+NARROW_FIELDS=("category_ids","price_ids","seen_ids","first_ids")
 def keyed(spool,table,prefix):
     parts=collections.defaultdict(list)
     for r in exp.rows(spool,table):
@@ -63,6 +66,21 @@ def typed_search_arrays(row):
         out.append([None if x is None else cast(x) for x in row[key]])
     return out
 
+def number_codes(values,lookup,ordered):
+    result=[]
+    for v in values:
+        if v is None:result.append(None);continue
+        v=float(v)
+        # Preserve exact float representation, not rounded display values.
+        key=struct.pack(">d",v)
+        code=lookup.get(key)
+        if code is None:
+            code=len(ordered)+1
+            assert code<=32767,"Numeric dictionary overflow"
+            lookup[key]=code;ordered.append(v)
+        result.append(code)
+    return result
+
 def copy_preflight(pg):
     pg.execute("CREATE TEMP TABLE field_copy_preflight(i integer[],f double precision[],s smallint[])")
     with pg.cursor() as cur,cur.copy("COPY field_copy_preflight FROM STDIN") as cp:
@@ -79,6 +97,11 @@ def selftest():
     for k,v in zip(OTHER,arrays):
         assert all(x is None or type(x) is (float if k in ("discount_pct","savings","verified_pct") else int) for x in v)
     assert arrays[3]==[0.0,1.25,None]
+    lookup={};ordered=[]
+    assert number_codes([0,1.25,0.0,None],lookup,ordered)==[1,2,1,None]
+    assert ordered==[0.0,1.25]
+    assert [(i-1)//SEGMENT for i in (1,2048,2049)]==[0,0,1]
+    assert [(i-1)%SEGMENT+1 for i in (1,2048,2049)]==[1,2048,1]
     assert expand_col(encode([6,[-1,[1,3],[-2,5]]]),4)==[-1,-2,-1,5]
     d={};dv=[];p={};pv=[]
     desc=intern(d,dv,"巧克力冰淇淋")
@@ -140,6 +163,7 @@ baseline_details={}
 
 def main(spool,mode):
     exp.report["mode"]=mode
+    numeric=mode=="compact_numeric"
     exp.phase("preflight");selftest()
     gen,manifest=exp.load_prepared(spool)
     report=exp.report
@@ -170,7 +194,10 @@ def main(spool,mode):
 
         pg.execute("""CREATE SCHEMA frt_field;
           CREATE TABLE frt_field.description(id integer PRIMARY KEY,value text COMPRESSION lz4);
-          CREATE TABLE frt_field.product(id integer PRIMARY KEY,name_id integer NOT NULL,description_id integer NOT NULL);
+          CREATE TABLE frt_field.product_segment(segment integer PRIMARY KEY,name_ids integer[] COMPRESSION pglz NOT NULL,
+            description_ids smallint[] COMPRESSION pglz NOT NULL,CHECK(cardinality(name_ids)=cardinality(description_ids)));
+          CREATE TABLE frt_field.number_dictionary(singleton boolean PRIMARY KEY CHECK(singleton),discount_pct double precision[],
+            savings double precision[],verified_pct double precision[]);
           CREATE TABLE frt_field.price(id integer PRIMARY KEY,original_cents bigint NOT NULL,effective_cents bigint NOT NULL);
           CREATE TABLE frt_field.promotion(id integer PRIMARY KEY,quantity integer NOT NULL,promotion text NOT NULL);
           CREATE TABLE frt_field.offer(id integer PRIMARY KEY,price_id integer NOT NULL,promotion_id integer NOT NULL);
@@ -183,7 +210,25 @@ def main(spool,mode):
           CREATE TEMP TABLE expected_desc(store_id integer PRIMARY KEY,description_ids integer[] NOT NULL);
           CREATE TABLE frt_field.shop(generation text NOT NULL,id integer NOT NULL,payload bytea COMPRESSION lz4 NOT NULL,PRIMARY KEY(generation,id));
           CREATE TABLE frt_field.dictionary(generation text NOT NULL,key text COLLATE "C" NOT NULL,payload bytea COMPRESSION lz4 NOT NULL,PRIMARY KEY(generation,key));
-        """)
+        """ if not numeric else ("""CREATE SCHEMA frt_field;
+          CREATE TABLE frt_field.description(id integer PRIMARY KEY,value text COMPRESSION lz4);
+          CREATE TABLE frt_field.product_segment(segment integer PRIMARY KEY,name_ids integer[] COMPRESSION pglz NOT NULL,
+            description_ids smallint[] COMPRESSION pglz NOT NULL,CHECK(cardinality(name_ids)=cardinality(description_ids)));
+          CREATE TABLE frt_field.number_dictionary(singleton boolean PRIMARY KEY CHECK(singleton),discount_pct double precision[],
+            savings double precision[],verified_pct double precision[]);
+          CREATE TABLE frt_field.price(id integer PRIMARY KEY,original_cents bigint NOT NULL,effective_cents bigint NOT NULL);
+          CREATE TABLE frt_field.promotion(id integer PRIMARY KEY,quantity integer NOT NULL,promotion text NOT NULL);
+          CREATE TABLE frt_field.offer(id integer PRIMARY KEY,price_id integer NOT NULL,promotion_id integer NOT NULL);
+          CREATE TABLE frt_field.store_product(generation text NOT NULL,store_id integer NOT NULL,
+            product_ids integer[] COMPRESSION pglz NOT NULL,category_ids smallint[] COMPRESSION pglz NOT NULL,
+            price_ids smallint[] COMPRESSION pglz NOT NULL,flags smallint[] COMPRESSION pglz NOT NULL,
+            discount_pct smallint[] COMPRESSION pglz NOT NULL,savings smallint[] COMPRESSION pglz NOT NULL,
+            verified_pct smallint[] COMPRESSION pglz NOT NULL,seen_ids smallint[] COMPRESSION pglz NOT NULL,
+            first_ids smallint[] COMPRESSION pglz NOT NULL,PRIMARY KEY(generation,store_id)) WITH(toast_tuple_target=512);
+          CREATE TEMP TABLE expected_desc(store_id integer PRIMARY KEY,description_ids integer[] NOT NULL);
+          CREATE TABLE frt_field.shop(generation text NOT NULL,id integer NOT NULL,payload bytea COMPRESSION lz4 NOT NULL,PRIMARY KEY(generation,id));
+          CREATE TABLE frt_field.dictionary(generation text NOT NULL,key text COLLATE "C" NOT NULL,payload bytea COMPRESSION lz4 NOT NULL,PRIMARY KEY(generation,key));
+        """))
         # Keep the original price-combination ID as an offer ID so every existing
         # exact price/quantity/promotion value can be reconstructed.
         prices={};price_values=[];promos={};promo_values=[]
@@ -201,6 +246,7 @@ def main(spool,mode):
         exp.phase("product_identity_and_store_links")
         descriptions={};desc_values=[];products={};prod_values=[]
         covered=collections.defaultdict(set);total=0;stores=0
+        num_lookup={k:{} for k in FLOAT_FIELDS};num_values={k:[] for k in FLOAT_FIELDS}
         # Temp desc arrays provide independent whole-population SQL verification.
         expected_file=pathlib.Path("field-expected-desc.jsonl")
         with expected_file.open("w") as ef, pg.cursor() as cur,cur.copy("COPY frt_field.store_product FROM STDIN") as cp:
@@ -219,7 +265,13 @@ def main(spool,mode):
                     pid=intern(products,prod_values,(name,did))
                     dids.append(did);pids.append(pid)
                 assert pos not in covered[cid];covered[cid].add(pos)
-                cp.write_row([gen,sid,pids,*typed_search_arrays(r)])
+                vals=typed_search_arrays(r)
+                if numeric:
+                    for i,k in enumerate(OTHER):
+                        if k in FLOAT_FIELDS:vals[i]=number_codes(vals[i],num_lookup[k],num_values[k])
+                        elif k in NARROW_FIELDS:
+                            assert all(v is None or -32768<=v<=32767 for v in vals[i]),(k,sid)
+                cp.write_row([gen,sid,pids,*vals])
                 ef.write(json.dumps([sid,dids],separators=(",",":"))+"\n")
                 total+=n;stores+=1
                 if stores%5000==0:print("FIELD_PROGRESS",stores,total,len(prod_values),flush=True)
@@ -227,7 +279,25 @@ def main(spool,mode):
         with expected_file.open() as f:copy("COPY expected_desc FROM STDIN",(json.loads(l) for l in f))
         expected_file.unlink()
         copy("COPY frt_field.description FROM STDIN",enumerate(desc_values,1))
-        copy("COPY frt_field.product FROM STDIN",((i,*v) for i,v in enumerate(prod_values,1)))
+        assert len(desc_values)<=32767
+        copy("COPY frt_field.product_segment FROM STDIN",(
+            (start//SEGMENT,[v[0] for v in prod_values[start:start+SEGMENT]],[v[1] for v in prod_values[start:start+SEGMENT]])
+            for start in range(0,len(prod_values),SEGMENT)))
+        if numeric:
+            copy("COPY frt_field.number_dictionary FROM STDIN",[(True,*[num_values[k] for k in FLOAT_FIELDS])])
+            report["numeric_dictionary_sizes"]={k:len(v) for k,v in num_values.items()}
+        else:pg.execute("DROP TABLE frt_field.number_dictionary")
+        # Check every stored product pair in its actual segmented representation.
+        pairs=pg.execute("""SELECT s.segment,u.ord,u.name_id,u.description_id
+            FROM frt_field.product_segment s CROSS JOIN LATERAL unnest(s.name_ids,s.description_ids)
+            WITH ORDINALITY u(name_id,description_id,ord) ORDER BY s.segment,u.ord""")
+        pc=0
+        for row in pairs:
+            assert row["segment"]*SEGMENT+row["ord"]==pc+1
+            assert (row["name_id"],row["description_id"])==prod_values[pc]
+            pc+=1
+        assert pc==len(prod_values)
+        print("PRODUCT_DICTIONARY_PARITY OK",pc,flush=True)
         stored=pg.execute("SELECT id,value FROM frt_field.description ORDER BY id").fetchall()
         assert len(stored)==len(desc_values)
         assert all(r["id"]==i and r["value"]==v for i,(r,v) in enumerate(zip(stored,desc_values),1))
@@ -260,32 +330,19 @@ def main(spool,mode):
         pg.execute('INSERT INTO frt_field.dictionary SELECT * FROM frt_catalog."FRT_dictionary" WHERE %s OR key NOT LIKE %s',(fallback>0,'shared_descs:%'))
         report["description_rewrite"]={"chunks_rewritten":rewritten,"chunks_retained":fallback,"original_shared_dictionary_retained":fallback>0}
         exp.phase("relation_layout")
-        if mode=="rows":
-            pg.execute("""CREATE TABLE frt_field.store_index AS SELECT generation,store_id FROM frt_field.store_product;
-              ALTER TABLE frt_field.store_index ADD PRIMARY KEY(generation,store_id);
-              CREATE TABLE frt_field.store_item(generation text NOT NULL,store_id integer NOT NULL,ordinal integer NOT NULL,
-                product_id integer NOT NULL,category_id integer NOT NULL,price_id integer NOT NULL,flags smallint NOT NULL,
-                discount_pct double precision,savings double precision,verified_pct double precision,seen_id integer,first_id integer);
-              INSERT INTO frt_field.store_item SELECT s.generation,s.store_id,u.ord::int-1,u.product_id,u.category_id,u.price_id,u.flags,
-                u.discount_pct,u.savings,u.verified_pct,u.seen_id,u.first_id
-              FROM frt_field.store_product s CROSS JOIN LATERAL unnest(s.product_ids,s.category_ids,s.price_ids,s.flags,
-                s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
-              WITH ORDINALITY u(product_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord);
-              ALTER TABLE frt_field.store_item ADD PRIMARY KEY(generation,store_id,ordinal);
-              DROP TABLE frt_field.store_product;
-              CREATE VIEW frt_field.links AS SELECT s.generation,s.store_id,a.* FROM frt_field.store_index s
-              CROSS JOIN LATERAL (SELECT array_agg(i.product_id ORDER BY i.ordinal) product_ids,
-                array_agg(i.category_id ORDER BY i.ordinal) category_ids,array_agg(i.price_id ORDER BY i.ordinal) price_ids,
-                array_agg(i.flags ORDER BY i.ordinal) flags,array_agg(i.discount_pct ORDER BY i.ordinal) discount_pct,
-                array_agg(i.savings ORDER BY i.ordinal) savings,array_agg(i.verified_pct ORDER BY i.ordinal) verified_pct,
-                array_agg(i.seen_id ORDER BY i.ordinal) seen_ids,array_agg(i.first_id ORDER BY i.ordinal) first_ids
-                FROM frt_field.store_item i WHERE i.generation=s.generation AND i.store_id=s.store_id) a;
-            """)
-        else:
-            pg.execute("CREATE VIEW frt_field.links AS SELECT * FROM frt_field.store_product")
+        if numeric:
+            fields=[]
+            for k in OTHER:
+                if k in FLOAT_FIELDS:
+                    fields.append(f"ARRAY(SELECT d.{k}[v] FROM unnest(s.{k}) WITH ORDINALITY u(v,ord) ORDER BY ord) AS {k}")
+                elif k in NARROW_FIELDS:fields.append(f"s.{k}::integer[] AS {k}")
+                else:fields.append("s."+k)
+            pg.execute("CREATE VIEW frt_field.links AS SELECT s.generation,s.store_id,s.product_ids,"+",".join(fields)+
+                       " FROM frt_field.store_product s CROSS JOIN frt_field.number_dictionary d")
+        else:pg.execute("CREATE VIEW frt_field.links AS SELECT * FROM frt_field.store_product")
         pg.execute("""CREATE VIEW frt_field.search_view AS SELECT s.generation,s.store_id,
-              ARRAY(SELECT p.name_id FROM unnest(s.product_ids) WITH ORDINALITY u(id,ord)
-              JOIN frt_field.product p ON p.id=u.id ORDER BY u.ord) name_ids,
+              ARRAY(SELECT p.name_ids[(u.id-1)%2048+1] FROM unnest(s.product_ids) WITH ORDINALITY u(id,ord)
+              JOIN frt_field.product_segment p ON p.segment=(u.id-1)/2048 ORDER BY u.ord) name_ids,
               s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids
               FROM frt_field.links s;
             CREATE VIEW frt_field.price_view AS SELECT %s::text generation,o.id,p.original_cents,p.effective_cents,q.quantity,q.promotion
@@ -307,8 +364,9 @@ def main(spool,mode):
             WHERE a.store_id IS NULL OR b.store_id IS NULL OR {condition}''').fetchone()["n"]
         desc_mismatch=pg.execute("""SELECT count(*) n FROM expected_desc e FULL JOIN frt_field.links s USING(store_id)
             WHERE e.store_id IS NULL OR s.store_id IS NULL OR e.description_ids IS DISTINCT FROM
-            ARRAY(SELECT p.description_id FROM unnest(s.product_ids) WITH ORDINALITY u(id,ord)
-                  JOIN frt_field.product p ON p.id=u.id JOIN frt_field.description d ON d.id=p.description_id ORDER BY u.ord)""").fetchone()["n"]
+            ARRAY(SELECT p.description_ids[(u.id-1)%2048+1]::integer FROM unnest(s.product_ids) WITH ORDINALITY u(id,ord)
+                  JOIN frt_field.product_segment p ON p.segment=(u.id-1)/2048
+                  JOIN frt_field.description d ON d.id=p.description_ids[(u.id-1)%2048+1] ORDER BY u.ord)""").fetchone()["n"]
         price_mismatch=pg.execute('''SELECT count(*) n FROM frt_catalog."FRT_relational_prices" a
             FULL JOIN frt_field.price_view b USING(generation,id) WHERE a.id IS NULL OR b.id IS NULL
             OR ROW(a.original_cents,a.effective_cents,a.quantity,a.promotion) IS DISTINCT FROM
@@ -326,26 +384,34 @@ def main(spool,mode):
         # rebuilding every store's name-ID array for each ordinary query.
         source='frt_catalog."FRT_search_store"'
         assert search.count(source)==1
-        search=search.replace(source,"frt_field.store_product" if mode=="packed" else "frt_field.store_index")
+        search=search.replace(source,"frt_field.store_product")
         select="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,u.*"
         assert search.count(select)==1
-        select_new="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,p.name_id,u.category_id,u.price_id,u.flags,u.discount_pct,u.savings,u.verified_pct,u.seen_id,u.first_id,"
-        search=search.replace(select,select_new+("u.ord" if mode=="packed" else "(u.ordinal+1)::bigint AS ord"))
+        select_new="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,p.name_ids[(u.product_id-1)%2048+1] AS name_id,u.category_id,u.price_id,u.flags,u.discount_pct,u.savings,u.verified_pct,u.seen_id,u.first_id,u.ord"
+        search=search.replace(select,select_new)
         old_expand="""CROSS JOIN LATERAL unnest(s.name_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
  WITH ORDINALITY u(name_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)"""
         assert search.count(old_expand)==1
-        if mode=="packed":
-            new_expand="""CROSS JOIN LATERAL unnest(s.product_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
+        new_expand="""CROSS JOIN LATERAL unnest(s.product_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
  WITH ORDINALITY u(product_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)"""
-        else:
-            new_expand="JOIN frt_field.store_item u ON u.generation=s.generation AND u.store_id=s.store_id"
-        search=search.replace(old_expand,new_expand+" LEFT JOIN frt_field.product p ON x.need_names AND p.id=u.product_id")
+        search=search.replace(old_expand,new_expand+" LEFT JOIN frt_field.product_segment p ON x.need_names AND p.segment=(u.product_id-1)/2048"+
+                              (" CROSS JOIN frt_field.number_dictionary nd" if numeric else ""))
+        if numeric:
+            # Decode only the three original numeric values in the expanded
+            # search stage; downstream sorting and filters see float8 again.
+            start=search.index("), expanded AS MATERIALIZED (")
+            end=search.index("), names AS MATERIALIZED",start)
+            section=search[start:end]
+            for k in FLOAT_FIELDS:
+                section=section.replace("u."+k+",","nd."+k+"[u."+k+"] AS "+k+",",1)
+                section=section.replace("u."+k+">=","nd."+k+"[u."+k+"]>=")
+            search=search[:start]+section+search[end:]
         search=search.replace('frt_catalog."FRT_relational_prices"',"frt_field.price_view")
         for old,new in (("FRT_search_store","search_view"),("FRT_relational_prices","price_view")):
             reader=reader.replace('frt_catalog."'+old+'"',"frt_field."+new)
         reader=reader.replace('frt_catalog."FRT_shop_chunks"',"frt_field.shop").replace('frt_catalog."FRT_dictionary"',"frt_field.dictionary")
         reader,n=re.subn(r"desc0:=CASE WHEN dr=-1 THEN NULL WHEN dr=-2 THEN '' WHEN dr>=0 THEN .*? END;",
-          "SELECT d.value INTO STRICT desc0 FROM frt_field.links l JOIN frt_field.product p ON p.id=l.product_ids[j] JOIN frt_field.description d ON d.id=p.description_id WHERE l.generation=g AND l.store_id=id0;",reader)
+          "SELECT d.value INTO STRICT desc0 FROM frt_field.store_product l JOIN frt_field.product_segment p ON p.segment=(l.product_ids[j]-1)/2048 JOIN frt_field.description d ON d.id=p.description_ids[(l.product_ids[j]-1)%2048+1] WHERE l.generation=g AND l.store_id=id0;",reader)
         assert n==1,"description reader replacement"
         pg.execute("GRANT USAGE ON SCHEMA frt_field TO frt_catalog_reader; GRANT SELECT ON ALL TABLES IN SCHEMA frt_field TO frt_catalog_reader")
         exp.phase("candidate_reader_install")
@@ -362,7 +428,7 @@ def main(spool,mode):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("spool",type=pathlib.Path)
-    p.add_argument("mode",choices=["packed","rows"])
+    p.add_argument("mode",choices=["compact","compact_numeric"])
     args=p.parse_args()
     try:main(args.spool,args.mode)
     except BaseException as e:

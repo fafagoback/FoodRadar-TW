@@ -1,5 +1,5 @@
 name: FRT #372 field normalization experiment
-run-name: FRT #372｜商品主表、店家關聯、價格及優惠正規化
+run-name: FRT #372｜分段商品主表＋窄型別數值字典
 on:
   push:
     branches: [experiment/frt-372-global-normalization]
@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [packed, rows]
+        mode: [compact, compact_numeric]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
