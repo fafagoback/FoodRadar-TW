@@ -86,6 +86,7 @@ async function frtRunDashboard(task){
 function initFRTLocation(){
   const form=document.getElementById('frt-location-form');
   const lat=document.getElementById('frt-lat'),lon=document.getElementById('frt-lon'),radius=document.getElementById('frt-radius');
+  radius.addEventListener('input',()=>{if(radius.valueAsNumber>5)radius.value='5';});
   const status=document.getElementById('frt-location-status');
   const locate=document.getElementById('frt-geolocate');
   const prefix=window.UBER_RADAR_CONFIG?.SINGLE_POINT?'fr':'frt';
@@ -104,7 +105,7 @@ function initFRTLocation(){
     const f=APP_STATE.locationFilter;
     lat.value=f.enabled?f.latitude:'';
     lon.value=f.enabled?f.longitude:'';
-    radius.value=f.radiusKm||5;
+    radius.value=f.enabled?f.radiusKm:3;
     document.documentElement.classList.toggle('frt-location-ready',frtHasLocation()&&!window.FRT_DATA_PENDING);
     status.textContent='';
     setManual(false);

@@ -203,3 +203,47 @@ running.get('timeout')();
 assert.equal(await retry,'timeout');
 assert.equal(maxTogether,2);
 console.log('FRT visible product request coalescing and bounded latest-intent regression PASS');
+
+ // Complete discount snapshots: bounded SQL batches, then local sorting and paging.
+ window.UBER_RADAR_CONFIG={FRT_SQL_ENABLED:true,FRT_SQL_ENDPOINT:endpoint};
+ const snapshotClient=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64')+'#snapshot');
+ const items=Array.from({length:503},(_,i)=>({
+  store_uuid:'s'+i,product_uuid:'p'+i,store_name:'Store '+i,product_name:'Product '+(503-i),
+  current_price:i+1,discount_pct:100-i/10,savings_amount:i*2,...(i===501?{group_count:4}:{})
+ }));
+ const snapshotCalls=[];
+ let snapshotSupported=true;
+ globalThis.fetch=async(_url,opts)=>{
+  const q=JSON.parse(opts.body);
+  if(q.method==='version')return new Response(JSON.stringify({generation:a,batch:a.slice(0,14),data:{sha256:a.slice(15).repeat(4),reader_format:'native-indexed-v2',...(snapshotSupported?{discount_snapshot_page_size:500}:{})}}));
+  assert.equal(q.method,'searchProductsPage');
+  const o=q.args[0];snapshotCalls.push(o);
+  assert.ok(o.pageSize<=50||o.discountSnapshot===true);
+  const start=(o.page-1)*o.pageSize;
+  return new Response(JSON.stringify({generation:a,data:{rows:items.slice(start,start+o.pageSize),total:items.length,hasNext:start+o.pageSize<items.length}}));
+ };
+ const scope={kind:'discounts',keyword:'test',minDiscount:30,minSavings:0,location:{enabled:true,latitude:25,longitude:121.5,radiusKm:3},page:1,pageSize:50};
+ const first=await snapshotClient.searchProductsPage({...scope,sort:'discount_desc'});
+ assert.equal(first.total,503);assert.equal(first.rows.length,50);
+ assert.deepEqual(snapshotCalls.map(o=>[o.page,o.pageSize,o.sort]),[[1,500,'discount_desc'],[2,500,'discount_desc']]);
+ for(const sort of ['price_asc','price_desc','discount_asc','discount_desc','savings_asc','savings_desc','store_name_asc','store_name_desc','product_name_asc','product_name_desc']){
+  const result=await snapshotClient.searchProductsPage({...scope,sort});
+  assert.equal(result.total,503);assert.equal(result.rows.length,50);
+ }
+ const high=await snapshotClient.searchProductsPage({...scope,sort:'price_desc'});
+ assert.equal(high.rows[0].current_price,503);assert.equal(high.rows[1].group_lookup.page,502);
+ assert.equal(high.rows[1].group_lookup.pageSize,1);assert.equal(high.rows[1].group_lookup.sort,'discount_desc');
+ assert.equal(high.rows[1].group_lookup.discountSnapshot,false);
+ const last=await snapshotClient.searchProductsPage({...scope,sort:'price_asc',page:11});
+ assert.equal(last.rows.length,3);assert.equal(last.hasNext,false);
+ assert.equal(snapshotCalls.length,2);
+ await snapshotClient.searchProductsPage({...scope,keyword:'different',sort:'discount_desc'});
+ assert.equal(snapshotCalls.length,4);
+ snapshotClient.resetGeneration();
+ snapshotSupported=false;
+ await snapshotClient.searchProductsPage({...scope,sort:'discount_desc'});
+ assert.equal(snapshotCalls.at(-1).pageSize,50);
+ const before=snapshotCalls.length;
+ await snapshotClient.searchProductsPage({...scope,sort:'discount_desc'});
+ assert.equal(snapshotCalls.length,before);
+ console.log('FRT complete discount snapshot, local sorting and legacy fallback regression PASS');

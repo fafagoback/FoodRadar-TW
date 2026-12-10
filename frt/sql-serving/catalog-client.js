@@ -14,6 +14,7 @@ export function resetGeneration(){
  selected=null;
  routeProbe=null;announcedGeneration=null;
  discardQueuedProduct();
+ discountCache=null;
 }
 const cfg=()=>window.UBER_RADAR_CONFIG||{};
 const routeConfig=()=>cfg().FRT_SQL_ROTATION;
@@ -112,7 +113,7 @@ async function get(){
        window.__FRT_SQL_RELEASE__={generation,batch:version.batch,sha256:version.data.sha256,reader_format:version.data.reader_format,...(route?{project_ref:route.project_ref,route_recovery:route.backup===true}:{})};
        window.__FR_SQLITE_RELEASE__={batch:version.batch};
        window.__FR_SQLITE_POINTER_META__={batch:version.batch,sha256:version.data.sha256,generation,backend:"supabase"};
-       return {kind:"sql",call:async(method,...args)=>{
+       return {kind:"sql",discountSnapshotPageSize:version.data.discount_snapshot_page_size===500?500:0,call:async(method,...args)=>{
          try{
            const value=await request(endpoint,method,args,generation,route?.key);
            if(current!==epoch||value.generation!==generation)throw Error("Obsolete SQL request");
@@ -146,12 +147,12 @@ const call=async(method,...args)=>(await get()).call(method,...args);
 export async function loadSQLProductPage(invoke,opts={}){
  const requestOpts=opts.kind==="discounts"?{...opts,groupDeals:true}:opts;
  const result=await invoke("searchProductsPage",requestOpts);
- const size=Math.min(50,Math.max(1,Math.floor(Number(opts.pageSize)||50)));
+ const size=Math.min(opts.discountSnapshot===true?500:50,Math.max(1,Math.floor(Number(opts.pageSize)||50)));
  const page=Math.max(1,Math.floor(Number(opts.page)||1));
  if(!Array.isArray(result?.rows)||!Number.isSafeInteger(result.total)||result.total<0||result.rows.length!==Math.min(size,Math.max(0,result.total-(page-1)*size)))throw Error("SQL page mismatch");
  if(requestOpts.kind==="discounts"&&!requestOpts.expandGroup){
    result.rows.forEach((row,i)=>{
-     if(Number(row.group_count)>3) row.group_lookup={...requestOpts,page:(page-1)*size+i+1,pageSize:1,expandGroup:true};
+     if(Number(row.group_count)>3) row.group_lookup={...requestOpts,page:(page-1)*size+i+1,pageSize:1,discountSnapshot:false,expandGroup:true};
    });
  }
  return result;
@@ -168,6 +169,76 @@ export const searchStoresPage=opts=>call("searchStoresPage",opts);
 export const discountCount=opts=>call("discountCount",opts);
 export const packedCurrentProduct=(a,b)=>call("packedCurrentProduct",a,b);
 export const packedHistory=(a,b)=>call("packedHistory",a,b);
+// One complete, generation-scoped discount result in browser memory.
+let discountCache=null;
+const discountCollator=new Intl.Collator('zh-Hant-TW',{numeric:true,sensitivity:'base'});
+function cacheForDiscounts(opts){
+ const {page,pageSize,sort,discountSnapshot,expandGroup,...filters}=opts;
+ const key=JSON.stringify(Object.keys(filters).sort().map(k=>[k,filters[k]]));
+ if(discountCache?.key!==key)discountCache={key,rows:null,ordered:new Map(),pages:new Map(),bulkFailed:false};
+ return discountCache;
+}
+const discountPageKey=opts=>JSON.stringify([opts.sort||'discount_desc',opts.page||1,opts.pageSize||50]);
+function sortedDiscountPage(cache,opts){
+ const sort=opts.sort||'discount_desc';
+ if(!cache.rows)return cache.pages.get(discountPageKey(opts));
+ let rows=cache.ordered.get(sort);
+ if(!rows){
+  const asc=sort.endsWith('_asc'),field=sort.replace(/_(asc|desc)$/,'');
+  const name=field==='store_name'||field==='product_name'||field==='name';
+  const column={store_name:'store_name',product_name:'product_name',name:'product_name',price:'current_price',discount:'discount_pct',savings:'savings_amount'}[field];
+  if(!column)return undefined;
+  rows=cache.rows.slice().sort((a,b)=>{
+   const x=a[column],y=b[column];
+   const missing=v=>v==null||v===''||(!name&&!Number.isFinite(Number(v)));
+   if(missing(x)||missing(y))return Number(missing(x))-Number(missing(y));
+   const comparison=name?discountCollator.compare(String(x),String(y)):Number(x)-Number(y);
+   return asc?comparison:-comparison;
+  });
+  cache.ordered.set(sort,rows);
+ }
+ const size=Math.min(50,Math.max(1,Math.floor(Number(opts.pageSize)||50)));
+ const page=Math.max(1,Math.floor(Number(opts.page)||1)),start=(page-1)*size;
+ return {rows:rows.slice(start,start+size),total:rows.length,hasNext:start+size<rows.length};
+}
+async function loadDiscountSnapshot(client,opts,cache,current){
+ const size=client.discountSnapshotPageSize;
+ if(size&&!cache.bulkFailed){
+  try{
+   const rows=[];
+   let total=null;
+   for(let page=1;;page++){
+    if(!current())throw cancelledProduct();
+    const result=await loadSQLProductPage(client.call,{...opts,sort:'discount_desc',page,pageSize:size,discountSnapshot:true});
+    if(!current())throw cancelledProduct();
+    if(total===null)total=result.total;
+    if(total!==result.total)throw Error('Discount snapshot total changed');
+    rows.push(...result.rows);
+    if(rows.length===total)break;
+    if(!result.rows.length||rows.length>total)throw Error('Incomplete discount snapshot');
+   }
+   if(cache!==discountCache||!current())throw cancelledProduct();
+   cache.rows=rows;
+   cache.ordered.set('discount_desc',rows);
+   const result=sortedDiscountPage(cache,opts);
+   if(result)return result;
+  }catch(error){
+   if(!current()||cache!==discountCache||error.generation||error.name==='FRTStaleProductRequest')throw error;
+   // A failed bulk read must not make ordinary browsing unavailable.
+   cache.bulkFailed=true;
+  }
+ }
+ const result=await loadSQLProductPage(client.call,opts);
+ if(current()&&cache===discountCache){
+  if(cache.pages.size>=20)cache.pages.delete(cache.pages.keys().next().value);
+  cache.pages.set(discountPageKey(opts),result);
+  if((opts.page||1)===1&&result.rows.length===result.total&&(opts.sort||'discount_desc')==='discount_desc'){
+   cache.rows=result.rows;
+   cache.ordered.set('discount_desc',result.rows);
+  }
+ }
+ return result;
+}
 // Keep only the latest pending intent and at most two on-wire product RPCs per document.
 // We don't assume aborting a browser fetch cancels work in PostgreSQL.
 let queuedProduct,productTimer,productRunning=0;
@@ -189,7 +260,7 @@ function drainProducts(){
  (async()=>{
   const client=await get();
   if(!job.current())throw cancelledProduct();
-  return loadSQLProductPage(client.call,job.opts);
+  return job.cache?loadDiscountSnapshot(client,job.opts,job.cache,job.current):loadSQLProductPage(client.call,job.opts);
  })().then(
   result=>job.current()?job.resolve(result):job.reject(cancelledProduct()),
   error=>job.reject(job.current()?error:cancelledProduct())
@@ -200,12 +271,19 @@ export async function searchProductsPage(opts={}){
  const generationEpoch=epoch;
  const current=()=>epoch===generationEpoch&&(!isCurrent||isCurrent());
  if(!current())throw cancelledProduct();
+ const cache=safe.kind==='discounts'&&!safe.expandGroup?cacheForDiscounts(safe):null;
+ const cached=cache?sortedDiscountPage(cache,safe):undefined;
+ if(cached){
+  discardQueuedProduct();
+  if(typeof onCount==="function"&&(!shouldCount||shouldCount()))onCount(cached.total);
+  return cached;
+ }
 // The FRT keyword handler debounces typing by 300 ms. Leave a short
 // window for it to supersede an initial blank browse without losing blank browsing.
  const coalesce=(safe.page??1)===1&&!String(safe.keyword??"").trim()?400:0;
  const value=await new Promise((resolve,reject)=>{
   discardQueuedProduct();
-  queuedProduct={opts:safe,resolve,reject,current,readyAt:performance.now()+coalesce};
+  queuedProduct={opts:safe,cache,resolve,reject,current,readyAt:performance.now()+coalesce};
   drainProducts();
  });
  if(!current())throw cancelledProduct();

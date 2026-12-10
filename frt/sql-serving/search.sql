@@ -125,7 +125,7 @@ WITH opt AS NOT MATERIALIZED (
  (o->>'page')::integer page,(o->>'pageSize')::integer page_size,
  coalesce((o->>'countOnly')::boolean,false) count_only,
  (o->'groupDeals'='true'::jsonb AND o->>'kind'='discounts'
-  AND o->>'sort' IN('price_asc','price_desc','discount_asc','discount_desc','savings_asc','savings_desc','product_name_asc','product_name_desc','name_asc')
+  AND o->>'sort' IN('price_asc','price_desc','discount_asc','discount_desc','savings_asc','savings_desc','store_name_asc','store_name_desc','product_name_asc','product_name_desc','name_asc')
   AND NOT coalesce((o->>'countOnly')::boolean,false)) IS TRUE group_deals,
  (o->>'a')::float8 a,(o->>'b')::float8 b,(o->>'r')::float8 radius,
  (o->>'kind'='discounts' OR o->>'promoType'='實質降價30') drop_only,

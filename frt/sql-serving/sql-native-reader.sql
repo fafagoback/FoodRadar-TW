@@ -266,7 +266,7 @@ LANGUAGE plpgsql STABLE SET search_path=pg_catalog,frt_catalog AS $$
 DECLARE selection jsonb;rows jsonb:='[]'::jsonb;e jsonb;card jsonb;tokens bytea;latest text;kind text:=o->>'kind';id0 int;ord0 int;d bytea;
  member jsonb;member_card jsonb;members jsonb;member_count int;store_names jsonb;
 BEGIN
- IF kind='discounts' AND o->'groupDeals'='true'::jsonb AND o->>'sort' IN('price_asc','price_desc','discount_asc','discount_desc','savings_asc','savings_desc','product_name_asc','product_name_desc','name_asc') THEN
+ IF kind='discounts' AND o->'groupDeals'='true'::jsonb AND o->>'sort' IN('price_asc','price_desc','discount_asc','discount_desc','savings_asc','savings_desc','store_name_asc','store_name_desc','product_name_asc','product_name_desc','name_asc') THEN
   selection:=frt_catalog.search_grouped_discounts(g,o);
  ELSE selection:=frt_catalog.search_products(g,o); END IF;
  IF jsonb_array_length(selection->'selected')=0 THEN RETURN jsonb_build_object('rows',rows,'total',selection->'total','hasNext',false);END IF;

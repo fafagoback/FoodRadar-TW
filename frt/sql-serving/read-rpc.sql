@@ -65,7 +65,7 @@ BEGIN
  IF (SELECT value::jsonb#>>'{}' FROM frt_catalog."FRT_relational_meta" x WHERE x.generation=g AND key='sql_reader_format') IS DISTINCT FROM 'native-indexed-v2'
  THEN RETURN jsonb_build_object('error','catalog_not_ready');END IF;
  IF generation IS NOT NULL AND generation<>g THEN RETURN jsonb_build_object('error','catalog_version_changed','generation',g,'batch',ptr.batch);END IF;
- IF method='version' THEN data:=jsonb_build_object('generation',g,'batch',ptr.batch,'sha256',ptr.sha256,'reader_format','native-indexed-v2');
+ IF method='version' THEN data:=jsonb_build_object('generation',g,'batch',ptr.batch,'sha256',ptr.sha256,'reader_format','native-indexed-v2','discount_snapshot_page_size',500);
  ELSIF method IN ('packedCurrentProduct','packedHistory') THEN
   IF jsonb_array_length(args)<>2 OR coalesce(args->>0,'') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' OR coalesce(args->>1,'') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN RAISE EXCEPTION 'invalid_uuid';END IF;
   data:=frt_catalog.native_current_or_history(g,lower(args->>0),lower(args->>1),method='packedHistory');
@@ -77,7 +77,7 @@ BEGIN
   sort0:=coalesce(v->>'sort',CASE WHEN method='searchStoresPage' THEN 'rating_desc' WHEN kind0='discounts' THEN 'discount_desc' WHEN kind0='newProducts' THEN 'new_desc' ELSE 'price_asc' END);
   p:=coalesce((v->>'page')::int,1);n:=coalesce((v->>'pageSize')::int,50);
   kw:=coalesce(v->>'keyword','');pr:=coalesce(v->>'priceRange','');
-  IF kind0 NOT IN ('global','discounts','promos','newProducts') OR p NOT BETWEEN 1 AND 120000 OR n NOT BETWEEN 1 AND 50 OR length(kw)>150 OR length(coalesce(v->>'city',''))>80 OR length(coalesce(v->>'category',''))>80 OR length(coalesce(v->>'promoType',''))>30
+  IF kind0 NOT IN ('global','discounts','promos','newProducts') OR p NOT BETWEEN 1 AND 120000 OR n NOT BETWEEN 1 AND (CASE WHEN method='searchProductsPage' AND kind0='discounts' AND v->'discountSnapshot'='true'::jsonb AND v->'groupDeals'='true'::jsonb AND sort0='discount_desc' AND v->'expandGroup' IS DISTINCT FROM 'true'::jsonb THEN 500 ELSE 50 END) OR length(kw)>150 OR length(coalesce(v->>'city',''))>80 OR length(coalesce(v->>'category',''))>80 OR length(coalesce(v->>'promoType',''))>30
   OR sort0 NOT IN ('price_asc','price_desc','discount_asc','discount_desc','savings_asc','savings_desc','rating_asc','rating_desc','new_asc','new_desc','promo_first','promo_only','name_asc','store_name_asc','store_name_desc','product_name_asc','product_name_desc','items_asc','items_desc','reviews_asc','reviews_desc') THEN RAISE EXCEPTION 'invalid_filter';END IF;
   IF kind0 IN ('global','newProducts') AND pr IN ('0-100','100-200','200-500','500-') THEN lo:=split_part(pr,'-',1)::bigint*100;hi:=nullif(split_part(pr,'-',2),'')::bigint*100;END IF;
   o:=jsonb_build_object('a',a,'b',b,'r',r,'kind',kind0,'sort',sort0,'page',p,'pageSize',n,'city',coalesce(v->>'city',''),'category',coalesce(v->>'category',''),'promoType',coalesce(v->>'promoType',''),'minDiscount',coalesce(nullif((v->>'minDiscount')::float8,0),30),'minSavings',coalesce((v->>'minSavings')::float8,0),'priceLo',lo,'priceHi',hi,'newOnly',coalesce((v->>'newOnly')::boolean,true),
