@@ -1,5 +1,4 @@
-name: FRT #372 independent field and history experiments
-run-name: FRT #372｜搜尋欄位、價格組合、明細及歷史分組
+name: FRT #372 actual Haagen-Dazs offer audit
 on:
   push:
     branches: [experiment/frt-372-global-normalization]
@@ -7,17 +6,10 @@ on:
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: frt-372-independent-layouts
-  cancel-in-progress: true
 jobs:
-  experiment:
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [search_narrow, search_offer, detail_columns, history_columns]
+  audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,55 +22,14 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: data/experiment-372
       - run: pip install 'psycopg[binary]==3.2.9'
-      - name: Measure native SQL field layout without menu reconstruction
-        env:
-          MODE: ${{ matrix.mode }}
-        shell: bash
+      - name: Reproduce actual offer IDs and audit Haagen-Dazs
         run: |
           set -euo pipefail
-          python -m py_compile frt/sql-serving/experiment_independent_layouts.py
           manifest=$(find data/experiment-372 -name manifest.json -print -quit)
           test -n "$manifest"
-          spool="$(dirname "$manifest")/spool"
-          test -d "$spool"
-          python -u frt/sql-serving/experiment_independent_layouts.py "$spool" "$MODE" 2>&1 | tee normalization.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: frt-372-layout-${{ matrix.mode }}
-          path: |
-            normalization-report.json
-            normalization.log
-          if-no-files-found: warn
-          retention-days: 7
-  compare:
-    needs: experiment
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: frt-372-layout-*
-          path: results
-      - name: Compare actual SQL sizes and speed
-        run: |
-          python - <<'PY'
-          import json,os,pathlib
-          out=[]
-          lines=["| Mode | DB MB | Saved MB | Search P50 ratio | Search P95 ratio | RPC parity | Eligible |","|---|---:|---:|---:|---:|---|---|"]
-          for m in ("search_narrow","search_offer","detail_columns","history_columns"):
-              p=pathlib.Path("results")/("frt-372-layout-"+m)/"normalization-report.json"
-              r=json.loads(p.read_text()) if p.exists() else {"mode":m,"status":"missing"}
-              out.append(r)
-              ratio=r.get("latency_ratio",{}).get("searchProductsPage",{})
-              def mb(v):return round(v/1e6,2) if v is not None else "—"
-              lines.append(f"| {m} | {mb(r.get('candidate_catalog_bytes'))} | {mb(r.get('saved_bytes'))} | {ratio.get('p50','—')} | {ratio.get('p95','—')} | {r.get('rpc_exact_parity','—')} | {r.get('eligible',False)} |")
-          pathlib.Path("layout-comparison.json").write_text(json.dumps(out,ensure_ascii=False,indent=2))
-          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:f.write("\n".join(lines)+"\n")
-          print("\n".join(lines))
-          PY
+          python -u frt/sql-serving/experiment_haagen_audit.py "$(dirname "$manifest")/spool"
       - uses: actions/upload-artifact@v4
         with:
-          name: frt-372-layout-comparison
-          path: layout-comparison.json
+          name: haagen-audit
+          path: haagen-audit.json
           retention-days: 7
