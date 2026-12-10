@@ -88,6 +88,12 @@ def restore_py(base,mp,n,patch):
         assert len(v)==n
         out.append(v)
     return out
+def search_report(counts,n,mismatch,encoded_types,dv,physical_bytes):
+    result=dict(counts)
+    result.update(products=n,mismatched_stores=mismatch,encoded_types=dict(zip(FIELDS,encoded_types)),
+      float_dictionary_sizes={FIELDS[j]:len(dv[j]) for j in (4,5,6)},physical_bytes=physical_bytes)
+    return result
+
 def search_experiment(pg,spool,gen):
     # Exact float bit keys; dictionary only if bounded. No rounding.
     ds=[{} for _ in range(9)];dv=[[] for _ in range(9)]
@@ -136,8 +142,9 @@ def search_experiment(pg,spool,gen):
     with pg.cursor() as cur,cur.copy("COPY frt_exp.search_base FROM STDIN") as cb:
         # A second connection is not needed: stage delta rows on local disk, then COPY.
         with open("search-deltas.jsonl","w") as df:
-            for r in rows(spool,"FRT_search_store"):
+            for idx,r in enumerate(rows(spool,"FRT_search_store"),1):
                 a=arrays(r);sid=r["store_id"];n=len(a[0]);assert n and all(len(x)==n for x in a)
+                if idx%10000==0:print("SEARCH_PROGRESS",idx,dict(counts),flush=True)
                 names=set(a[0]); sigs=signatures(names)
                 candidates=collections.Counter(i for j,s in enumerate(sigs) for i in buckets[(j,s)])
                 ranked=[]
@@ -198,12 +205,13 @@ def search_experiment(pg,spool,gen):
     mismatch=pg.execute(f'''SELECT count(*) n FROM frt_catalog."FRT_search_store" a
       FULL JOIN frt_exp.search_view b USING(generation,store_id)
       WHERE a.store_id IS NULL OR b.store_id IS NULL OR {condition}''').fetchone()["n"]
+    print("SEARCH_SQL_PARITY",mismatch,flush=True)
     assert mismatch==0,f"search SQL roundtrip mismatch {mismatch}"
     n=pg.execute("SELECT sum(cardinality(name_ids)) n FROM frt_exp.search_view").fetchone()["n"]
     assert n==total
-    counts.update({"products":n,"mismatched_stores":mismatch,"encoded_types":dict(zip(FIELDS,encoded_types)),
-      "float_dictionary_sizes":{FIELDS[j]:len(dv[j]) for j in (4,5,6)},"physical_bytes":size(pg,"frt_exp")})
-    return dict(counts)
+    # Counter.update adds values rather than replacing them. Convert before
+    # attaching structured metadata, including dictionaries and table sizes.
+    return search_report(counts,n,mismatch,encoded_types,dv,size(pg,"frt_exp"))
 
 # Physically locate native tree nodes; preserve exact bytes and all UUIDs.
 # Adaptive templates store their unique children in one physical sub-tree.
@@ -256,6 +264,7 @@ def detail_experiment(pg,spool,gen):
     # No approximate equality: digest hits are checked by byte equality.
     counts=collections.Counter()
     for k,t in enumerate(tables):
+        print("DETAIL_SCAN",t,flush=True)
         for cid,b in groups(spool,t):
             for s,e in nodes(b,0,len(b)):
                 counts[hashlib.blake2b(memoryview(b)[s:e],digest_size=16).digest()]+=1
@@ -267,6 +276,7 @@ def detail_experiment(pg,spool,gen):
     pool={};used=collections.Counter();literal_bytes=0;raw_bytes=0;parts=0
     with pg.cursor() as cur,cur.copy("COPY frt_exp.blob_map FROM STDIN") as cm:
         for kind,t in enumerate(tables):
+            print("DETAIL_ENCODE",t,flush=True)
             for cid,b in groups(spool,t):
                 raw_bytes+=len(b);refs=[];lits=[];last=0
                 def literal(v):
@@ -298,6 +308,7 @@ def detail_experiment(pg,spool,gen):
           FROM frt_catalog."{t}" WHERE generation=%s GROUP BY id/1024) q
           FULL JOIN (SELECT id FROM frt_exp.blob_map WHERE kind=%s) m ON m.id=q.cid
           WHERE q.cid IS NULL OR m.id IS NULL OR q.b IS DISTINCT FROM frt_exp.read_blob(%s::smallint,m.id)''',(gen,kind,kind)).fetchone()["n"]
+        print("DETAIL_SQL_PARITY",t,mismatch,flush=True)
         assert mismatch==0,f"{t} byte roundtrip mismatch {mismatch}"
     return {"logical_input_bytes":raw_bytes,"literal_bytes":literal_bytes,"pool_bytes":sum(len(v) for _,v in pool.values()),
       "pool_entries":len(pool),"pool_entries_used_multiple_times":sum(x>1 for x in used.values()),"chunks":parts,"byte_roundtrip":True}
@@ -324,16 +335,62 @@ def rpc_cases(pg,gen,manifest):
             pair=[card["store_uuid"],card["product_uuid"]]
             rpc("packedCurrentProduct",pair);rpc("packedHistory",pair)
     return out,{k:{"n":len(v),"p50_ms":round(sorted(v)[len(v)//2],2),"p95_ms":round(sorted(v)[max(0,math.ceil(len(v)*.95)-1)],2)} for k,v in timings.items()}
+def self_test():
+    # Regression: report metadata must not be added as Counter increments.
+    c=collections.Counter(base_stores=2,delta_stores=1)
+    meta=search_report(c,3,0,TYPES,[[] for _ in FIELDS],{"search_base":8192})
+    assert meta["base_stores"]==2 and meta["products"]==3
+    assert meta["encoded_types"]["price_ids"]=="integer" and meta["physical_bytes"]["search_base"]==8192
+    assert json.loads(json.dumps(meta))==meta
+    # Shared menu, reordered/duplicate products, distinct prices and promo flags.
+    base=[[10,20,10],[1,2,1],[4,5,6],[0,1,0],[0,2,0],[0,3,0],[0,4,0],[1,1,1],[2,2,2]]
+    actual=[[10,10,30,20],[1,3,1,2],[9,6,8,5],[2,0,1,1],[7,0,0,2],[8,0,0,3],[9,0,0,4],[1,1,3,1],[2,2,4,2]]
+    for target in (base,actual,[[*x] for x in base]):
+        mp=align(base[0],target[0],base[1],target[1])
+        assert restore_py(base,mp,len(target[0]),delta(base,target,mp))==target
+    # Native container bounds: two physical children with an exact byte offset.
+    child1=bytes([168])+b"x"*63;child2=bytes([169])+b"y"*70
+    blob=bytes([202,len(child1)])+child1+child2
+    spans=list(physical_children(blob,0,len(blob)))
+    assert [blob[a:b] for a,b in spans]==[child1,child2]
+    print("EXPERIMENT_SELF_TEST passed",flush=True)
+
+def candidate_reader_sql():
+    root=pathlib.Path(__file__).resolve().parent
+    old='frt_catalog."FRT_search_store"'
+    search=(root/"search.sql").read_text()
+    reader=(root/"sql-native-reader.sql").read_text()
+    assert old in search and old in reader,"missing search reader references"
+    search=search.replace(old,'frt_exp.search_view')
+    reader=reader.replace(old,'frt_exp.search_view')
+    for t,k in (("FRT_shop_chunks",0),("FRT_history_chunks",1)):
+        pattern=r'SELECT string_agg\(x\.payload,decode\(\x27\x27,\x27hex\x27\) ORDER BY x\.id\) FROM frt_catalog\."'+t+r'" x\s+WHERE x\.generation=g AND x\.id>=cid\*1024 AND x\.id<cid\*1024\+1024'
+        reader,n=re.subn(pattern,f"SELECT frt_exp.read_blob({k}::smallint,cid)",reader);assert n==1,t
+    return search,reader
+
+def phase(name):
+    report["phase"]=name;save()
+
 def main(spool):
+    phase("preflight")
+    self_test()
+    search,reader=candidate_reader_sql()
     gen,manifest=load_prepared(spool)
     report.update(generation=gen,stores=manifest["stores"],products=manifest["products"]);save()
+    phase("baseline_import")
     with disposable_postgres(SETTINGS) as (pg,actual):
+        report["postgres"]=actual
         import_baseline(pg,gen,manifest,spool)
         baseline=size(pg,"frt_catalog");report["baseline_tables"]=baseline
-        report["baseline_bytes"]=sum(baseline.values());save()
+        report["baseline_bytes"]=sum(baseline.values())
+        report["baseline_reference_delta_bytes"]=report["baseline_bytes"]-BASELINE_BYTES
+        phase("baseline_rpc")
         base_rpc,report["baseline_rpc"]=rpc_cases(pg,gen,manifest);save()
+        phase("search_normalization")
         report["search"]=search_experiment(pg,spool,gen);save()
+        phase("detail_history_normalization")
         report["detail"]=detail_experiment(pg,spool,gen);save()
+        phase("measure_candidate")
         candidate=size(pg,"frt_exp");report["candidate_tables"]=candidate
         repl_search=baseline["FRT_search_store_"+gen]
         repl_detail=baseline["FRT_shop_chunks_"+gen]+baseline["FRT_history_chunks_"+gen]
@@ -346,15 +403,11 @@ def main(spool):
         # from the same baseline, not from the compressed Artifact.
         report["best_size_only_catalog_bytes"]=report["baseline_bytes"]-max(0,repl_search-search_bytes)-max(0,repl_detail-detail_bytes)
         save()
-        root=pathlib.Path(__file__).resolve().parent
-        # Replace only readers inside disposable PG. Do not change public API or source.
-        search=(root/"search.sql").read_text().replace('frt_catalog."FRT_search_store"','frt_exp.search_view')
-        reader=(root/"sql-native-reader.sql").read_text().replace('frt_catalog."FRT_search_store"','frt_exp.search_view')
-        for t,k in (("FRT_shop_chunks",0),("FRT_history_chunks",1)):
-            pattern=r'SELECT string_agg\(x\.payload,decode\(\x27\x27,\x27hex\x27\) ORDER BY x\.id\) FROM frt_catalog\."'+t+r'" x\s+WHERE x\.generation=g AND x\.id>=cid\*1024 AND x\.id<cid\*1024\+1024'
-            reader,n=re.subn(pattern,f"SELECT frt_exp.read_blob({k}::smallint,cid)",reader);assert n==1,t
+        # Replace only readers inside disposable PG; preflight checked both rewrites.
+        phase("candidate_reader_install")
         pg.execute("GRANT USAGE ON SCHEMA frt_exp TO frt_catalog_reader; GRANT SELECT ON ALL TABLES IN SCHEMA frt_exp TO frt_catalog_reader")
         pg.execute(search);pg.execute(reader)
+        phase("candidate_rpc_parity")
         got,report["candidate_rpc"]=rpc_cases(pg,gen,manifest)
         if got!=base_rpc:
             for i,(a,b) in enumerate(zip(base_rpc,got)):
@@ -362,7 +415,7 @@ def main(spool):
             raise ValueError("RPC count differs")
         report["rpc_exact_parity"]=True
         report["status"]="complete"
-        save()
+        phase("complete")
 if __name__=="__main__":
     ap=argparse.ArgumentParser();ap.add_argument("spool",type=pathlib.Path);args=ap.parse_args()
     try:main(args.spool)
