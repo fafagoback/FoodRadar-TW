@@ -1,0 +1,47 @@
+name: FRT #372 global normalization experiment
+run-name: FRT #372｜跨店正規化容量實驗
+on:
+  push:
+    branches: [experiment/frt-372-global-normalization]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  normalize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download immutable run 372 staging
+        uses: actions/download-artifact@v4
+        with:
+          name: frt-sql-staging
+          run-id: '48329068098'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: data/experiment-372
+      - name: Install local-only PostgreSQL client
+        run: pip install 'psycopg[binary]==3.2.9'
+      - name: Measure baseline and candidate with full SQL parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile frt/sql-serving/experiment_global_normalization.py
+          manifest=$(find data/experiment-372 -name manifest.json -print -quit)
+          test -n "$manifest"
+          spool="$(dirname "$manifest")/spool"
+          test -d "$spool"
+          python -u frt/sql-serving/experiment_global_normalization.py "$spool" 2>&1 | tee normalization.log
+      - name: Upload experimental measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-372-normalization-report
+          path: |
+            normalization-report.json
+            normalization.log
+          if-no-files-found: warn
+          retention-days: 7
