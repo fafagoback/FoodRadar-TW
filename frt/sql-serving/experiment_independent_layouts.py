@@ -16,22 +16,29 @@ def copy(pg,table,rows):
     with pg.cursor() as cur,cur.copy("COPY frt_lab."+table+" FROM STDIN") as cp:
         for r in rows:cp.write_row(r)
 
-def search_candidate(pg,spool,gen,mode):
+def search_candidate(pg,spool,gen,mode,prepared=None,config=None):
     # No cross-store templates; identical ordinal layout, one packed row/store.
     offer=mode=="search_offer"
+    cfg=config or {}
+    compact=prepared is not None
     mins={k:0 for k in F};maxs={k:0 for k in F}
-    for r in exp.rows(spool,"FRT_search_store"):
+    for r in ([] if compact else exp.rows(spool,"FRT_search_store")):
         for k in ("category_ids","price_ids","seen_ids","first_ids"):
             a=[x for x in r[k] if x is not None]
             if a:mins[k]=min(mins[k],min(a));maxs[k]=max(maxs[k],max(a))
     narrow={k for k in ("category_ids","price_ids","seen_ids","first_ids") if -32768<=mins[k] and maxs[k]<=32767}
+    if compact:narrow=set(prepared["meta"]["narrow_fields"])
     fields=[k for k in F if not offer or k not in ("price_ids","discount_pct","savings","verified_pct")]
     if offer:fields.append("offer_ids")
     types={k:("smallint" if k in narrow else t) for k,t in zip(F,exp.TYPES)}
-    types["offer_ids"]="integer"
-    ddl=",".join(f"{k} {types[k]}[] COMPRESSION pglz NOT NULL" for k in fields)
+    types["offer_ids"]="smallint" if compact else "integer"
+    if compact:assert prepared["meta"]["offer_combinations"]<=32767
+    algorithm=cfg.get("algorithm","pglz")
+    algorithms={k:("lz4" if algorithm=="lz4" or (algorithm=="hybrid" and k=="name_ids") else "pglz") for k in fields}
+    sparse_first=compact
+    ddl=",".join(f"{k} {types[k]}[] COMPRESSION {algorithms[k]}"+("" if sparse_first and k=="first_ids" else " NOT NULL") for k in fields)
     pg.execute(f"""CREATE TABLE frt_lab.search_data(generation text NOT NULL,store_id integer NOT NULL,{ddl},
-      PRIMARY KEY(generation,store_id)) WITH(toast_tuple_target=512)""")
+      PRIMARY KEY(generation,store_id)) WITH(toast_tuple_target={cfg.get("toast_target",512)})""")
     prices={r["id"]:(r["original_cents"],r["effective_cents"]) for r in exp.rows(spool,"FRT_relational_prices")}
     mapping={};values=[];stats=collections.Counter()
     def data():
@@ -56,7 +63,26 @@ def search_candidate(pg,spool,gen,mode):
             stats["stores"]+=1;stats["products"]+=n
             if stats["stores"]%10000==0:print("SEARCH_PROGRESS",dict(stats),flush=True)
             yield [gen,r["store_id"],*[arr[k] for k in fields]]
-    copy(pg,"search_data",data())
+    if compact:
+        import gzip
+        values=prepared["offers"]
+        frequencies=prepared["meta"]["offer_frequencies"]
+        order=sorted(range(1,len(values)+1),key=lambda i:(-frequencies[i-1],i)) if cfg.get("frequency_order") else list(range(1,len(values)+1))
+        remap={i:j for j,i in enumerate(order,1)}
+        values=[(remap[i],*values[i-1][1:]) for i in order]
+        def prepared_rows():
+            with gzip.open(prepared["path"]/"stores.jsonl.gz","rt") as f:
+                for line in f:
+                    sid,arr=json.loads(line)
+                    n=len(arr["name_ids"])
+                    if cfg.get("frequency_order"):arr["offer_ids"]=[remap[i] for i in arr["offer_ids"]]
+                    if arr["first_ids"]==arr["seen_ids"]:
+                        arr["first_ids"]=None;stats["inherited_first_stores"]+=1;stats["inherited_first_products"]+=n
+                    stats["stores"]+=1;stats["products"]+=n
+                    yield [gen,sid,*[arr[k] for k in fields]]
+        copy(pg,"search_data",prepared_rows())
+        stats["exact_formula_savings"]=prepared["meta"]["exact_formula_savings"]
+    else:copy(pg,"search_data",data())
     assert stats["products"]==exp.report["products"]
     if offer:
         pg.execute("""CREATE TABLE frt_lab.offer(id integer PRIMARY KEY,price_id integer NOT NULL,
@@ -64,12 +90,14 @@ def search_candidate(pg,spool,gen,mode):
         copy(pg,"offer",values)
         pg.execute(f"""CREATE VIEW frt_lab.offer_values AS SELECT a.id,a.price_id,a.discount_pct,
            CASE WHEN a.derived THEN (p.original_cents-p.effective_cents)::double precision/100 ELSE a.savings_residual END savings,
-           a.verified_pct FROM frt_lab.offer a
+           a.verified_pct,p.effective_cents,p.promotion FROM frt_lab.offer a
            JOIN frt_catalog."FRT_relational_prices" p ON p.generation='{gen}' AND p.id=a.price_id""")
         stats["offer_combinations"]=len(values)
     projections=[]
     for k,t in zip(F,exp.TYPES):
-        if k in fields:projections.append(f"s.{k}::{t}[] AS {k}")
+        if k in fields:
+            col="coalesce(s.first_ids,s.seen_ids)" if sparse_first and k=="first_ids" else "s."+k
+            projections.append(f"({col})::{t}[] AS {k}")
         else:
             c={"price_ids":"price_id","discount_pct":"discount_pct","savings":"savings","verified_pct":"verified_pct"}[k]
             projections.append(f"ARRAY(SELECT o.{c} FROM unnest(s.offer_ids) WITH ORDINALITY u(id,ord) JOIN frt_lab.offer_values o ON o.id=u.id ORDER BY ord) AS {k}")
@@ -89,7 +117,9 @@ def search_candidate(pg,spool,gen,mode):
     names=["name_id","category_id","price_id","flags","discount_pct","savings","verified_pct","seen_id","first_id"]
     expr=[]
     for k,t,n in zip(F,exp.TYPES,names):
-        if k in fields:expr.append(f"s.{k}[j]::{t} AS {n}")
+        if k in fields:
+            col="coalesce(s.first_ids,s.seen_ids)" if sparse_first and k=="first_ids" else "s."+k
+            expr.append(f"({col})[j]::{t} AS {n}")
         else:expr.append("o."+n)
     sig=",".join(n+" "+t for n,t in zip(names,exp.TYPES))
     join=" JOIN frt_lab.offer_values o ON o.id=s.offer_ids[j]" if offer else ""
@@ -111,6 +141,15 @@ def search_candidate(pg,spool,gen,mode):
  JOIN frt_lab.offer_values o1 ON o1.id=u.offer_id""")
         start=search.index("), expanded AS MATERIALIZED (");end=search.index("), names AS MATERIALIZED",start)
         search=search[:start]+search[start:end].replace("u.discount_pct>=","o1.discount_pct>=").replace("u.savings>=","o1.savings>=")+search[end:]
+    if sparse_first:
+        search=search.replace("s.seen_ids,s.first_ids,s.offer_ids","s.seen_ids,coalesce(s.first_ids,s.seen_ids),s.offer_ids")
+    if compact:
+        old="o1.verified_pct,u.seen_id,u.first_id,u.ord"
+        assert search.count(old)==1
+        search=search.replace(old,"o1.verified_pct,u.seen_id,u.first_id,u.ord,o1.effective_cents,o1.promotion")
+        old=' JOIN frt_catalog."FRT_relational_prices" q ON q.generation=g AND q.id=u.price_id'
+        assert search.count(old)==1
+        search=search.replace(old,"").replace("q.effective_cents","u.effective_cents").replace("q.promotion","u.promotion")
     reader=(ROOT/"sql-native-reader.sql").read_text()
     reader=reader.replace('frt_catalog."FRT_search_store"%ROWTYPE',"record")
     old='SELECT * INTO STRICT s FROM frt_catalog."FRT_search_store" x WHERE x.generation=g AND x.store_id=id0;'
@@ -120,7 +159,7 @@ def search_candidate(pg,spool,gen,mode):
     for k,n in zip(F,names):reader=reader.replace("s."+k+"[j]","s."+n)
     reader=reader.replace('FROM frt_catalog."FRT_search_store" x WHERE x.generation=g AND x.store_id=id0;','FROM frt_lab.search_data x WHERE x.generation=g AND x.store_id=id0;')
     assert 'frt_catalog."FRT_search_store"' not in reader
-    return dict(stats,narrow_fields=sorted(narrow)),["search_store"],search,reader
+    return dict(stats,narrow_fields=sorted(narrow),offer_id_type=types["offer_ids"],column_algorithms=algorithms,frequency_order=bool(cfg.get("frequency_order")),sparse_first=sparse_first),["search_store"],search,reader
 
 def children(b):return [at(b,i) for i in range(count(b))]
 

@@ -1,4 +1,5 @@
-name: FRT #372 actual Haagen-Dazs offer audit
+name: FRT integrated offer compression
+run-name: FRT #372｜共同正規化與整合壓縮
 on:
   push:
     branches: [experiment/frt-372-global-normalization]
@@ -6,10 +7,13 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: frt-372-integrated-exact
+  cancel-in-progress: true
 jobs:
-  audit:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,14 +26,100 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: data/experiment-372
       - run: pip install 'psycopg[binary]==3.2.9'
-      - name: Reproduce actual offer IDs and audit Haagen-Dazs
+      - name: Shared normalized offers
+        run: |
+          set -euo pipefail
+          python -m py_compile frt/sql-serving/experiment_integrated_layout.py frt/sql-serving/experiment_independent_layouts.py
+          manifest=$(find data/experiment-372 -name manifest.json -print -quit)
+          test -n "$manifest"
+          python -u frt/sql-serving/experiment_integrated_layout.py "$(dirname "$manifest")/spool" prepare 2>&1 | tee normalization.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-372-integrated-common
+          path: common-layout/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frt-372-integrated-prepare-report
+          path: |
+            normalization-report.json
+            normalization.log
+          retention-days: 7
+  experiment:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [compact_pglz, frequency_lz4, frequency_hybrid, frequency_default]
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-sql-staging
+          run-id: '48329068098'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: data/experiment-372
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-372-integrated-common
+          path: common-layout
+      - run: pip install 'psycopg[binary]==3.2.9'
+      - name: Integrated capacity and SQL parity
+        env:
+          MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
           manifest=$(find data/experiment-372 -name manifest.json -print -quit)
           test -n "$manifest"
-          python -u frt/sql-serving/experiment_haagen_audit.py "$(dirname "$manifest")/spool"
+          python -u frt/sql-serving/experiment_integrated_layout.py "$(dirname "$manifest")/spool" "$MODE" 2>&1 | tee normalization.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frt-372-integrated-result-${{ matrix.mode }}
+          path: |
+            normalization-report.json
+            normalization.log
+          if-no-files-found: warn
+          retention-days: 7
+  compare:
+    needs: [prepare, experiment]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frt-372-integrated-result-*
+          path: results
+      - name: Compare full database size and SQL performance
+        run: |
+          python - <<'PY'
+          import json,os,pathlib
+          out=[]
+          lines=["| Mode | DB MB | Saved MB | Search P50 ratio | Search P95 ratio | RPC parity | Eligible |","|---|---:|---:|---:|---:|---|---|"]
+          for m in ("compact_pglz","frequency_lz4","frequency_hybrid","frequency_default"):
+              p=pathlib.Path("results")/("frt-372-integrated-result-"+m)/"normalization-report.json"
+              r=json.loads(p.read_text()) if p.exists() else {"mode":m,"status":"missing"}
+              out.append(r)
+              q=r.get("latency_ratio",{}).get("searchProductsPage",{})
+              def mb(v):return round(v/1e6,2) if v is not None else "—"
+              lines.append(f"| {m} | {mb(r.get('candidate_catalog_bytes'))} | {mb(r.get('saved_bytes'))} | {q.get('p50','—')} | {q.get('p95','—')} | {r.get('rpc_exact_parity','—')} | {r.get('eligible',False)} |")
+          winners=[r for r in out if r.get("eligible")]
+          winner=min(winners,key=lambda r:r["candidate_catalog_bytes"])["mode"] if winners else None
+          lines.append("Winner: "+(winner or "none"))
+          pathlib.Path("integrated-comparison.json").write_text(json.dumps({"winner":winner,"results":out},ensure_ascii=False,indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:f.write("\n".join(lines)+"\n")
+          print("\n".join(lines))
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: haagen-audit
-          path: haagen-audit.json
+          name: frt-372-integrated-comparison
+          path: integrated-comparison.json
           retention-days: 7
