@@ -54,8 +54,31 @@ def intern(mapping,values,key):
         values.append(key)
     return x
 
+def typed_search_arrays(row):
+    # JSON represents whole-valued floating fields as integers. psycopg's
+    # array dumper requires homogeneous Python types, even for a float8 column.
+    out=[]
+    for key in OTHER:
+        cast=float if key in ("discount_pct","savings","verified_pct") else int
+        out.append([None if x is None else cast(x) for x in row[key]])
+    return out
+
+def copy_preflight(pg):
+    pg.execute("CREATE TEMP TABLE field_copy_preflight(i integer[],f double precision[],s smallint[])")
+    with pg.cursor() as cur,cur.copy("COPY field_copy_preflight FROM STDIN") as cp:
+        cp.write_row([[1,32768,None],[0.0,1.25,None],[0,128,255]])
+    v=pg.execute("SELECT * FROM field_copy_preflight").fetchone()
+    assert v["i"]==[1,32768,None] and v["f"]==[0.0,1.25,None] and v["s"]==[0,128,255]
+    pg.execute("DROP TABLE field_copy_preflight")
+    print("FIELD_COPY_PREFLIGHT OK",flush=True)
+
 def selftest():
     exp.self_test()
+    mixed={k:[0,1.25,None] if k in ("discount_pct","savings","verified_pct") else [0,1,None] for k in OTHER}
+    arrays=typed_search_arrays(mixed)
+    for k,v in zip(OTHER,arrays):
+        assert all(x is None or type(x) is (float if k in ("discount_pct","savings","verified_pct") else int) for x in v)
+    assert arrays[3]==[0.0,1.25,None]
     assert expand_col(encode([6,[-1,[1,3],[-2,5]]]),4)==[-1,-2,-1,5]
     d={};dv=[];p={};pv=[]
     desc=intern(d,dv,"巧克力冰淇淋")
@@ -123,11 +146,10 @@ def main(spool,mode):
     report.update(generation=gen,stores=manifest["stores"],products=manifest["products"])
     exp.phase("baseline")
     with exp.disposable_postgres(exp.SETTINGS) as (pg,actual):
+        copy_preflight(pg)
         exp.import_baseline(pg,gen,manifest,spool)
         base=exp.size(pg,"frt_catalog")
         report.update(postgres=actual,baseline_tables=base,baseline_bytes=sum(base.values()))
-        exp.phase("baseline_rpc")
-        expected,report["baseline_rpc"],report["baseline_rpc_errors"]=rpc(pg,gen,manifest,"baseline")
         exp.phase("source_fields")
         headers={}
         for key,b in keyed(spool,"FRT_relational_frontend_index","h:"):
@@ -144,7 +166,7 @@ def main(spool,mode):
         @functools.lru_cache(maxsize=16)
         def chunk_data(cid):
             b=chunks[cid]
-            return decode(at(b,2)),at(b,3)
+            return decode(at(b,2)),children(at(b,3))
 
         pg.execute("""CREATE SCHEMA frt_field;
           CREATE TABLE frt_field.description(id integer PRIMARY KEY,value text COMPRESSION lz4);
@@ -187,7 +209,7 @@ def main(spool,mode):
                 assert n and all(len(r[k])==n for k in F)
                 cid,pos=headers[sid]
                 local,recs=chunk_data(cid)
-                rec=at(recs,pos);cols=at(rec,1)
+                rec=recs[pos];cols=at(rec,1)
                 refs=expand_col(at(cols,3),n)
                 dids=[];pids=[]
                 for name,ref in zip(names,refs):
@@ -197,7 +219,7 @@ def main(spool,mode):
                     pid=intern(products,prod_values,(name,did))
                     dids.append(did);pids.append(pid)
                 assert pos not in covered[cid];covered[cid].add(pos)
-                cp.write_row([gen,sid,pids,*[r[k] for k in OTHER]])
+                cp.write_row([gen,sid,pids,*typed_search_arrays(r)])
                 ef.write(json.dumps([sid,dids],separators=(",",":"))+"\n")
                 total+=n;stores+=1
                 if stores%5000==0:print("FIELD_PROGRESS",stores,total,len(prod_values),flush=True)
@@ -206,6 +228,11 @@ def main(spool,mode):
         expected_file.unlink()
         copy("COPY frt_field.description FROM STDIN",enumerate(desc_values,1))
         copy("COPY frt_field.product FROM STDIN",((i,*v) for i,v in enumerate(prod_values,1)))
+        stored=pg.execute("SELECT id,value FROM frt_field.description ORDER BY id").fetchall()
+        assert len(stored)==len(desc_values)
+        assert all(r["id"]==i and r["value"]==v for i,(r,v) in enumerate(zip(stored,desc_values),1))
+        del stored
+        print("DESCRIPTION_DICTIONARY_PARITY OK",len(desc_values),flush=True)
         report["identity"]={"product_links":total,"stores_with_products":stores,"distinct_product_name_description":len(prod_values),
           "distinct_descriptions":len(desc_values),"distinct_price_pairs":len(price_values),"distinct_promotions":len(promo_values),
           "offer_combinations":len(offers),"identity_rule":"exact source name ID plus exact description, no fuzzy merge; store UUID/ordinal retained"}
@@ -290,16 +317,38 @@ def main(spool,mode):
         report["full_sql_parity"]={"search_store_mismatches":mismatches,"description_store_mismatches":desc_mismatch,"offer_mismatches":price_mismatch}
         exp.phase("full_data_validation")
         assert mismatches==desc_mismatch==price_mismatch==0
+        exp.phase("baseline_rpc")
+        expected,report["baseline_rpc"],report["baseline_rpc_errors"]=rpc(pg,gen,manifest,"baseline")
+        exp.save()
         search=(ROOT/"search.sql").read_text()
         reader=(ROOT/"sql-native-reader.sql").read_text()
+        # Search directly against the normalized relationship storage. Avoid
+        # rebuilding every store's name-ID array for each ordinary query.
+        source='frt_catalog."FRT_search_store"'
+        assert search.count(source)==1
+        search=search.replace(source,"frt_field.store_product" if mode=="packed" else "frt_field.store_index")
+        select="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,u.*"
+        assert search.count(select)==1
+        select_new="SELECT s.store_id,s.outside_radius,s.city,s.search_norm,s.rating,s.name_rank,p.name_id,u.category_id,u.price_id,u.flags,u.discount_pct,u.savings,u.verified_pct,u.seen_id,u.first_id,"
+        search=search.replace(select,select_new+("u.ord" if mode=="packed" else "(u.ordinal+1)::bigint AS ord"))
+        old_expand="""CROSS JOIN LATERAL unnest(s.name_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
+ WITH ORDINALITY u(name_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)"""
+        assert search.count(old_expand)==1
+        if mode=="packed":
+            new_expand="""CROSS JOIN LATERAL unnest(s.product_ids,s.category_ids,s.price_ids,s.flags,s.discount_pct,s.savings,s.verified_pct,s.seen_ids,s.first_ids)
+ WITH ORDINALITY u(product_id,category_id,price_id,flags,discount_pct,savings,verified_pct,seen_id,first_id,ord)"""
+        else:
+            new_expand="JOIN frt_field.store_item u ON u.generation=s.generation AND u.store_id=s.store_id"
+        search=search.replace(old_expand,new_expand+" LEFT JOIN frt_field.product p ON x.need_names AND p.id=u.product_id")
+        search=search.replace('frt_catalog."FRT_relational_prices"',"frt_field.price_view")
         for old,new in (("FRT_search_store","search_view"),("FRT_relational_prices","price_view")):
-            search=search.replace('frt_catalog."'+old+'"',"frt_field."+new)
             reader=reader.replace('frt_catalog."'+old+'"',"frt_field."+new)
         reader=reader.replace('frt_catalog."FRT_shop_chunks"',"frt_field.shop").replace('frt_catalog."FRT_dictionary"',"frt_field.dictionary")
         reader,n=re.subn(r"desc0:=CASE WHEN dr=-1 THEN NULL WHEN dr=-2 THEN '' WHEN dr>=0 THEN .*? END;",
           "SELECT d.value INTO STRICT desc0 FROM frt_field.links l JOIN frt_field.product p ON p.id=l.product_ids[j] JOIN frt_field.description d ON d.id=p.description_id WHERE l.generation=g AND l.store_id=id0;",reader)
         assert n==1,"description reader replacement"
         pg.execute("GRANT USAGE ON SCHEMA frt_field TO frt_catalog_reader; GRANT SELECT ON ALL TABLES IN SCHEMA frt_field TO frt_catalog_reader")
+        exp.phase("candidate_reader_install")
         pg.execute(search);pg.execute(reader)
         exp.phase("candidate_rpc")
         got,report["candidate_rpc"],report["candidate_rpc_errors"]=rpc(pg,gen,manifest,"candidate")
