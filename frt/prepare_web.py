@@ -146,6 +146,63 @@ __CANONICAL__
 """.replace("__ROBOTS__", robots).replace("__CANONICAL__", canonical), encoding="utf-8")
 
 
+
+def apply_discount_header_sort(web):
+    html = web / "index.html"
+    source = html.read_text(encoding="utf-8")
+    source, count = re.subn(r'(?s)\s*<!-- 排序選單 -->\s*<div[^>]*data-sort-control="discount">.*?</div>', '', source)
+    if count != 1:
+        raise RuntimeError("Expected exactly one discount toolbar sort control")
+    html.write_text(source, encoding="utf-8")
+    columns = (("店家", "store_name"), ("商品", "product_name"),
+               ("價格變化", "price"), ("降幅", "discount"), ("現省", "savings"))
+    old = '<thead><tr>' + ''.join(f'<th scope="col">{label}</th>' for label, _ in columns) + '<th scope="col">操作</th></tr></thead>'
+    headings = []
+    for label, key in columns:
+        active = key == "discount"
+        aria_sort = ' aria-sort="descending"' if active else ''
+        pressed = 'true' if active else 'false'
+        headings.append(
+            f'<th scope="col"{aria_sort}><button type="button" class="frt-discount-sort" '
+            f'data-frt-discount-sort="{key}" data-direction="desc" aria-pressed="{pressed}">'
+            f'<span class="frt-sort-label">{label}</span><span class="frt-sort-icon" aria-hidden="true">'
+            '<svg viewBox="0 0 12 12" focusable="false"><path d="M1 3.5h10L6 9z" fill="currentColor"/></svg>'
+            '</span></button></th>')
+    edit(html, old, '<thead><tr>' + ''.join(headings) + '<th scope="col">操作</th></tr></thead>')
+    app = web / "app.js"
+    edit(app, "function bindSortControl(prefix, filter, reload) {", r'''function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) {
+  const buttons=Array.from(root.querySelectorAll('#tab-discounts [data-frt-discount-sort]'));
+  function sync(){
+    for(const button of buttons){
+      const key=button.dataset.frtDiscountSort;
+      const current=state.discountSort;
+      const active=current===key+'_asc'||current===key+'_desc';
+      const direction=active&&current.endsWith('_asc')?'asc':'desc';
+      button.dataset.direction=direction;
+      button.setAttribute('aria-pressed',String(active));
+      const th=button.closest('th');
+      if(active)th.setAttribute('aria-sort',direction==='asc'?'ascending':'descending');
+      else th.removeAttribute('aria-sort');
+      const label=button.querySelector('.frt-sort-label').textContent;
+      button.setAttribute('aria-label',label+'：'+(active?'目前'+(direction==='asc'?'升冪':'降冪')+'，切換為'+(direction==='asc'?'降冪':'升冪'):'降冪排序'));
+    }
+  }
+  for(const button of buttons){
+    button.addEventListener('click',()=>{
+      const key=button.dataset.frtDiscountSort;
+      state.discountSort=key+(state.discountSort===key+'_desc'?'_asc':'_desc');
+      sync();
+      reload(1);
+    });
+  }
+  sync();
+}
+
+function bindSortControl(prefix, filter, reload) {''')
+    edit(app, "  bindSortControl('discount', 'discountSort', fetchDiscounts);",
+         "  bindDiscountHeaderSort(fetchDiscounts);")
+
+
 def main():
     if not re.fullmatch(r"[a-f0-9]{40}", SHA):
         raise ValueError("FR web revision must be immutable")
@@ -683,7 +740,9 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
         with (web/"config.js").open("a",encoding="utf-8") as cfg_file:
             cfg_file.write("\nObject.assign(window.UBER_RADAR_CONFIG,"+json.dumps({"FRT_SQL_ENABLED":True,"FRT_SQL_ENDPOINT":sql_serving["endpoint"],"FRT_SQL_ROTATION":{**sql_serving.get("rotation",{}),"enabled":bool(sql_serving.get("rotation",{}).get("enabled") or sql_serving.get("rotation",{}).get("reader_enabled"))}})+");\n")
 
-    # Mobile-only disclosure for the existing five toolbars. No result markup changes.
+    apply_discount_header_sort(web)
+
+    # Mobile-only disclosure for the existing five toolbars.
     edit(html, "</body>", r"""
 <script>
 (function(){
@@ -705,7 +764,7 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
     button.className='frt-filter-toggle';
     button.setAttribute('aria-expanded','false');
     button.setAttribute('aria-controls',extra.map(el=>el.id).join(' '));
-    button.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/><circle cx="8" cy="6" r="2" fill="#047857"/><circle cx="15" cy="12" r="2" fill="#047857"/><circle cx="10" cy="18" r="2" fill="#047857"/></svg><span>篩選與排序</span><span aria-hidden="true">⌄</span>';
+    button.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/><circle cx="8" cy="6" r="2" fill="#047857"/><circle cx="15" cy="12" r="2" fill="#047857"/><circle cx="10" cy="18" r="2" fill="#047857"/></svg><span>'+ (bar.closest('#tab-discounts')?'篩選':'篩選與排序') +'</span><span aria-hidden="true">⌄</span>';
     const summary=document.createElement('div');
     summary.className='frt-filter-summary';
     function update(){
@@ -759,6 +818,34 @@ window.addEventListener('frt-catalog-generation-changed',event=>{
  html :is(#tab-discounts,#tab-stores,#tab-products,#tab-promos,#tab-global-search) .frt-filter-bar.frt-filter-open>.frt-filter-extra:has(>select):not([data-sort-control]){
    grid-column:span 3!important
  }
+}
+""")
+
+    # Keep the table's sort controls visible when the mobile results use cards.
+    with (web/"style.css").open("a", encoding="utf-8") as style:
+        style.write(r"""
+#tab-discounts .frt-discount-sort{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:inherit;font:inherit;background:transparent;border:0;padding:0;cursor:pointer;max-width:100%}
+#tab-discounts .frt-sort-icon{display:inline-flex;align-items:center;justify-content:center;width:24px;height:22px;flex:none;border-radius:5px;background:#484848;color:#fff}
+#tab-discounts .frt-sort-icon svg{width:12px;height:12px;display:block}
+#tab-discounts .frt-discount-sort[data-direction="asc"] svg{transform:rotate(180deg)}
+#tab-discounts .frt-discount-sort[aria-pressed="true"] .frt-sort-icon{background:#2563eb}
+#tab-discounts .frt-discount-sort:focus-visible{outline:2px solid #93c5fd;outline-offset:3px;border-radius:3px}
+#tab-discounts .frt-discount-sort:hover .frt-sort-icon{box-shadow:0 0 0 1px #fff}
+@media(min-width:1091px){
+ html #tab-discounts .discount-filter-row{grid-template-columns:minmax(170px,2fr) minmax(140px,1fr) minmax(155px,1fr) auto!important}
+}
+@media(min-width:901px) and (max-width:1090px){
+ #tab-discounts .swiss-deals-table th{padding-inline:6px}
+ #tab-discounts .frt-discount-sort{gap:4px}
+ #tab-discounts .frt-sort-icon{width:20px}
+}
+@media(max-width:900px){
+ html #tab-discounts .swiss-deals-table thead{display:block!important}
+ html #tab-discounts .swiss-deals-table thead tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,105px),1fr));gap:0 4px;padding:4px 8px}
+ html #tab-discounts .swiss-deals-table thead th{display:block;padding:0;min-width:0}
+ html #tab-discounts .swiss-deals-table thead th:last-child{display:none}
+ html #tab-discounts .frt-discount-sort{min-height:44px;width:100%;justify-content:center;font-size:13px;gap:5px}
+ html #tab-discounts .frt-sort-icon{width:22px;height:20px}
 }
 """)
     print("FRT shared FR web revision:",SHA)
