@@ -1,4 +1,4 @@
-name: FRT 02｜網站部署
+name: FRT 02｜資料發布交接
 run-name: 'FRT 02｜網站部署｜#${{ github.run_number }}${{ inputs.handoff_id && format(''｜交接 {0}'', inputs.handoff_id) || '''' }}'
 on:
   workflow_dispatch:
@@ -23,40 +23,6 @@ on:
         description: '01 正式爬蟲與 DB Run ID（留空只部署網站）'
         type: string
         required: false
-  push:
-    branches: [main]
-    paths:
-      - 'frt/prepare_web.py'
-      - 'frt/build_static_ui.mjs'
-      - 'frt/static_filter_layout.py'
-      - 'frt/location.js'
-      - 'frt/address-search-v1.mjs'
-      - 'config.json'
-      - 'frt/sql-serving/catalog-client.js'
-      - 'frt/sql-serving/rotation.py'
-      - 'frt/sql-serving/measure_capacity.py'
-      - 'frt/tests/test_rotation.py'
-      - 'frt/tests/test_rotation_schema.py'
-      - 'frt/sql-serving/pages_release.py'
-      - 'frt/sql-serving/retire_live.py'
-      - '.github/workflows/pages.yml'
-      - 'frt/tests/pages_live_smoke.cjs'
-      - 'frt/tests/test_state_recovery.py'
-      - 'frt/tests/catalog_client_regression.mjs'
-      - 'frt/tests/sql_reader_regression.py'
-      - 'frt/sql-serving/search.sql'
-      - 'frt/sql-serving/read-rpc.sql'
-      - 'frt/sql-serving/schema.sql'
-      - 'frt/sql-serving/sql-native-codec.sql'
-      - 'frt/sql-serving/sql-native-reader.sql'
-      - 'frt/sql-serving/sql_native_codec.py'
-      - 'frt/sql-serving/sql_native_adaptive.py'
-      - 'frt/sql-serving/project.mjs'
-      - 'frt/sql-serving/publish.py'
-      - 'frt/sql-serving/sql_native_layout.py'
-      - 'frt/tests/test_prepared_sql_artifact.py'
-      - 'frt/tests/test_resume_db16_gate.py'
-      - '.github/workflows/crawl.yml'
 permissions:
   contents: write
   actions: write
@@ -67,8 +33,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[frt-native-cutover]') }}
-    name: 網站編譯與正式部署
+    if: ${{ inputs.source_run_id != '' || inputs.promote_release == true }}
+    name: 資料發布交接與網站部署
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
