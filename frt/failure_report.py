@@ -19,7 +19,7 @@ def gh(*args):
 
 def parse_log(content):
     for line in content.splitlines():
-        for prefix in ("FRT_STORE_CAPTURE=", "POOL_TASK_RETRY="):
+        for prefix in ("FRT_STORE_CAPTURE=", "FR_STORE_CAPTURE=", "POOL_TASK_RETRY="):
             pos = line.find(prefix)
             if pos < 0:
                 continue
