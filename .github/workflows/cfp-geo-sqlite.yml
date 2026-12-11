@@ -1,0 +1,62 @@
+name: CFP geographic SQLite VFS benchmark
+on:
+  push:
+    branches: [cf]
+    paths:
+      - 'frt/tests/cfp_geo_sqlite.py'
+      - 'frt/tests/cfp_vfs_browser.js'
+      - 'frt/tests/cfp_vfs_runner.cjs'
+      - '.github/workflows/cfp-geo-sqlite.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cfp-geo-sqlite
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy==2.2.6 scipy shapely==2.1.2 msgpack==1.1.1 zstandard==0.23.0 apsw
+      - name: Download original complete GitHub artifact only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/16303489566/zip > source.zip
+          unzip -q source.zip -d source
+      - name: Build geographic shards and benchmark all points
+        run: |
+          set -euo pipefail
+          ROOT=$(find source -name manifest.json -print | while read -r x; do if test -d "$(dirname "$x")/spool"; then dirname "$x"; fi; done)
+          test -n "$ROOT"
+          python -u frt/tests/cfp_geo_sqlite.py "$ROOT" result
+          cat result/report.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Install browser VFS benchmark dependencies
+        run: |
+          mkdir -p .cfp-vfs
+          npm install --prefix .cfp-vfs --no-save sql.js-httpvfs esbuild playwright
+          .cfp-vfs/node_modules/.bin/playwright install --with-deps chromium
+      - name: Actual browser HTTP Range benchmark on local static server
+        run: |
+          cp frt/tests/cfp_vfs_browser.js frt/tests/cfp_vfs_runner.cjs .cfp-vfs/
+          .cfp-vfs/node_modules/.bin/esbuild .cfp-vfs/cfp_vfs_browser.js --bundle --outfile=.cfp-vfs/browser.js
+          node .cfp-vfs/cfp_vfs_runner.cjs
+      - name: Save reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cfp-geographic-sqlite-report
+          path: |
+            result/report.json
+            result/shards.csv
+            result/scopes.csv
+            result/queries.csv
+            result/browser-results.json
+          if-no-files-found: warn
+          retention-days: 7
