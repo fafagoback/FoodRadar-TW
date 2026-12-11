@@ -1,0 +1,56 @@
+name: Experiment - Browser direct Google geocoding
+on:
+  push:
+    branches:
+      - experiment/google-geocoding-20261211
+    paths:
+      - .github/workflows/experiment-google-browser.yml
+  workflow_dispatch:
+permissions: {}
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install browser test runner
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund --save-exact playwright@1.57.0
+          npx playwright install chromium
+      - name: Test ordinary browser fetch without proxies
+        run: |
+          cd "$RUNNER_TEMP"
+          node <<'JS'
+          const {chromium}=require('playwright');
+          (async()=>{
+            const b=await chromium.launch();
+            try {
+              const page=await b.newPage();
+              // Only the initial HTML is synthetic. Google requests go to the real network.
+              await page.route('https://frt-browser-test.invalid/',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>FRT frontend test</title>'}));
+              page.on('console',m=>console.log('BROWSER '+m.type()+': '+m.text()));
+              page.on('requestfailed',r=>console.log('FAILED '+r.url()+' '+r.failure()?.errorText));
+              await page.goto('https://frt-browser-test.invalid/');
+              const target='https://www.google.com/search?gl=jp&tbm=map&q='+encodeURIComponent('臺北市信義區信義路五段7號');
+              const result=await page.evaluate(async target=>{
+                const results=[];
+                for(const mode of ['cors','no-cors']){
+                  const start=performance.now();
+                  try{
+                    const r=await fetch(target,{mode,credentials:'omit',signal:AbortSignal.timeout(12000)});
+                    const body=await r.text();
+                    results.push({mode,type:r.type,status:r.status,bodyLength:body.length,containsCoordinates:/!3d-?[0-9.]+!4d-?[0-9.]+/.test(body),elapsedMs:Math.round(performance.now()-start)});
+                  }catch(e){results.push({mode,error:String(e),elapsedMs:Math.round(performance.now()-start)});}
+                }
+                return results;
+              },target);
+              console.log('BROWSER_RESULT '+JSON.stringify(result));
+              // Server-side control, not used by frontend.
+              try{
+                const r=await fetch(target,{signal:AbortSignal.timeout(12000)});
+                const body=await r.text();
+                console.log('SERVER_CONTROL '+JSON.stringify({status:r.status,cors:r.headers.get('access-control-allow-origin'),bodyLength:body.length}));
+              }catch(e){console.log('SERVER_CONTROL '+String(e));}
+            }finally{await b.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
