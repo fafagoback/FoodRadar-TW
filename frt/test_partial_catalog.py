@@ -37,4 +37,25 @@ class PartialCatalogTests(unittest.TestCase):
         self.assertIn(("leaf",1000),calls)
         self.assertIn(("other",0),calls)
 
+class PartialLifecycleTests(unittest.TestCase):
+    def test_observed_updates_missing_preserved_then_full_can_count_missing(self):
+        import sqlite3
+        sys.path.insert(0,str(ROOT/"tests"))
+        from test_packed_updates import document,apply_snapshot
+        sid="11111111-1111-4111-8111-111111111111"
+        a="22222222-2222-4222-8222-222222222222"
+        b="33333333-3333-4333-8333-333333333333"
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        apply_snapshot(db,[document(sid,[a,b])],"20261201063000")
+        old=dict(db.execute("SELECT * FROM products WHERE product_uuid=?",(b,)).fetchone())
+        for day in (2,3,4):
+            doc=document(sid,[a]);doc["catalog_partial"]=True
+            apply_snapshot(db,[doc],f"202612{day:02d}063000")
+        self.assertEqual(dict(db.execute("SELECT * FROM products WHERE product_uuid=?",(b,)).fetchone()),old)
+        self.assertTrue(db.execute("SELECT last_seen FROM products WHERE product_uuid=?",(a,)).fetchone()[0].startswith("2026-12-04"))
+        apply_snapshot(db,[document(sid,[a])],"20261205063000")
+        self.assertEqual(db.execute("SELECT missing_streak FROM products WHERE product_uuid=?",(b,)).fetchone()[0],1)
+
 if __name__=="__main__": unittest.main()

@@ -159,6 +159,11 @@ def main():
         replace_file("src/serving_state.py", [
             ("        conn.execute(\"INSERT OR REPLACE INTO snapshot_seen_stores VALUES(?,?)\", (sid, catalog_seen))", "        # Partial catalogs give positive item evidence, never disappearance evidence.\n        conn.execute(\"INSERT OR REPLACE INTO snapshot_seen_stores VALUES(?,?)\", (sid, 0 if doc.get(\"catalog_partial\") is True else catalog_seen))"),
         ])
+        replace_file("src/catalog_complete.py", [
+            ("                except (_DeepOffsetRejected, RuntimeError):\n                    boundary = None", "                except _DeepOffsetRejected:\n                    boundary = None\n                except RuntimeError:\n                    if use_probe_first:\n                        raise\n                    boundary = None"),
+            ("            bounded = any(r.get(\"boundary_empty\") for r in records)\n            reports.append({", "            bounded = any(r.get(\"boundary_empty\") for r in records)\n            partial_scope = mode.startswith(\"partial_\") or bool(partial_reasons)\n            reports.append({"),
+            ("\"coverage_evidence\": (\"empty_boundary_bounded_scan\" if bounded else", "\"coverage_evidence\": (\"partial_observed_skus\" if partial_scope else \"empty_boundary_bounded_scan\" if bounded else"),
+        ])
         # Diagnostic fields only; no extra crawler requests or task-pool writes.
         replace_file("src/raw_capture.py", [
             ("        for attempt in range(1, max_retries + 1):\n            catalog_started = False",

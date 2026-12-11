@@ -72,9 +72,11 @@ def build_rows(roster, final, events, run, logs_complete):
             reason(sid, event.get("error") or "工作池重試")
         else:
             observed[sid] = event
-            reason(sid, event.get("error") or "店家抓取未完成")
+            reason(sid, event.get("error") or ("部分商品已抓取：" + ",".join(event.get("catalog_partial_reasons") or []) if event.get("catalog_partial") is True else "店家抓取未完成"))
     for sid, store in final.items():
-        if store.get("success") is not True or store.get("error") or (store.get("metadata_attempts") or 0) > 1:
+        if store.get("catalog_partial") is True:
+            reason(sid, "部分商品已抓取：" + ",".join(store.get("catalog_partial_reasons") or []))
+        elif store.get("success") is not True or store.get("error") or (store.get("metadata_attempts") or 0) > 1:
             reason(sid, store.get("error") or ("店家資料曾重試" if store.get("success") is True else "未通過爬取"))
     rows = []
     for sid in sorted(reasons):
@@ -82,6 +84,7 @@ def build_rows(roster, final, events, run, logs_complete):
         event = observed.get(sid, {})
         info = roster.get(sid, {})
         status = ("未確認（無已核對成果）" if store is None else
+                  "部分成功" if store.get("catalog_partial") is True and store.get("success") is True else
                   "重試成功" if store.get("success") is True else "最終失敗")
         attempts = (store.get("metadata_attempts") if store is not None else None)
         if attempts is None and store is not None and store.get("success") is False and "retry_count" in store:
@@ -93,7 +96,7 @@ def build_rows(roster, final, events, run, logs_complete):
             retries[sid] if logs_complete else f"至少 {retries[sid]}",
             status, run, info.get("store_url") or (store or {}).get("store_url") or event.get("store_url") or ""
         ])))
-    return sorted(rows, key=lambda r: ({"最終失敗": 0, "未確認（無已核對成果）": 1, "重試成功": 2}[r["最終結果"]], r["店家UUID"]))
+    return sorted(rows, key=lambda r: ({"最終失敗": 0, "未確認（無已核對成果）": 1, "部分成功": 2, "重試成功": 3}[r["最終結果"]], r["店家UUID"]))
 
 def csv_safe(value):
     # Prevent spreadsheet formula execution from external store names/errors.
@@ -134,13 +137,13 @@ def main():
         writer.writeheader()
         writer.writerows({k: csv_safe(v) for k, v in row.items()} for row in rows)
     counts = {status: sum(r["最終結果"] == status for r in rows) for status in
-              ("最終失敗", "重試成功", "未確認（無已核對成果）")}
+              ("最終失敗", "部分成功", "重試成功", "未確認（無已核對成果）")}
     coverage = {"source_run": run, "roster": len(roster), "verified_capture_records": len(final),
                 "complete_final_roster": complete, "worker_jobs": job_count,
                 "worker_log_errors": errors, "rows": len(rows), "counts": counts}
     (OUT / "coverage.json").write_text(json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
     heading = (f"【失敗店家清單】{len(rows):,} 家｜最終失敗 {counts['最終失敗']:,} 家｜"
-               f"重試成功 {counts['重試成功']:,} 家｜未確認 {counts['未確認（無已核對成果）']:,} 家")
+               f"部分成功 {counts['部分成功']:,} 家｜重試成功 {counts['重試成功']:,} 家｜未確認 {counts['未確認（無已核對成果）']:,} 家")
     coverage_text = ("最終名冊完整" if complete else "最終名冊不完整，清單僅代表已取得紀錄") + \
                     ("；工作機 Log 完整讀取" if not errors else f"；工作機 Log 缺漏 {len(errors)} 項")
     print(heading, flush=True)
