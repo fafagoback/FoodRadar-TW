@@ -129,7 +129,7 @@ async function main(){
   if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Storage-blocked search reloaded document');
   if(await page.evaluate(()=>APP_STATE.locationFilter.latitude)!==25.034)throw Error('Storage-blocked coordinates were not applied');
   // Isolate GPS callback handling from the real SQL acceptance above.
-  const gps=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'zh-TW'});
+  const gps=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'zh-TW',userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'});
   try{
     await gps.goto(BASE+'?gps='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
     await gps.evaluate(()=>{
@@ -137,14 +137,15 @@ async function main(){
       Object.defineProperty(navigator,'geolocation',{configurable:true,value:{getCurrentPosition(success,error,options){window.__gpsCalls.push({success,error,options});}}});
       frtRefreshDashboardScope=async()=>{window.__gpsSearches.push({...APP_STATE.locationFilter});return true;};
     });
+    for(const [index,code,reason] of [[0,1,'定位權限未開啟'],[1,2,'手機暫時無法取得位置'],[2,3,'定位逾時']]){
+      await gps.locator('#frt-geolocate').click();
+      await gps.evaluate(({index,code})=>window.__gpsCalls[index].error({code}),{index,code});
+      if(!(await gps.locator('#frt-location-status').textContent()).includes(reason))throw Error('GPS error not visible: '+code);
+      if(await gps.locator('#frt-geolocate').getAttribute('data-external-browser'))throw Error('Safari wrongly redirected to external browser');
+      if(await gps.locator('#frt-geolocate').isDisabled())throw Error('GPS failed button stuck disabled');
+      if(await gps.evaluate(()=>window.__gpsCalls.length)!==index+1)throw Error('GPS unexpectedly retried');
+    }
     await gps.locator('#frt-geolocate').click();
-    await gps.evaluate(()=>window.__gpsCalls[0].error({code:1}));
-    if(!(await gps.locator('#frt-location-status').textContent()).includes('定位權限未開啟'))throw Error('GPS permission error not visible');
-    await gps.locator('#frt-geolocate').click();
-    await gps.evaluate(()=>window.__gpsCalls[1].error({code:3}));
-    if(!(await gps.evaluate(()=>window.__gpsCalls[2].options.enableHighAccuracy)))throw Error('GPS timeout did not retry');
-    await gps.evaluate(()=>window.__gpsCalls[2].error({code:2}));
-    if(await gps.evaluate(()=>window.__gpsCalls.length)!==4)throw Error('GPS second failure did not trigger third attempt');
     await gps.evaluate(()=>{
       frtScopeRefresh=Promise.resolve();
       window.__gpsCalls[3].success({coords:{latitude:25.033,longitude:121.5654}});
@@ -155,14 +156,9 @@ async function main(){
     if(!(await gps.evaluate(()=>window.__gpsSearches[0].latitude===25.033&&window.__gpsSearches[0].longitude===121.5654)))throw Error('GPS did not trigger coordinate search');
     if(await gps.locator('#frt-geolocate').isDisabled())throw Error('GPS button stuck disabled');
     await gps.locator('#frt-geolocate').click();
-    await gps.evaluate(()=>{
-      window.__gpsCalls[4].error({code:3});
-      window.__gpsCalls[5].error({code:2});
-      window.__gpsCalls[6].error({code:3});
-    });
-    if(!(await gps.locator('#frt-location-status').textContent()).includes('定位逾時（已嘗試 3 次）'))throw Error('GPS final failure reason not shown');
-    if(await gps.locator('#frt-geolocate').isDisabled())throw Error('GPS failed button stuck disabled');
-    if(await gps.evaluate(()=>window.__gpsCalls.length)!==7)throw Error('GPS retry limit exceeded');
+    await gps.evaluate(()=>window.__gpsCalls[4].success({coords:{latitude:NaN,longitude:121.5654}}));
+    if(!(await gps.locator('#frt-location-status').textContent()).includes('無效經緯度'))throw Error('GPS invalid coordinates not reported');
+    if(await gps.evaluate(()=>window.__gpsCalls.length)!==5)throw Error('GPS retry limit exceeded');
     console.log('FRT_GPS_CALLBACK_ACCEPTANCE=PASS');
   }finally{await gps.close();}
   let routeFallback=null;
