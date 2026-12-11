@@ -24,7 +24,7 @@ const server=http.createServer((req,res)=>{
 });
 (async()=>{
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const b=await chromium.launch({headless:true});
- let result=[];
+ let result=[],errors=[];
  try{
  const cases=JSON.parse(fs.readFileSync(path.join(root,'browser-cases.json'),'utf8'));
  for(const c of cases){
@@ -35,7 +35,11 @@ const server=http.createServer((req,res)=>{
   const r=await page.evaluate(c=>window.runCase(c),c);
   result.push({...r,http_bytes:stats.bytes,http_requests:stats.requests,full_requests:stats.full,physical_files:stats.files.size,native_4k_bytes:c.bytes,native_4k_requests:c.requests,native_64k_bytes:c.block64_bytes,native_64k_requests:c.block64_requests});
   console.log('HTTP_VFS '+JSON.stringify(result.at(-1)));
- }finally{await page.close();fs.writeFileSync(path.join(root,'browser-results.json'),JSON.stringify(result,null,2));}
+ }catch(e){
+  const error={label:c.label,point:c.point,kind:c.kind,error:String(e),http_bytes:stats.bytes,http_requests:stats.requests};
+  errors.push(error);console.error('HTTP_VFS_ERROR '+JSON.stringify(error));
+ }finally{await page.close();fs.writeFileSync(path.join(root,'browser-results.json'),JSON.stringify({results:result,errors},null,2));}
  }
+ if(errors.length)throw Error(errors.length+' browser cases failed; completed results preserved');
  }finally{await b.close();server.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

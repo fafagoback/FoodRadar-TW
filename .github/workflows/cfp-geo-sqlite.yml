@@ -41,6 +41,7 @@ jobs:
         run: |
           mkdir -p .cfp-vfs
           npm install --prefix .cfp-vfs --no-save sql.js-httpvfs esbuild playwright
+          npm list --prefix .cfp-vfs sql.js-httpvfs esbuild playwright
           .cfp-vfs/node_modules/.bin/playwright install --with-deps chromium
       - name: Actual browser HTTP Range benchmark on local static server
         run: |
