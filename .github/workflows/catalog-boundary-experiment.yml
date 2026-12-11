@@ -1,0 +1,95 @@
+name: FRT｜分類分頁獨立實驗
+on:
+  push:
+    branches: [experiment/catalog-boundary-20261211]
+    paths: ['.github/workflows/catalog-boundary-experiment.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-worker-roster-8babd0f6e91bdf08
+          run-id: 48658466278
+          github-token: ${{ github.token }}
+          path: experiment/input
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-failed-stores
+          run-id: 48658466278
+          github-token: ${{ github.token }}
+          path: experiment/input
+      - name: Prepare pinned crawler dependencies
+        run: |
+          git init -q core
+          git -C core fetch -q --depth=1 https://github.com/fafagoback/FoodRadar.git 863da05c48f999631cafbcb30835d19385d551bc
+          git -C core checkout -q --detach FETCH_HEAD
+          python -m pip install -q -r core/requirements-crawl.txt
+      - name: Bounded representative probe (no publish)
+        env:
+          PYTHONPATH: core/src
+        run: |
+          python -u - <<'PY'
+          import csv, json, re, time, requests, zstandard
+          from pathlib import Path
+          from menu_core import attach_delivery_location
+          root=Path("experiment/input")
+          out=Path("experiment/result"); out.mkdir(parents=True,exist_ok=True)
+          with zstandard.ZstdDecompressor().stream_reader((root/"worker-roster.json.zst").open("rb")) as stream:
+              roster={r["store_uuid"]:r for r in json.load(stream)["stores"]}
+          rows=list(csv.DictReader((root/"failed-stores.csv").open(encoding="utf-8-sig")))
+          selected={}
+          for row in rows:
+              if row["最終結果"]!="最終失敗":continue
+              error=row["失敗原因"]
+              match=re.search(r"Catalog (\\S+) reached deep-offset boundary",error)
+              if match: selected.setdefault(match.group(1),row)
+              elif "Catalog None/None offset 1000: native code 500" in error:
+                  selected.setdefault("whole",row)
+          selected=dict(sorted(selected.items(),key=lambda p:p[0]!="whole"))
+          headers={"User-Agent":"FoodRadar catalog diagnostic","Accept":"application/json","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json"}
+          results=[]; requests_made=0; halted=False
+          for category,row in selected.items():
+              if halted:break
+              sid=row["店家UUID"]; store=roster[sid]
+              with requests.Session() as session:
+                  if not attach_delivery_location(session,store):
+                      results.append({"store":sid,"error":"missing delivery location"});continue
+                  for offset in ([0,1000] if category=="whole" else [0,960,1000]):
+                      if requests_made>=32:halted=True;break
+                      payload={"sortAndFilters":None,"storeFilters":{"storeUuid":sid,"sectionUuids":None,"subsectionUuids":None if category=="whole" else [category]},"pagingInfo":{"enabled":True,"offset":offset},"source":"NV_L2_CATALOG"}
+                      try:
+                          time.sleep(2)
+                          requests_made+=1
+                          response=session.post("https://www.ubereats.com/api/getCatalogPresentationV2",json=payload,headers=headers,timeout=12)
+                          (out/f"{sid}-{offset}.body").write_bytes(response.content)
+                          try:body=response.json()
+                          except ValueError:body={}
+                          data=body.get("data") or {}
+                          if not isinstance(data,dict):data={}
+                          paging=data.get("pagingInfo") or {}
+                          items=[i for g in data.get("catalog") or [] if isinstance(g,dict) for i in ((g.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems") or [] if isinstance(i,dict)]
+                          entry={"store":sid,"name":store.get("name"),"category":category,"offset":offset,"http":response.status_code,"status":body.get("status"),"code":data.get("code"),"paging":paging,"items":len(items),"unique_skus":len({i.get("uuid") for i in items if i.get("uuid")})}
+                          results.append(entry);print(json.dumps(entry,ensure_ascii=False),flush=True)
+                          if response.status_code in (401,403,429) or str(data.get("code")) in ("401","403","429"):
+                              halted=True;break
+                          if response.status_code!=200 or body.get("status")=="failure":break
+                          if offset==0 and paging.get("hasMore") is False:break
+                      except requests.RequestException as exc:
+                          results.append({"store":sid,"offset":offset,"error":type(exc).__name__});break
+          (out/"report.json").write_text(json.dumps({"selected":len(selected),"requests":requests_made,"halted":halted,"results":results},ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: catalog-boundary-experiment
+          path: experiment/result
+          retention-days: 7
