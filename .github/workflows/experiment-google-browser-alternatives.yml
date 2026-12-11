@@ -1,0 +1,85 @@
+name: Experiment - Browser Google alternatives
+on:
+  push:
+    branches:
+      - experiment/google-geocoding-20261211
+    paths:
+      - .github/workflows/experiment-google-browser-alternatives.yml
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Install browser
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund --save-exact playwright@1.57.0
+          npx playwright install chromium
+      - name: Test public cross-origin browser mechanisms
+        run: |
+          cd "$RUNNER_TEMP"
+          node <<'JS'
+          const {chromium}=require('playwright');
+          const q=encodeURIComponent('臺北市信義區信義路五段7號');
+          const search='https://www.google.com/search?gl=tw&hl=zh-TW&tbm=map&q='+q;
+          const maps='https://www.google.com/maps/search/?api=1&query='+q;
+          (async()=>{
+            const browser=await chromium.launch();
+            try{
+              const context=await browser.newContext({locale:'zh-TW'});
+              const page=await context.newPage();
+              await page.route('https://frt-browser-test.invalid/',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><button id="popup">Open</button>'}));
+              page.on('console',m=>console.log('CONSOLE '+m.type()+' '+m.text().slice(0,500)));
+              await page.goto('https://frt-browser-test.invalid/');
+              const results=await page.evaluate(async({search,maps})=>{
+                const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+                const jsonp=async()=>{
+                  let called=false,payloadType=null,loaded=false,error=false;
+                  window.frtGeoCallback=data=>{called=true;payloadType=typeof data;};
+                  const s=document.createElement('script');
+                  s.src=search+'&callback=frtGeoCallback';
+                  s.onload=()=>loaded=true;s.onerror=()=>error=true;
+                  document.head.appendChild(s);await sleep(5000);
+                  s.remove();
+                  return {method:'JSONP on search endpoint',called,payloadType,loaded,error};
+                };
+                const xhr=()=>new Promise(resolve=>{
+                  const x=new XMLHttpRequest();
+                  x.open('GET',search);x.timeout=8000;
+                  const finish=event=>resolve({method:'XHR responseURL',event,status:x.status,responseURL:x.responseURL,length:x.responseText.length});
+                  x.onload=()=>finish('load');x.onerror=()=>finish('error');x.ontimeout=()=>finish('timeout');x.send();
+                });
+                const iframe=async()=>{
+                  const f=document.createElement('iframe');f.src=maps;f.hidden=true;document.body.appendChild(f);
+                  let loads=0;f.onload=()=>loads++;
+                  await sleep(6000);
+                  let url=null,error=null;
+                  try{url=f.contentWindow.location.href;}catch(e){error=e.name;}
+                  f.remove();return {method:'iframe redirect URL',loads,url,error};
+                };
+                return await Promise.all([jsonp(),xhr(),iframe()]);
+              },{search,maps});
+              for(const r of results)console.log('RESULT '+JSON.stringify(r));
+              await page.evaluate(maps=>{
+                window.messages=[];
+                window.addEventListener('message',e=>{if(e.origin==='https://www.google.com')window.messages.push({origin:e.origin,type:typeof e.data});});
+                document.getElementById('popup').onclick=()=>{window.googlePopup=window.open(maps,'frtGeoTest');};
+              },maps);
+              const popupPromise=context.waitForEvent('page',{timeout:10000});
+              await page.click('#popup');
+              const popup=await popupPromise;
+              await popup.waitForTimeout(7000);
+              const popupResult=await page.evaluate(()=>{
+                let url=null,error=null,closed=null;
+                try{url=window.googlePopup.location.href;}catch(e){error=e.name;}
+                try{closed=window.googlePopup.closed;}catch(e){}
+                return {method:'popup URL / postMessage',url,error,closed,messages:window.messages};
+              });
+              // Automation observes destination only as a control; ordinary page cannot use this privileged access.
+              console.log('RESULT '+JSON.stringify(popupResult));
+              console.log('CONTROL '+JSON.stringify({popupHasCoordinates:/!3d-?[0-9.]+!4d-?[0-9.]+/.test(popup.url())}));
+            }finally{await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
