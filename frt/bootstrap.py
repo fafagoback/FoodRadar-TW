@@ -326,6 +326,18 @@ def main():
         # FRT historical State is independent of the serving SQL publication.
         replace_file("src/fr_db/hf_plan.py", [("def read_current(api, repo, token):\n    if not api.file_exists(repo, RECEIPT, repo_type=\"dataset\"):\n        return migrate_legacy(api,repo,token)\n    file = hf_hub_download(repo, RECEIPT, repo_type=\"dataset\", token=token)\n    current = json.loads(Path(file).read_text(encoding=\"utf-8\"))\n    if (current.get(\"format\") != \"frt-incremental-state-v1\"\n            or not BATCH.fullmatch(str(current.get(\"batch_id\", \"\")))\n            or not isinstance(current.get(\"batches\"), list)):\n        raise ValueError(\"Invalid remote incremental provenance; refusing history loss\")\n    # The published serving SQLite and historical State must identify the same release.\n    live=hf_hub_download(repo,\"DB/current.json\",repo_type=\"dataset\",token=token)\n    pointer=json.loads(Path(live).read_text())\n    if pointer.get(\"batch\")!=current[\"batch_id\"] or pointer.get(\"sha256\")!=current.get(\"db\",{}).get(\"sha256\"):\n        raise ValueError(\"Published DB and historical State do not match\")\n    return current",
              "def read_current(api, repo, token):\n    sys.path.insert(0,str(ROOT/\"frt/sql-serving\"))\n    from state_recovery import recover_history_only\n    current=recover_history_only(api,repo)\n    if current is None:return migrate_legacy(api,repo,token)\n    return current")])
+        # A project adapter may change deployment and coordinates, never crawl
+        # capture, coverage, or product lifecycle logic.
+        shared_catalog_files = (
+            "src/catalog_complete.py", "src/raw_capture.py",
+            "src/distributed_crawl.py", "src/live_crawl_worker.py",
+            "src/serving_state.py",
+        )
+        for path in shared_catalog_files:
+            if (ROOT / path).read_bytes() != (old / path).read_bytes():
+                raise RuntimeError(f"FRT catalog core diverged from pinned FR: {path}")
+        print("FRT_SHARED_CATALOG_CORE=PASS", flush=True)
+
         # FR native configuration is the authoritative structure; only FRT
         # scanning coordinates and storage identity are overlaid.
         frconfig = json.loads((old / "config.json").read_text(encoding="utf-8"))
