@@ -1,0 +1,50 @@
+name: Experiment - Google address geocoding
+on:
+  push:
+    branches:
+      - experiment/google-geocoding-20261211
+    paths:
+      - .github/workflows/experiment-google-geocoding.yml
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Install pinned experimental package
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund --save-exact @geocoder-free/google@0.2.9-alpha.0 node-fetch@2.7.0
+      - name: Probe public addresses only
+        run: |
+          cd "$RUNNER_TEMP"
+          node <<'JS'
+          const {GetLatLngByAddress} = require('@geocoder-free/google');
+          const samples = [
+            ['臺北市信義區信義路五段7號',25.033,121.565],
+            ['臺北市中正區重慶南路一段122號',25.040,121.512],
+            ['臺中市西屯區臺灣大道三段99號',24.162,120.647],
+            ['高雄市苓雅區四維三路2號',22.620,120.313],
+            ['臺北市信義區不存在測試路999999號',null,null]
+          ];
+          (async () => {
+            let plausible=0;
+            for (const [address,lat,lng] of samples) {
+              const start=Date.now();
+              let timer;
+              try {
+                const result=await Promise.race([GetLatLngByAddress(address),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('timeout')),12000)})]);
+                const valid=Array.isArray(result)&&result.length===2&&result.every(Number.isFinite)&&result[0]>=21&&result[0]<=27&&result[1]>=118&&result[1]<=123;
+                const near=valid&&lat!==null&&Math.abs(result[0]-lat)<0.01&&Math.abs(result[1]-lng)<0.01;
+                if (near) plausible++;
+                console.log(JSON.stringify({address,result,valid,roughlyNearExpected:near,negativeControl:lat===null,elapsedMs:Date.now()-start}));
+              } catch(e) {
+                console.log(JSON.stringify({address,error:String(e),elapsedMs:Date.now()-start}));
+              } finally {clearTimeout(timer);}
+              await new Promise(r=>setTimeout(r,1000));
+            }
+            console.log(JSON.stringify({plausibleOfFour:plausible,warning:'Approximate reference points only; no exact doorplate accuracy established.'}));
+            if(plausible!==4) process.exitCode=1;
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
