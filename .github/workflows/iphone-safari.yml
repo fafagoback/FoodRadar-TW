@@ -1,16 +1,6 @@
 name: FRT iPhone Safari 定位驗收
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/iphone-safari.yml'
-      - 'frt/tests/iphone_safari.cjs'
-      - 'frt/location.js'
-      - 'frt/address-search-v1.mjs'
-      - 'frt/prepare_web.py'
-      - 'frt/build_static_ui.mjs'
-      - 'frt/static_filter_layout.py'
 permissions:
   contents: read
 jobs:

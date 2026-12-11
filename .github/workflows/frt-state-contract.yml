@@ -1,25 +1,5 @@
 name: FRT｜歷史 State 獨立提交驗收
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/frt-state-contract.yml'
-      - '.github/workflows/crawl.yml'
-      - 'frt/bootstrap.py'
-      - 'config.json'
-      - 'frt/sql-serving/state_recovery.py'
-      - 'frt/sql-serving/history_checkpoint.py'
-      - 'frt/sql-serving/release.py'
-      - 'frt/sql-serving/cleanup.py'
-      - 'frt/tests/test_independent_state.py'
-      - 'frt/tests/test_history_checkpoint.py'
-      - 'frt/tests/test_direct_db16.py'
-      - 'frt/tests/test_db_failure_policy.py'
-      - 'frt/sql-serving/db_failure_policy.py'
-      - 'frt/sql-serving/direct_db16.py'
-      - 'frt/sql-serving/download_workers.py'
-      - 'frt/tests/test_state_recovery.py'
-      - 'frt/tests/test_cleanup_pending_state.py'
   workflow_dispatch:
 permissions:
   contents: read

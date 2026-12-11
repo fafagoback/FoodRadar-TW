@@ -1,0 +1,47 @@
+name: FRT｜網頁直接部署
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'frt/prepare_web.py'
+      - 'frt/build_static_ui.mjs'
+      - 'frt/static_filter_layout.py'
+      - 'frt/location.js'
+      - 'frt/address-search-v1.mjs'
+      - 'frt/web_deploy_version.py'
+      - 'frt/sql-serving/catalog-client.js'
+      - 'config.json'
+      - '.github/workflows/web-deploy.yml'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: foodradar-pages-deployment
+  cancel-in-progress: false
+jobs:
+  deploy:
+    name: 網頁建置與部署
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 建置網頁
+        run: |
+          python3 -m pip install 'Pillow==11.3.0'
+          python3 frt/prepare_web.py
+          npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0
+          node frt/build_static_ui.mjs web
+          python3 frt/web_deploy_version.py
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+      - name: 部署網站
+        id: deployment
+        uses: actions/deploy-pages@v4

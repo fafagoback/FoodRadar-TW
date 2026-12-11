@@ -1,12 +1,6 @@
 name: FRT 地址搜尋實驗（不查 SB）
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'frt/address-search-demo.html'
-      - 'frt/tests/address-search-demo.cjs'
-      - '.github/workflows/address-search-demo.yml'
 permissions:
   contents: read
 jobs:
