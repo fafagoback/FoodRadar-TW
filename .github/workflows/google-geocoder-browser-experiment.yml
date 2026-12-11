@@ -11,57 +11,34 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: npm install --no-save playwright-core
-      - name: Probe public Maps interfaces in normal browser
+      - name: Test normal map interaction and supported messaging
         run: |
           node <<'NODE'
           const {chromium}=require('playwright-core');
           const http=require('http');
           (async()=>{
-            const server=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>FRT origin simulation</title>');});
-            await new Promise(r=>server.listen(8765,'127.0.0.1',r));
+            const child=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<button onclick="parent.postMessage({lat:25.03,lng:121.56},\'http://127.0.0.1:8765\')">Select mock point</button>');});
+            const host=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<input id="lat"><input id="lng"><iframe id="map" width="650" height="450"></iframe><script>window.events=[];addEventListener("message",e=>{if(e.source!==document.querySelector("iframe").contentWindow)return;events.push({origin:e.origin,type:typeof e.data});if(e.origin==="http://127.0.0.1:8766"&&Number.isFinite(e.data?.lat)&&Number.isFinite(e.data?.lng)){document.querySelector("#lat").value=e.data.lat;document.querySelector("#lng").value=e.data.lng;}});</script>');});
+            await Promise.all([new Promise(r=>host.listen(8765,'127.0.0.1',r)),new Promise(r=>child.listen(8766,'127.0.0.1',r))]);
             const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
             try{
-              const p=await browser.newPage();
+              const p=await browser.newPage({viewport:{width:900,height:700}});
               await p.goto('http://127.0.0.1:8765');
-              const q=encodeURIComponent('台北市信義區信義路五段7號');
-              const targets={
-                embed:'https://www.google.com/maps?q='+q+'&output=embed',
-                embedV1:'https://www.google.com/maps/embed/v1/place?q='+q,
-                mapsURL:'https://www.google.com/maps/search/?api=1&query='+q,
-                mapsSearch:'https://www.google.com/maps/search/'+q,
-                webSearch:'https://www.google.com/search?q='+q,
-                geocode:'https://maps.googleapis.com/maps/api/geocode/json?address='+q
-              };
-              console.log('FETCH_RESULTS',JSON.stringify(await p.evaluate(async targets=>Object.fromEntries(await Promise.all(Object.entries(targets).map(async ([k,url])=>{
-                try{const r=await fetch(url,{signal:AbortSignal.timeout(12000)});const t=await r.text();let summary=null;try{const j=JSON.parse(t);summary={status:j.status,error:j.error_message,results:j.results?.length};}catch{}return [k,{status:r.status,type:r.type,length:t.length,summary}];}
-                catch(e){return [k,{error:String(e)}];}
-              }))),targets)));
-              const frameResponses=[];
-              p.on('response',r=>{if(r.request().isNavigationRequest())frameResponses.push({url:r.url().slice(0,300),status:r.status()});});
-              for(const key of ['embed','embedV1']){
-                const result=await p.evaluate(async ({url,key})=>{
-                  const frame=document.createElement('iframe');
-                  frame.width=600;frame.height=450;
-                  const messages=[];
-                  const listener=e=>{if(e.source===frame.contentWindow)messages.push({origin:e.origin,type:typeof e.data,preview:typeof e.data==='string'?e.data.slice(0,150):Object.keys(e.data||{}).slice(0,10)});};
-                  window.addEventListener('message',listener);
-                  frame.src=url;document.body.append(frame);
-                  await new Promise(r=>setTimeout(r,8000));
-                  const out={key,messages};
-                  try{out.location=frame.contentWindow.location.href;}catch(e){out.locationError=e.name;}
-                  try{out.documentReadable=!!frame.contentWindow.document.body;}catch(e){out.documentError=e.name;}
-                  window.removeEventListener('message',listener);frame.remove();
-                  return out;
-                },{url:targets[key],key});
-                console.log('FRAME_RESULT',JSON.stringify(result));
-              }
-              console.log('FRAME_HTTP',JSON.stringify(frameResponses));
-              const popup=await p.evaluate(async url=>{
-                const w=window.open(url,'frt-map-probe');if(!w)return {blocked:true};
-                await new Promise(r=>setTimeout(r,7000));
-                let result={};try{result.url=w.location.href;}catch(e){result.locationError=e.name;}w.close();return result;
-              },targets.mapsURL);
-              console.log('POPUP_RESULT',JSON.stringify(popup));
-            }finally{await browser.close();server.close();}
+              await p.locator('#map').evaluate(f=>f.src='http://127.0.0.1:8766');
+              await p.frameLocator('#map').getByRole('button').click();
+              console.log('CONTROL',JSON.stringify(await p.evaluate(()=>({events:window.events,lat:document.querySelector('#lat').value,lng:document.querySelector('#lng').value}))));
+              await p.evaluate(()=>{window.events=[];document.querySelector('#lat').value='';document.querySelector('#lng').value='';});
+              const url='https://www.google.com/maps?q='+encodeURIComponent('台北市信義區信義路五段7號')+'&output=embed';
+              await p.locator('#map').evaluate((f,url)=>f.src=url,url);
+              await p.waitForTimeout(10000);
+              const before=await p.evaluate(()=>window.events.slice());
+              const rect=await p.locator('#map').boundingBox();
+              await p.mouse.click(rect.x+rect.width/2,rect.y+rect.height/2);
+              await p.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
+              await p.mouse.wheel(0,-200);
+              await p.waitForTimeout(5000);
+              console.log('GOOGLE',JSON.stringify({before,...await p.evaluate(()=>({events:window.events,lat:document.querySelector('#lat').value,lng:document.querySelector('#lng').value}))}));
+              console.log('FRAME_URL',p.frames().map(f=>f.url().split('?')[0]));
+            }finally{await browser.close();host.close();child.close();}
           })().catch(e=>{console.error(e);process.exit(1);});
           NODE
