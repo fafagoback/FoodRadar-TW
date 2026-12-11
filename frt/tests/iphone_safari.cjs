@@ -36,9 +36,9 @@ async function main(){
  await fs.mkdir(dir,{recursive:true});
  const browser=await webkit.launch();
  let context,page;
- async function open(native){
+ async function open(native,inApp=false){
    if(context)await context.close();
-   context=await browser.newContext({...devices['iPhone 13'],locale:'zh-TW',timezoneId:'Asia/Taipei',...(native?{geolocation:coords,permissions:['geolocation']}:{})});
+   context=await browser.newContext({...devices['iPhone 13'],locale:'zh-TW',timezoneId:'Asia/Taipei',...(native?{geolocation:coords,permissions:['geolocation']}:{ }),...(inApp?{userAgent:devices['iPhone 13'].userAgent+' Line/15.0.0'}:{})});
    page=await context.newPage();
    page.on('pageerror',e=>report.errors.push(e.message));
    page.setDefaultTimeout(30000);
@@ -77,8 +77,8 @@ async function main(){
    await tap(page,'#frt-manual-toggle');
    await screenshot(page,'03-native-webkit-location');
    check('Actual WebKit geolocation API with emulated coordinates and granted permission');
-   async function mockLocationPage(){
-    await open(false);
+   async function mockLocationPage(inApp=false){
+    await open(false,inApp);
     await installMockSearch(page);
     await page.evaluate(()=>{
      window.__gpsCalls=[];
@@ -96,23 +96,33 @@ async function main(){
     assert.equal(await page.evaluate(()=>window.__gpsCalls.length),1);
     assert.equal(await page.locator('#frt-open-external-browser').count(),0);
    }
+   async function assertSafariFailure(reason,calls=1){
+    assert.match(await status(page),reason);
+    assert.equal(await page.locator(fallback).count(),0);
+    assert.equal(await page.locator('#frt-geolocate').isDisabled(),false);
+    assert.equal(await page.locator('#frt-manual').isVisible(),true);
+    assert.equal(await page.evaluate(()=>window.__gpsCalls.length),calls);
+    assert.equal(await page.evaluate(()=>window.__gpsSearches.length),0);
+   }
    await mockLocationPage();
    await tap(page,'#frt-geolocate');
    await page.evaluate(()=>window.__gpsCalls[0].error({code:1}));
-   await assertFallback();
+   await assertSafariFailure(/定位權限未開啟或遭拒絕/);
    await screenshot(page,'04-permission-denied');
-   await tap(page,fallback);
-   assert.match(await status(page),/Chrome／Safari/);
-   assert.equal(await page.evaluate(()=>window.__gpsCalls.length),1);
-   check('Permission denied replaces primary button, red warning and external instructions without retry');
+   await tap(page,'#frt-geolocate');
+   assert.equal(await page.evaluate(()=>window.__gpsCalls.length),2);
+   await page.evaluate(c=>window.__gpsCalls[1].success({coords:c}),coords);
+   await page.waitForFunction(()=>window.__gpsSearches.length===1);
+   await coordinates(page);
+   check('Safari permission denied reports actual reason; another click can locate and search');
    await mockLocationPage();
    await tap(page,'#frt-geolocate');
    await page.evaluate(()=>window.__gpsCalls[0].error({code:3}));
-   await assertFallback();
-   await screenshot(page,'05-single-timeout-fallback');
+   await assertSafariFailure(/定位逾時/);
+   await screenshot(page,'05-single-timeout');
    await page.evaluate(c=>window.__gpsCalls[0].success({coords:c}),coords);
    assert.equal(await page.evaluate(()=>window.__gpsSearches.length),0);
-   check('Single timeout replaces primary button and ignores stale callback');
+   check('Safari single timeout reports reason and ignores stale callback');
    await mockLocationPage();
    await tap(page,'#frt-geolocate');
    await page.evaluate(c=>{frtScopeRefresh=Promise.resolve();window.__gpsCalls[0].success({coords:c});},coords);
@@ -126,9 +136,23 @@ async function main(){
    await mockLocationPage();
    await tap(page,'#frt-geolocate');
    await page.evaluate(()=>window.__gpsCalls[0].error({code:2}));
-   await assertFallback();
+   await assertSafariFailure(/手機暫時無法取得位置/);
    await screenshot(page,'06-position-unavailable');
-   check('Unavailable position replaces primary button after a single attempt');
+   check('Safari unavailable position reports actual reason and permits manual retry');
+   await mockLocationPage();
+   await tap(page,'#frt-geolocate');
+   await page.evaluate(()=>window.__gpsCalls[0].success({coords:{latitude:NaN,longitude:121.5654}}));
+   await assertSafariFailure(/無效經緯度/);
+   check('Safari invalid coordinate result is not searched');
+   for(const code of [1,2,3]){
+    await mockLocationPage(true);
+    assert.match(await page.evaluate(()=>navigator.userAgent),/Line\//);
+    await tap(page,'#frt-geolocate');
+    await page.evaluate(code=>window.__gpsCalls[0].error({code}),code);
+    await assertFallback();
+    await screenshot(page,'07-line-fallback-'+code);
+    check('LINE simulated UA retains red external-browser fallback',{code});
+   }
   }else{
    try{const r=await context.request.get(new URL('version.json',base).href+'?t='+Date.now());report.version=r.ok()?await r.json():{http:r.status()};}catch(e){report.versionError=e.message;}
    const responses=[];
