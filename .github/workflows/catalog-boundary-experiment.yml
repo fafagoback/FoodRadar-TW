@@ -63,7 +63,7 @@ jobs:
           for category,sid in known.items():
               selected[category]=next(row for row in rows if row["店家UUID"]==sid)
           assert len(selected)==11, f"Unexpected sample count: {len(selected)}"
-          selected=dict(sorted(selected.items(),key=lambda p: (p[0]!="whole",p[0] not in known)))
+          selected={k:selected[k] for k in known}
           headers={"User-Agent":"FoodRadar catalog diagnostic","Accept":"application/json","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json"}
           results=[]; requests_made=0; halted=False
           for category,row in selected.items():
@@ -72,9 +72,9 @@ jobs:
               with requests.Session() as session:
                   if not attach_delivery_location(session,store):
                       results.append({"store":sid,"error":"missing delivery location"});continue
-                  offsets=[0] if category=="whole" else [0,960,1000]
+                  offsets=[960]
                   for offset in offsets:
-                      if requests_made>=45:halted=True;break
+                      if requests_made>=8:halted=True;break
                       payload={"sortAndFilters":None,"storeFilters":{"storeUuid":sid,"sectionUuids":None,"subsectionUuids":None if category=="whole" else [category]},"pagingInfo":{"enabled":True,"offset":offset},"source":"NV_L2_CATALOG"}
                       try:
                           time.sleep(2)
@@ -93,10 +93,10 @@ jobs:
                               halted=True;break
                           if response.status_code!=200 or body.get("status")=="failure":break
                           if paging.get("hasMore") is False:break
-                          if category=="whole":
+                          if offset==960:
                               nxt=paging.get("offset")
-                              if not isinstance(nxt,int) or nxt<=offset or nxt>1000:break
-                              offsets.append(nxt)
+                              if isinstance(nxt,int) and nxt>offset and nxt<=1060:
+                                  offsets.append(nxt)
                       except requests.RequestException as exc:
                           results.append({"store":sid,"offset":offset,"error":type(exc).__name__});break
           (out/"report.json").write_text(json.dumps({"selected":len(selected),"requests":requests_made,"halted":halted,"results":results},ensure_ascii=False,indent=2))
