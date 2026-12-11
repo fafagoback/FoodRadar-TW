@@ -1326,6 +1326,14 @@ jobs:
           FRT_FALLBACK_HISTORY_RUN: ${{ needs.db_plan.outputs.history_run_id || '' }}
           FRT_FALLBACK_RAW_RUN: ${{ needs.ingest.outputs.raw_run_id || '' }}
         run: python frt/sql-serving/direct_db16.py
+      - name: 保存 DB16 驗收與失敗店家明細
+        if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-db16-verification
+          path: data/db16/report.json
+          if-no-files-found: error
+          retention-days: 7
       - name: 已驗證 State 獨立提交 HF（不依賴 SB 或 SQL 建置）
         if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}
         run: python frt/sql-serving/history_checkpoint.py --verified-dir data/db16 --plan data/frt-db-plan.json

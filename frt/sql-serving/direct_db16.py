@@ -302,7 +302,7 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
     report["worker_preprocessed_stores"] = len(prepared_index)
     report["worker_preprocessed_bytes"] = sum(p.stat().st_size for p in prepared_dir.glob("*.zst"))
     (output/"report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
-    print(f"DB16 完成：{verified:,} 間已驗證；{workers} 路驗證、15 路平行合併；未建立 SQLite", flush=True)
+    print(f"DB16 完成：{verified:,} 間已核對；{committed_count:,} 間成功提交，{len(failed_ids):,} 間保留歷史；{workers} 路驗證、15 路平行合併", flush=True)
     return report
 
 

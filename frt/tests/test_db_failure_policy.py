@@ -9,6 +9,7 @@ sys.path[:0] = [str(ROOT/p) for p in ("frt/sql-serving", "src", "src/fr_db", "te
 from db_failure_policy import terminal_counts, terminal_registry, quarantine_record
 from db_store_result import compute_store
 from test_packed_updates import document
+from verified_prices import quote_from_native_item
 
 class DBFailurePolicyTests(unittest.TestCase):
     def test_budget(self):
@@ -37,9 +38,15 @@ class DBFailurePolicyTests(unittest.TestCase):
         old_batch="20261124133219"
         new_batch="20261125133219"
         now="2026-11-25T13:32:19+08:00"
-        prior=compute_store(sid,[(old_batch,document(sid,[pid]),False)],
+        doc=document(sid,[pid])
+        item=doc["hasMenu"]["hasMenuSection"][0]["hasMenuItem"][0]
+        item["verified_price"]=quote_from_native_item({
+            "uuid":pid,"title":item["name"],"price":10000,
+            "catalogItemAnalyticsData":{"promoType":None}})
+        prior=compute_store(sid,[(old_batch,doc,False)],
                             retention_at=datetime.fromisoformat(now))["shop"]
-        plan={"previous":{"metadata":{"latest_batch":old_batch},"batches":[]},
+        self.assertTrue(prior[2])
+        plan={"previous":{"metadata":{"latest_batch":old_batch},"batches":[[old_batch,"2026-11-24T13:32:19+08:00",1,1,0,0]]},
               "selected_batches":[new_batch],"retention_at":now}
         result=quarantine_record(sid,plan,{new_batch:{sid:{}}},prior)
         self.assertEqual(result["shop"][0]["missing_streak"],prior[0]["missing_streak"])

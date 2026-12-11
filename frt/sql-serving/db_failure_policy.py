@@ -102,6 +102,7 @@ def build_fallback(directory, plan, failed):
                     return fp.read(size)
             for row in sorted(failed, key=lambda row: row["store_uuid"]):
                 sid = row["store_uuid"]
+                print("FRT_DB_QUARANTINE="+json.dumps({"store_uuid":sid,"reason":(row.get("result") or {}).get("reason","unknown")},ensure_ascii=False),flush=True)
                 prior = load_shop(sid, old, read) if old is not None else None
                 result = quarantine_record(sid, plan, indices, prior)
                 shop = result.pop("shop")

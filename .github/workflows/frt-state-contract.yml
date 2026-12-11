@@ -13,6 +13,10 @@ on:
       - 'frt/tests/test_independent_state.py'
       - 'frt/tests/test_history_checkpoint.py'
       - 'frt/tests/test_direct_db16.py'
+      - 'frt/tests/test_db_failure_policy.py'
+      - 'frt/sql-serving/db_failure_policy.py'
+      - 'frt/sql-serving/direct_db16.py'
+      - 'frt/sql-serving/download_workers.py'
       - 'frt/tests/test_state_recovery.py'
       - 'frt/tests/test_cleanup_pending_state.py'
   workflow_dispatch:
@@ -57,6 +61,7 @@ jobs:
       - name: 實際 DB16 封包及歷史提交驗收
         run: |
           python -m unittest discover -s frt/tests -p test_history_checkpoint.py -v
+          python -m unittest discover -s frt/tests -p test_db_failure_policy.py -v
           python -m unittest discover -s frt/tests -p test_direct_db16.py -v
           python -m unittest discover -s frt/tests -p test_prepared_sql_artifact.py -v
           python -m unittest discover -s frt/tests -p test_pipeline_handoff.py -v
