@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>省錢怪獸｜地址搜尋實驗</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;background:#fafaf7;color:#181818;margin:0;border-top:5px solid #c62e32}main{max-width:620px;margin:24px auto;padding:0 16px}h1{font-size:25px;margin:0 0 4px}p{margin:10px 0}section{background:#fff;border:1px solid #c6c8c1;padding:18px;margin:18px 0;border-radius:12px}button,input{font:inherit;min-height:46px;border-radius:8px}button{cursor:pointer;border:1px solid #047857;background:#047857;color:white;font-weight:600;padding:10px 15px}button:disabled{opacity:.6}input{width:100%;border:1px solid #9aa29b;padding:10px}label{display:block;margin:14px 0 5px}.wide{width:100%}.search{display:flex;gap:8px}.search input{min-width:0;flex:1}.search button{white-space:nowrap}.results{display:grid;gap:0;margin:4px 0}.results button{background:white;color:#181818;text-align:left;border:0;border-bottom:1px solid #deded8;border-radius:0;font-weight:400;overflow-wrap:anywhere}.results button:hover,.results button:focus{background:#e8f5ec}.muted{font-size:13px;color:#505b60}#status{overflow-wrap:anywhere;min-height:24px}#selected{background:#edf6ef;padding:10px;border-radius:6px;overflow-wrap:anywhere}a{color:#047857} [hidden]{display:none!important}
+</style></head><body><main>
+<h1>省錢怪獸</h1><div class="muted">地址搜尋實驗｜不連接商品資料庫</div>
+<section>
+<button type="button" id="gps" class="wide">取得目前位置</button>
+<p class="muted">或直接輸入地址，選擇道路提示並補上門牌。</p>
+<form id="form"><label for="address">搜尋地址</label><div class="search"><input id="address" type="search" autocomplete="off" placeholder="例如：台北市信義區市府路45號" required><button id="search">搜尋</button></div>
+<div id="suggestions" class="results" aria-label="道路候選"></div></form>
+<label for="radius">搜尋半徑（公里）</label><input id="radius" type="number" min="0.1" max="5" step="0.1" value="3">
+<p id="status" role="status" aria-live="polite">輸入地址後載入公開門牌索引。</p><div id="selected" hidden></div><p><a id="map" hidden target="_blank" rel="noopener">在 Google Maps 核對位置</a></p>
+<div id="metrics" class="muted"></div>
+</section><p class="muted">來源：<a id="source" href="https://github.com/lab-google/Address" target="_blank" rel="noopener">Address 公開門牌資料及來源授權</a>。門牌座標不代表樓層位置；未收錄或待複核的地址不猜測座標。實驗不發送商品搜尋請求。</p>
+</main><script type="module">
+const $=id=>document.getElementById(id);
+let dataPromise,selected=null,serial=0,op=0,traffic=0,requests=0,timer;
+const cache=new Map();
+const norm=s=>String(s).normalize('NFKC').replace(/\s+/gu,'').replaceAll('台','臺');
+const status=s=>{$('status').textContent=s};
+function metrics(){ $('metrics').textContent='本次地址資料下載：'+(traffic/1024).toFixed(1)+' KiB／'+requests+' 檔（不含程式）'; }
+async function bytes(url){const r=await fetch(url,{cache:'default'});if(!r.ok)throw Error('HTTP '+r.status+' '+url);const b=await r.arrayBuffer();traffic+=b.byteLength;requests++;metrics();return b}
+async function json(url){return JSON.parse(new TextDecoder().decode(await bytes(url)))}
+async function load(){if(!dataPromise)dataPromise=(async()=>{
+ let last;for(const base of ['https://lab-google.github.io/Address/','https://hub-google.github.io/Address/']){
+ try{
+ const [engine,meta,admin]=await Promise.all([import(base+'engine.mjs'),json(base+'data/manifest.json'),json(base+'data/admin.json')]);
+ if(!meta.total||!meta.revision||!Array.isArray(meta.buckets)||!admin.roads)throw Error('地址索引不完整');
+ meta.admin=admin;
+ if(meta.quality_flags_sha256){const q=await json(base+'data/quality-review.json?v='+encodeURIComponent(meta.quality_flags_sha256));if(q.generated_at!==meta.generated_at||q.points?.length!==meta.coordinate_review_count)throw Error('品質旗標不一致');meta.reviewPoints=new Set(q.points.map(([lat,lon])=>engine.coordinateKey(lat,lon)))}
+ const roads=new Set();for(const index of [admin.roads,admin.doorplate_roads||{}])for(const [road,prefixes] of Object.entries(index))for(const prefix of prefixes)roads.add(prefix+(admin.road_spellings?.[road]?.[prefix]||road));
+ const roadList=[...roads].map(address=>({address,key:norm(address)}));
+ $('source').href=base;
+ return {base,engine,meta,roadList};
+ }catch(e){last=e}
+ }throw last||Error('地址資料不可用');
+ })().catch(e=>{dataPromise=null;throw e});return dataPromise}
+async function shard(d,key){if(!d.meta.buckets.includes(key))return [];const id=d.base+d.meta.revision+'/'+key;if(!cache.has(id)){const p=(async()=>{const b=await bytes(d.base+'data/'+d.meta.revision+'/'+key+'.json.gz');const h=new Uint8Array(b);if(h[0]===31&&h[1]===139)return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json();return JSON.parse(new TextDecoder().decode(b))})();cache.set(id,p);if(cache.size>20)cache.delete(cache.keys().next().value)}try{return await cache.get(id)}catch(e){cache.delete(id);throw e}}
+function clear(){selected=null;$('selected').hidden=true;$('map').hidden=true;$('suggestions').replaceChildren()}
+function candidates(rows,fn){const el=$('suggestions');el.replaceChildren();for(const item of rows){const b=document.createElement('button');b.type='button';b.textContent=item.address;b.onclick=()=>fn(item);el.append(b)}}
+function valid(p){return Number.isFinite(p.latitude)&&Number.isFinite(p.longitude)&&p.latitude>=20&&p.latitude<=27&&p.longitude>=117&&p.longitude<=123}
+function apply(p,label){const radius=Number($('radius').value);if(!Number.isFinite(radius)||radius<0.1||radius>5){status('請輸入 0.1–5 公里的搜尋半徑。');return}if(!valid(p)){status('此地址沒有可確認的座標，請重新輸入。');return}
+ selected={latitude:p.latitude,longitude:p.longitude,radiusKm:radius,enabled:true,address:p.address||null};$('suggestions').replaceChildren();$('selected').hidden=false;$('selected').textContent=label+'｜'+radius+' 公里（已取得搜尋位置；實驗不查商品）';$('map').hidden=false;$('map').href='https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(p.latitude+','+p.longitude);status('已取得位置');window.__frtAddressDemoResult={...selected}}
+$('address').addEventListener('input',()=>{clear();delete window.__frtAddressDemoResult;op++;const id=++serial;clearTimeout(timer);const q=norm($('address').value);if(q.length<2||/\d+號(?:之\d+)?(?:\d+樓)?$/.test(q))return;timer=setTimeout(async()=>{try{const d=await load();if(id!==serial)return;const t=q.replace(/\d+(?:之\d+)?$/,'');if(t.length<2)return;const rows=d.roadList.filter(r=>r.key.includes(t)).sort((a,b)=>Number(b.key.startsWith(t))-Number(a.key.startsWith(t))||a.key.length-b.key.length||a.address.localeCompare(b.address,'zh-TW')).slice(0,8);candidates(rows,item=>{serial++;$('address').value=item.address;$('suggestions').replaceChildren();$('address').focus();status('請補上門牌號碼，再按搜尋。')});if(rows.length)status('道路提示：選擇道路後補上門牌。');else status('可直接輸入完整地址搜尋。')}catch(e){if(id===serial)status('地址資料暫時無法讀取，可使用 GPS。')}},250)});
+$('form').addEventListener('submit',async e=>{e.preventDefault();serial++;clearTimeout(timer);clear();delete window.__frtAddressDemoResult;const id=++op;const raw=$('address').value.trim();if(!raw)return;$('search').disabled=true;status('正在查詢門牌…');try{
+ const d=await load();if(id!==op)return;const p=d.engine.prepare(raw,d.meta);
+ const keys=d.engine.queryBuckets(p,d.meta);const rows=new Map(await Promise.all(keys.map(async k=>[k,await shard(d,k)])));if(id!==op)return;
+ const result=d.engine.reviewCoordinate(d.engine.matchWithAliases(p,k=>rows.get(k)||[],d.meta),d.meta.reviewPoints);
+ if(['matched','inferred'].includes(result.status)&&valid(result)){ $('address').value=result.address;apply(result,result.address);return }
+ const choices=(result.candidates||[]).map(c=>d.engine.reviewCoordinate(c,d.meta.reviewPoints)).filter(c=>c.status!=='coordinate_review'&&valid(c));
+ if(choices.length){status('找到多個門牌，請確認正確地址。');candidates(choices,c=>{$('address').value=c.address;apply(c,c.address)});return}
+ status(result.status==='coordinate_review'?'此門牌座標待複核，暫不使用。':'查無可確認的門牌座標，請輸入完整地址或使用 GPS。');
+ }catch(e){if(id===op)status('地址資料讀取失敗：'+e.message)}finally{$('search').disabled=false}});
+$('gps').addEventListener('click',()=>{serial++;clearTimeout(timer);clear();delete window.__frtAddressDemoResult;const id=++op;if(!navigator.geolocation){status('此瀏覽器無法定位，請輸入地址。');return}$('gps').disabled=true;status('正在取得目前位置…');let finished=false;const done=()=>{if(finished)return false;finished=true;clearTimeout(watchdog);$('gps').disabled=false;return id===op};const watchdog=setTimeout(()=>{if(done())status('尚未取得定位，請輸入地址。')},90000);try{navigator.geolocation.getCurrentPosition(p=>{if(done()){$('address').value='';apply(p.coords,'目前位置')}},e=>{if(done())status(({1:'定位權限遭拒',2:'暫時無法定位',3:'定位逾時'}[e.code]||'定位失敗')+'，請輸入地址。')},{enableHighAccuracy:false,timeout:30000,maximumAge:30000})}catch(e){if(done())status('無法啟動定位，請輸入地址。')}});
+</script></body></html>
