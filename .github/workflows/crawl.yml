@@ -285,7 +285,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8f0d7ca92b7b39eb8f47a1cc68e0dceb12e3bbce
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2fc22ac2c6fff3974f916a9598591834a4a8a58
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -383,7 +383,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8f0d7ca92b7b39eb8f47a1cc68e0dceb12e3bbce
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2fc22ac2c6fff3974f916a9598591834a4a8a58
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -481,7 +481,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8f0d7ca92b7b39eb8f47a1cc68e0dceb12e3bbce
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2fc22ac2c6fff3974f916a9598591834a4a8a58
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -579,7 +579,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8f0d7ca92b7b39eb8f47a1cc68e0dceb12e3bbce
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2fc22ac2c6fff3974f916a9598591834a4a8a58
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -1061,7 +1061,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8f0d7ca92b7b39eb8f47a1cc68e0dceb12e3bbce
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2fc22ac2c6fff3974f916a9598591834a4a8a58
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -1172,7 +1172,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@8f0d7ca92b7b39eb8f47a1cc68e0dceb12e3bbce
+    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@e2fc22ac2c6fff3974f916a9598591834a4a8a58
     with:
       phase: db
       index: ${{ matrix.index }}
