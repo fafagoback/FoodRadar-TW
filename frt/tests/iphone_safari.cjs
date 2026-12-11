@@ -56,27 +56,45 @@ async function main(){
   await screenshot(page,'01-initial');
   if(mode==='built'){
    await installMockSearch(page);
-   await tap(page,'#frt-manual-toggle');
+   assert.equal(await page.locator('#frt-address').isVisible(),true);
    for(const f of ['#frt-lat','#frt-lon']){
-    assert.equal(await page.locator(f).getAttribute('placeholder'),null);
-    assert.equal(await page.locator(f).getAttribute('inputmode'),'decimal');
+    assert.equal(await page.locator(f).getAttribute('type'),'hidden');
     assert.equal(await page.locator(f).inputValue(),'');
    }
-   assert.equal(await page.locator('#frt-lat').evaluate(e=>document.activeElement===e),false);
    assert.equal(await page.locator('#frt-radius').inputValue(),'3');
-   await screenshot(page,'02-empty-coordinate-fields');
+   await screenshot(page,'02-address-entry');
    await tap(page,'#frt-search-location');
-   assert.match(await status(page),/緯度/);
-   await tap(page,'#frt-manual-toggle');
-   check('Empty coordinates, no placeholder, decimal keyboard and validation');
+   assert.match(await status(page),/請輸入完整地址/);
+   check('Address input visible, coordinates hidden, empty address validation');
    await tap(page,'#frt-geolocate');
    await page.waitForFunction(()=>window.__gpsSearches.length===1);
    await coordinates(page);
    assert.equal(await page.locator('#frt-geolocate').isDisabled(),false);
    assert.equal(await page.evaluate(()=>window.__gpsSearches[0].radiusKm),3);
-   await tap(page,'#frt-manual-toggle');
    await screenshot(page,'03-native-webkit-location');
    check('Actual WebKit geolocation API with emulated coordinates and granted permission');
+   await open(false);
+   await installMockSearch(page);
+   const addressRequests=[];
+   page.on('response',r=>{if(r.url().includes('github.io/Address/'))addressRequests.push(r.url());});
+   await page.locator('#frt-address').fill('台北市信義區市府');
+   await page.waitForFunction(()=>[...document.querySelectorAll('#frt-address-candidates button')].some(b=>b.textContent.includes('市府路')),null,{timeout:120000});
+   await screenshot(page,'03a-address-suggestions');
+   await page.locator('#frt-address-candidates button').first().click();
+   await page.locator('#frt-address').fill('臺北市信義區市府路1號');
+   await tap(page,'#frt-search-location');
+   await page.waitForFunction(()=>window.__gpsSearches.length===1,null,{timeout:120000});
+   const addressPoint=await page.evaluate(()=>window.__gpsSearches[0]);
+   assert.ok(addressPoint.latitude>25&&addressPoint.latitude<25.1&&addressPoint.longitude>121.5&&addressPoint.longitude<121.6);
+   assert.equal(addressPoint.radiusKm,3);
+   assert.equal('address' in addressPoint,false);
+   assert.ok(addressRequests.some(u=>u.endsWith('.json.gz')));
+   await screenshot(page,'03b-address-selected');
+   await page.locator('#frt-address').fill('臺北市信義區市府路999999號');
+   await tap(page,'#frt-search-location');
+   await page.waitForFunction(()=>document.getElementById('frt-location-status').textContent.includes('查無'),null,{timeout:120000});
+   assert.equal(await page.evaluate(()=>window.__gpsSearches.length),1);
+   check('Real road suggestions and doorplate coordinates invoke the same search; unknown address does not search');
    async function mockLocationPage(inApp=false){
     await open(false,inApp);
     await installMockSearch(page);
@@ -100,7 +118,7 @@ async function main(){
     assert.match(await status(page),reason);
     assert.equal(await page.locator(fallback).count(),0);
     assert.equal(await page.locator('#frt-geolocate').isDisabled(),false);
-    assert.equal(await page.locator('#frt-manual').isVisible(),true);
+    assert.equal(await page.locator('#frt-address').isVisible(),true);
     assert.equal(await page.evaluate(()=>window.__gpsCalls.length),calls);
     assert.equal(await page.evaluate(()=>window.__gpsSearches.length),0);
    }
@@ -170,11 +188,9 @@ async function main(){
    report.sql=responses;
    check('Live SQL search completed',{stores:await page.locator('#stat-total-stores').textContent(),discountRows:await page.locator('#discounts-grid tr').count()});
    await screenshot(page,'02-live-search-results');
-   await tap(page,'#frt-manual-toggle');
    await coordinates(page);
    await screenshot(page,'03-live-coordinate-fields');
-   for(const f of ['#frt-lat','#frt-lon'])assert.equal(await page.locator(f).getAttribute('placeholder'),null,'Live placeholder still present: '+f);
-   check('Live coordinate fields have no placeholders');
+   if(await page.locator('#frt-address').count()){for(const f of ['#frt-lat','#frt-lon'])assert.equal(await page.locator(f).getAttribute('type'),'hidden');check('Live address entry and hidden coordinates');}
   }
  }catch(e){
   report.failure=e.stack||String(e);

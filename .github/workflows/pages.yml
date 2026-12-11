@@ -30,6 +30,7 @@ on:
       - 'frt/build_static_ui.mjs'
       - 'frt/static_filter_layout.py'
       - 'frt/location.js'
+      - 'frt/address-search-v1.mjs'
       - 'config.json'
       - 'frt/sql-serving/catalog-client.js'
       - 'frt/sql-serving/rotation.py'

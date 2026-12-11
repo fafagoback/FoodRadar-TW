@@ -41,10 +41,8 @@ async function main(){
     const page=await context.newPage();
     try{
      await page.goto(base,{waitUntil:'domcontentloaded',timeout:60000});
-     await page.waitForFunction(theme=>document.documentElement.classList.contains('dark')===(theme==='dark'),colorScheme);
-     await page.locator('#frt-manual-toggle').click();
-     await page.locator('#frt-lat').fill('25.0330');
-     await page.locator('#frt-lon').fill('121.5654');
+     await page.waitForFunction(theme=>!document.documentElement.classList.contains('dark'),colorScheme);
+     await page.locator('#frt-address').fill('臺北市信義區市府路1號');
      for(const width of widths){
       await page.setViewportSize({width,height:width<600?844:900});
       await check(page,name+'/'+colorScheme+'/'+width,'manual');
@@ -73,7 +71,7 @@ async function main(){
      }
      // Landscape and theme switching in the same document.
      await page.setViewportSize({width:844,height:390});
-     await page.locator('#theme-toggle').click();
+     if(await page.locator('#theme-toggle').isVisible())await page.locator('#theme-toggle').click();
      await check(page,name+'/'+colorScheme,'landscape switched');
      console.log('PASS',name,colorScheme,widths.length,'widths; entry + five tabs');
     }catch(error){await page.screenshot({path:dir+'/'+name+'-'+colorScheme+'-failure.png',fullPage:true}).catch(()=>{});throw error}

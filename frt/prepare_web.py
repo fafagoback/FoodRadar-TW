@@ -134,7 +134,7 @@ __CANONICAL__
 <p>例如兩份商品合計 180 元，實質單價為 90 元；再與過去單價比較。運費、服務費及個人優惠以平台結帳為準。</p></section>
 <section id="faq"><h2>常見問題</h2>
 <h3>如何比較買一送一的實質價格？</h3><p>以實付商品價格除以取得數量，並比較歷史單價。</p>
-<h3>如何查詢附近外送優惠？</h3><p>取得目前位置或手動設定經緯度後，即可查詢已收錄的附近商品優惠。實際配送範圍以 Uber Eats 為準。</p>
+<h3>如何查詢附近外送優惠？</h3><p>取得目前位置或直接輸入地址後，即可查詢已收錄的附近商品優惠。實際配送範圍以 Uber Eats 為準。</p>
 <h3>省錢怪獸與 Uber Eats 有關係嗎？</h3><p>省錢怪獸是獨立價格資訊工具，實際價格、優惠及供應情況以 Uber Eats 顯示為準。</p>
 </section>
 </main>
@@ -339,7 +339,7 @@ def main():
       @media(prefers-reduced-motion:reduce) {.frt-loading-text,.frt-refresh-running #refresh-icon,.frt-refresh-running span {animation:none}}
     </style></head>""")
     edit(web/"app.js", "  await startDashboard();\n  if (window.lucide)", "  if (frtHasLocation() && !window.FRT_DATA_PENDING) { const ok=await startDashboard(); if(ok!==false && !window.__FR_LAST_LOAD_ERROR__) frtShowDataNotice(null); }\n  if (window.lucide)")
-    edit(web/"app.js", "async function getCatalogClient() {", "async function getCatalogClient() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) throw Error('請先輸入有效經緯度並等待正式資料');")
+    edit(web/"app.js", "async function getCatalogClient() {", "async function getCatalogClient() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) throw Error('請先設定搜尋位置並等待正式資料');")
     edit(web/"app.js", "function showDatabaseUnavailable(error, gridId) {", "function showDatabaseUnavailable(error, gridId) {\n  if (!hasDashboardSnapshot()) frtShowDataNotice('error', error);")
     edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) return false;")
     # The common FR app already passes locationFilter to all five catalog queries.
@@ -480,7 +480,7 @@ function frtCloseHistoryInteraction(){
   frtHistoryInteraction=null;
   background.forEach(el=>{el.inert=false;});
   document.documentElement.classList.remove('frt-history-open');
-  const target=[opener,panel,document.getElementById('btn-global-search'),document.getElementById('frt-manual-toggle')]
+  const target=[opener,panel,document.getElementById('btn-global-search'),document.getElementById('frt-address')]
     .find(el=>el?.isConnected&&el.getClientRects().length&&!el.closest('[inert]'));
   if(panel&&target===panel&&!panel.hasAttribute('tabindex'))panel.tabIndex=-1;
   target?.focus({preventScroll:true});
@@ -979,6 +979,37 @@ html{--frt-deal-stripe:#f3f3ef;--frt-deal-divider:#a5aaa4}
   html #frt-search-location{grid-column:1/-1;width:100%;min-height:44px}
   html #frt-location-panel{scroll-margin-top:12px;scroll-margin-bottom:max(16px,env(safe-area-inset-bottom))}
 }
+""")
+    # FRT address-first entry: coordinates are internal only; preserve shared IDs.
+    source = html.read_text(encoding="utf-8")
+    source, toggles = re.subn(r'<button type="button" id="frt-manual-toggle"[^>]*>.*?</button>', '', source, count=1, flags=re.S)
+    source, panels = re.subn(r'<div id="frt-manual" hidden>.*?</div>', '''<div id="frt-manual" class="frt-address-entry">
+          <label for="frt-address" class="frt-address-label">或直接輸入地址</label>
+          <div class="frt-address-row"><input id="frt-address" type="search" autocomplete="off" enterkeyhint="search" placeholder="輸入縣市、道路及門牌" aria-describedby="frt-location-status"><button type="submit" id="frt-search-location">搜尋</button></div>
+          <div id="frt-address-candidates" aria-label="地址搜尋結果"></div>
+          <input id="frt-lat" type="hidden"><input id="frt-lon" type="hidden">
+          <p id="frt-location-label" hidden></p>
+          <a class="frt-address-source" href="https://lab-google.github.io/Address/" target="_blank" rel="noopener">地址資料來源</a>
+        </div>''', source, count=1, flags=re.S)
+    if toggles != 1 or panels != 1:
+        raise RuntimeError("FRT address entry contract changed")
+    html.write_text(source.replace("取得位置後，自動搜尋附近優惠","取得目前位置後自動搜尋附近優惠"), encoding="utf-8")
+    shutil.copy2(ROOT/"frt"/"address-search-v1.mjs", web/"frt-address-search-v1.mjs")
+    with (web/"style.css").open("a", encoding="utf-8") as style:
+        style.write(r"""
+html #frt-location-panel #frt-manual:not([hidden]){display:flex;flex:0 0 100%;flex-direction:column;align-items:stretch;width:min(100%,560px);max-width:100%;gap:7px;margin:8px auto 0}
+html #frt-manual .frt-address-label{display:block;text-align:center;font-size:14px;color:var(--swiss-muted)}
+html #frt-manual .frt-address-row{display:flex;width:100%;gap:8px;align-items:stretch}
+html #frt-manual #frt-address{flex:1 1 auto;width:0;min-width:0;border:1px solid var(--swiss-line);border-radius:8px;padding:10px 12px;font-size:16px!important;min-height:44px}
+html #frt-manual #frt-search-location{flex:0 0 auto;width:auto;min-width:64px;white-space:nowrap}
+#frt-address-candidates{display:flex;flex-direction:column;text-align:left;max-height:260px;overflow:auto}
+#frt-address-candidates:empty{display:none}
+#frt-address-candidates button{border:1px solid var(--swiss-line);border-bottom:0;background:#fff;color:var(--swiss-ink);padding:10px 12px;text-align:left;min-height:44px;overflow-wrap:anywhere}
+#frt-address-candidates button:last-child{border-bottom:1px solid var(--swiss-line)}
+#frt-address-candidates button:focus,#frt-address-candidates button:hover{background:#e8f5ec}
+#frt-location-label{margin:0;overflow-wrap:anywhere;font-size:14px;text-align:center}
+.frt-address-source{font-size:12px;text-align:center;color:var(--swiss-muted);text-decoration:underline}
+html #frt-location-panel .location-settings{grid-template-columns:repeat(2,minmax(0,1fr))}
 """)
     print("FRT shared FR web revision:",SHA)
 

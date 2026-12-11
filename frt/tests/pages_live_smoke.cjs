@@ -42,20 +42,13 @@ async function main(){
  try{
   await page.goto(BASE+'?smoke='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
   await page.evaluate(()=>{window.__frtNavigationSentinel='same-document';});
-  await page.locator('#frt-manual-toggle').click();
-  if(await page.locator('#frt-lat').evaluate(el=>document.activeElement===el))throw Error('Manual toggle must not force keyboard');
-  if(await page.locator('#frt-lat').inputValue()!==''||await page.locator('#frt-lon').inputValue()!=='')throw Error('Empty coordinates must not look prefilled');
-  for(const field of ['#frt-lat','#frt-lon']){
-    if(await page.locator(field).getAttribute('inputmode')!=='decimal')throw Error('Missing decimal keyboard '+field);
-    if(await page.locator(field).getAttribute('placeholder')!==null)throw Error('Coordinate inputs must have no placeholder '+field);
-  }
+  if(!await page.locator('#frt-address').isVisible())throw Error('Address field missing');
+  for(const field of ['#frt-lat','#frt-lon'])if(await page.locator(field).getAttribute('type')!=='hidden')throw Error('Coordinates must be internal');
   await page.locator('#frt-search-location').click();
-  if(await page.locator('#frt-lat').getAttribute('aria-invalid')!=='true')throw Error('Missing latitude validation');
-  await page.locator('#frt-lat').fill('25.033');
-  await page.locator('#frt-search-location').click();
-  if(await page.locator('#frt-lon').getAttribute('aria-invalid')!=='true')throw Error('Missing longitude validation');
+  if(await page.locator('#frt-address').getAttribute('aria-invalid')!=='true')throw Error('Missing address validation');
   if(!(await page.evaluate(()=>frtParseDecimal('２５．０３３')===25.033&&frtParseDecimal('121,5654')===121.5654&&Number.isNaN(frtParseDecimal(''))&&Number.isNaN(frtParseDecimal('25.1x')))))throw Error('Coordinate decimal parsing');
-  await page.locator('#frt-lon').fill('121.5654');
+  await page.context().grantPermissions(['geolocation']);
+  await page.context().setGeolocation({latitude:25.033,longitude:121.5654});
   const radius=page.locator('#frt-radius');
   if(await radius.getAttribute('max')!=='5')throw Error('Radius contract');
   if(process.env.CHECK_ROUTE_FALLBACK==='true'){
@@ -64,8 +57,7 @@ async function main(){
    if(await radius.inputValue()!=='5')throw Error('Radius input must clamp to 5 km');
   }
   await radius.fill('5');
-  await page.locator('#frt-search-location').click();
-  if(!(await page.locator('#frt-manual').isHidden()))throw Error('Successful manual search must collapse controls');
+  await page.locator('#frt-geolocate').click();
   await page.waitForFunction(()=>{const e=document.getElementById('stat-total-stores');return e&&/\d/.test(e.textContent)&&window.__FRT_SQL_RELEASE__?.generation;},null,{timeout:180000});
   if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Coordinate search reloaded the document');
   const actual=await page.evaluate(()=>window.__FRT_SQL_RELEASE__);
@@ -117,13 +109,12 @@ async function main(){
     Storage.prototype.setItem=function(...args){if(this===window.sessionStorage)throw new Error('session blocked');return originalSet.apply(this,args);};
   });
   await page.locator('#price-history-modal button').first().evaluate(()=>{if(typeof hidePriceHistoryModal==='function')hidePriceHistoryModal();});
-  await page.locator('#frt-manual-toggle').click();
-  await page.locator('#frt-lat').fill('25.034');
+  await page.context().setGeolocation({latitude:25.034,longitude:121.5654});
   const newOverview=page.waitForResponse(r=>{
     try{return r.url().includes('/rest/v1/rpc/frt_catalog_read_rpc')&&r.request().postDataJSON()?.method==='overview'&&r.request().postDataJSON()?.args?.[0]?.latitude===25.034&&r.ok();}
     catch{return false;}
   },{timeout:180000});
-  await page.locator('#frt-search-location').click();
+  await page.locator('#frt-geolocate').click();
   await newOverview;
   await page.waitForFunction(()=>document.getElementById('frt-load-status')?.textContent==='讀取完成',null,{timeout:180000});
   if(await page.evaluate(()=>window.__frtNavigationSentinel)!=='same-document')throw Error('Storage-blocked search reloaded document');
@@ -175,11 +166,10 @@ async function main(){
     });
     await backup.route('**/rest/v1/rpc/frt_catalog_route_rpc',route=>{blocked++;return route.abort('failed');});
     await backup.goto(BASE+'?route-fallback='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
-    await backup.locator('#frt-manual-toggle').click();
-    await backup.locator('#frt-lat').fill('25.033');
-    await backup.locator('#frt-lon').fill('121.5654');
+    await backup.context().grantPermissions(['geolocation']);
+    await backup.context().setGeolocation({latitude:25.033,longitude:121.5654});
     await backup.locator('#frt-radius').fill('5');
-    await backup.locator('#frt-search-location').click();
+    await backup.locator('#frt-geolocate').click();
     await backup.waitForFunction(()=>window.__FRT_SQL_RELEASE__?.route_recovery===true&&document.getElementById('frt-load-status')?.textContent==='讀取完成',null,{timeout:180000});
     await backup.locator('#btn-global-search').click();
     await backup.locator('#global-search-input').fill('雞');

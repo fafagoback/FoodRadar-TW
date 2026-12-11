@@ -40,7 +40,7 @@ function frtShowDataNotice(kind,error){
   const missing=/HTTP\s+404|metadata HTTP 404/i.test(String(error?.message||error||''));
   title.textContent=kind==='pending'||missing?'資料庫準備中，暫時無法查詢':'資料庫異常，暫時無法查詢';
   detail.textContent=kind==='pending'||missing
-    ?'商品資料尚未就緒，請稍後再試。您仍可設定並記住經緯度。'
+    ?'商品資料尚未就緒，請稍後再試。您仍可設定並記住搜尋位置。'
     :'目前無法讀取商品資料，請稍後再試或點選重新檢查資料。';
   box.classList.remove('hidden');
 }
@@ -74,12 +74,12 @@ function frtEndLoading(state,ok){
   const {button,label,status,seconds,controls}=state;
   const success=ok===true&&!window.__FR_LAST_LOAD_ERROR__;
   if(button){button.disabled=false;button.classList.remove('frt-refresh-running');button.removeAttribute('aria-busy');}
-  for(const [el,disabled] of controls)el.disabled=el.id==='frt-geolocate'?el.getAttribute('aria-busy')==='true':disabled;
+  for(const [el,disabled] of controls)el.disabled=['frt-geolocate','frt-search-location'].includes(el.id)?el.getAttribute('aria-busy')==='true':disabled;
   if(label)label.textContent='更新資料';
   if(status){
     status.classList.remove('frt-loading-text');
     const noStores=success&&Number(APP_STATE.stats?.total_monitored_stores)===0;
-    status.textContent=success?(noStores?'搜尋完成：此範圍內沒有收錄店家，請確認經緯度或調整搜尋半徑（最多 5 公里）。':'讀取完成'):'讀取失敗，請重試';
+    status.textContent=success?(noStores?'搜尋完成：此範圍內沒有收錄店家，請確認搜尋位置或調整搜尋半徑（最多 5 公里）。':'讀取完成'):'讀取失敗，請重試';
   }
   if(seconds)seconds.textContent='';
 }
@@ -106,12 +106,27 @@ function initFRTLocation(){
   const tabKey=prefix+'-location-tab-v1';
   const remember=document.getElementById('frt-remember-location');
   const manual=document.getElementById('frt-manual');
-  const toggle=document.getElementById('frt-manual-toggle');
-  function setManual(open){
-    manual.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
-    if(!open&&manual.contains(document.activeElement))document.activeElement.blur();
-  }
-  toggle.addEventListener('click',()=>setManual(manual.hidden));
+  const address=document.getElementById('frt-address');
+  const candidates=document.getElementById('frt-address-candidates');
+  const search=document.getElementById('frt-search-location');
+  const locationLabel=document.getElementById('frt-location-label');
+  let activeAddress='',addressSeq=0,addressTimer=null,addressModule=null;
+  const getAddressModule=()=>addressModule||(addressModule=import('./frt-address-search-v1.mjs').catch(e=>{addressModule=null;throw e;}));
+  function setManual(){manual.hidden=false;}
+  function cancelAddress(){addressSeq++;clearTimeout(addressTimer);candidates.replaceChildren();search.removeAttribute('aria-busy');search.disabled=Boolean(frtLoading);}
+  function showCandidates(items,choose){candidates.replaceChildren();for(const item of items){const b=document.createElement('button');b.type='button';b.textContent=item.address;b.addEventListener('click',()=>choose(item));candidates.append(b);}}
+  address.addEventListener('input',()=>{
+    cancelAddress();
+    if(pendingGeolocate)finishGeolocate(pendingGeolocate);
+    address.removeAttribute('aria-invalid');feedback('');
+    const seq=addressSeq,raw=address.value.trim();
+    if(raw.length<2||/\d+號(?:之\d+)?(?:\d+樓)?$/.test(raw))return;
+    addressTimer=setTimeout(async()=>{try{
+      const api=await getAddressModule(),items=await api.suggest(raw);
+      if(seq!==addressSeq)return;
+      showCandidates(items,item=>{cancelAddress();address.value=item.address;address.focus();feedback('請補上門牌號碼，再按搜尋。');});
+    }catch{if(seq===addressSeq)feedback('地址索引暫時無法讀取，可使用目前位置。');}},250);
+  });
   for(const field of [lat,lon,radius]){
     field.addEventListener('input',()=>{
       field.removeAttribute('aria-invalid');
@@ -124,12 +139,16 @@ function initFRTLocation(){
     lat.value=f.enabled?f.latitude:'';
     lon.value=f.enabled?f.longitude:'';
     radius.value=f.enabled?f.radiusKm:3;
+    address.value=activeAddress;
+    locationLabel.textContent=f.enabled?'目前搜尋位置：'+(activeAddress||'已設定的位置'):'';
+    locationLabel.hidden=!f.enabled;
+    candidates.replaceChildren();
     document.documentElement.classList.toggle('frt-location-ready',frtHasLocation()&&!window.FRT_DATA_PENDING);
     externalBrowserRequired=false;
     locate.innerHTML=locateDefaultMarkup;
     locate.removeAttribute('data-external-browser');
     feedback('');
-    for(const field of [lat,lon,radius])field.removeAttribute('aria-invalid');
+    for(const field of [lat,lon,radius,address])field.removeAttribute('aria-invalid');
     setManual(false);
   }
   const {saved,location}=prefix==='frt'?frtStartupLocation:frtReadStoredLocation(prefix);
@@ -138,11 +157,12 @@ function initFRTLocation(){
   let preference=null;
   try{preference=localStorage.getItem(rememberKey);}catch{}
   remember.checked=preference==='false'?false:true;
-  if(location)APP_STATE.locationFilter=location;
+  if(location){const {address:storedAddress,...point}=location;activeAddress=typeof storedAddress==='string'?storedAddress:'';APP_STATE.locationFilter=point;}
   function saveLocation(f){
-    try{sessionStorage.setItem(tabKey,JSON.stringify(f));}catch{}
+    const stored={...f,address:activeAddress};
+    try{sessionStorage.setItem(tabKey,JSON.stringify(stored));}catch{}
     try{
-      if(remember.checked)localStorage.setItem(key,JSON.stringify(f));
+      if(remember.checked)localStorage.setItem(key,JSON.stringify(stored));
       else localStorage.removeItem(key);
     }catch{}
   }
@@ -181,7 +201,7 @@ function initFRTLocation(){
     locate.disabled=false;
     return true;
   }
-  async function apply(next){
+  async function apply(next,label=''){
     if(!next.enabled||!frtValidLocation(next.latitude,next.longitude,next.radiusKm))return;
     if(changing||frtLoading||frtScopeRefresh){feedback('資料正在讀取，請於讀取完成後再搜尋。');return;}
     changing=true;
@@ -189,6 +209,7 @@ function initFRTLocation(){
     if(pendingGeolocate)finishGeolocate(pendingGeolocate);
     feedback('');
     if(form.contains(document.activeElement))document.activeElement.blur();
+    activeAddress=label;
     APP_STATE.locationFilter=next;
     saveLocation(next);
     sync();
@@ -196,16 +217,37 @@ function initFRTLocation(){
     catch(error){showDatabaseUnavailable(error);}
     finally{changing=false;}
   }
-  form.addEventListener('submit',e=>{
+  form.addEventListener('submit',async e=>{
     e.preventDefault();
-    const a=frtParseDecimal(lat.value),b=frtParseDecimal(lon.value),r=frtParseDecimal(radius.value);
-    if(!Number.isFinite(a)||Math.abs(a)>90){invalidField(lat,'請輸入有效緯度（-90 至 90）。');return;}
-    if(!Number.isFinite(b)||Math.abs(b)>180){invalidField(lon,'請輸入有效經度（-180 至 180）。');return;}
     if(!canLocateWithRadius())return;
-    apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
+    if(changing||frtLoading||frtScopeRefresh){feedback('資料正在讀取，請於讀取完成後再搜尋。');return;}
+    const raw=address.value.trim(),r=frtParseDecimal(radius.value);
+    cancelAddress();
+    if(pendingGeolocate)finishGeolocate(pendingGeolocate);
+    if(!raw){
+      if(frtHasLocation()&&!activeAddress){const f=APP_STATE.locationFilter;await apply({latitude:f.latitude,longitude:f.longitude,radiusKm:r,enabled:true});return;}
+      invalidField(address,'請輸入完整地址，或取得目前位置。');return;
+    }
+    const seq=addressSeq;
+    search.disabled=true;search.setAttribute('aria-busy','true');feedback('正在查詢地址…');
+    function select(point){
+      if(seq!==addressSeq)return;
+      const radiusKm=frtParseDecimal(radius.value);
+      if(!frtValidRadius(radiusKm)){canLocateWithRadius();return;}
+      cancelAddress();
+      apply({latitude:point.latitude,longitude:point.longitude,radiusKm,enabled:true},point.address);
+    }
+    try{
+      const api=await getAddressModule(),result=await api.lookup(raw);
+      if(seq!==addressSeq)return;
+      if(['matched','inferred'].includes(result.status)&&api.valid(result)){select(result);return;}
+      if(result.candidates.length){feedback('找到多個地址，請選擇正確門牌。');showCandidates(result.candidates,select);return;}
+      feedback(result.status==='coordinate_review'?'此門牌座標待複核，請改用目前位置或其他地址。':'查無可確認的門牌，請輸入完整地址或取得目前位置。');
+    }catch{if(seq===addressSeq)feedback('地址資料暫時無法讀取，請再試一次或取得目前位置。');}
+    finally{if(seq===addressSeq){search.removeAttribute('aria-busy');search.disabled=Boolean(frtLoading);}}
   });
   function invalidField(field,message){
-    for(const el of [lat,lon,radius])el.removeAttribute('aria-invalid');
+    for(const el of [lat,lon,radius,address])el.removeAttribute('aria-invalid');
     field.setAttribute('aria-invalid','true');
     if(field!==radius)setManual(true);
     feedback(message);
@@ -250,6 +292,7 @@ function initFRTLocation(){
     if(externalBrowserRequired){openExternalBrowser();return;}
     if(pendingGeolocate){feedback('定位中，請稍候。');return;}
     if(!canLocateWithRadius())return;
+    cancelAddress();
     function showFailure(code){
       if(inApp){showExternalBrowser();return;}
       setManual(true);
@@ -257,11 +300,11 @@ function initFRTLocation(){
         ?'請確認 iPhone 設定 → 隱私權與安全性 → 定位服務已開啟，Safari 網站允許定位，並於 Safari 網頁設定將位置設為「詢問」或「允許」。'
         :'請在瀏覽器網站設定允許位置存取，並確認裝置定位服務已開啟。';
       const messages={
-        1:'定位權限未開啟或遭拒絕（1）。'+permissionHint+' 再按「取得目前位置」。',
-        2:'手機暫時無法取得位置（2）。請確認定位服務已開啟、移至訊號較佳處後再試，或手動輸入經緯度。',
-        3:'定位逾時（3）。請再按「取得目前位置」，或手動輸入經緯度。',
+        1:'定位權限未開啟或遭拒絕（1）。'+permissionHint+' 再按「取得目前位置」，或直接輸入地址。',
+        2:'手機暫時無法取得位置（2）。請確認定位服務已開啟、移至訊號較佳處後再試，或直接輸入地址。',
+        3:'定位逾時（3）。請再按「取得目前位置」，或直接輸入地址。',
         4:'瀏覽器尚未回傳定位結果（4）。'+permissionHint+' 請再試一次。',
-        5:'瀏覽器回傳無效經緯度（5）。請重新定位或手動輸入。',
+        5:'瀏覽器回傳無效經緯度（5）。請重新定位或直接輸入地址。',
         6:'此頁面無法啟動定位（6）。請確認網站使用 HTTPS、瀏覽器支援定位及網站權限設定。'
       };
       feedback(messages[code]||messages[6]);
@@ -308,7 +351,7 @@ function initFRTLocation(){
         request.timer=setTimeout(()=>{
           if(!finishGeolocate(request))return;
           setManual(true);
-          feedback('已取得經緯度，但資料仍在讀取。請稍後按搜尋。');
+          feedback('已取得位置，但資料仍在讀取。請稍後重新定位。');
         },45000);
         searchWhenReady(a,b);
       },error=>fail(error?.code),{enableHighAccuracy:false,timeout:30000,maximumAge:30000});
