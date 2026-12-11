@@ -131,6 +131,12 @@ def main():
             else:
                 shutil.copy2(source, destination)
         shutil.copy2(ROOT / "frt/national_discovery.py", ROOT / "src/national_discovery.py")
+        # Retry transient application-level 502/503 on the same page; retain
+        # deterministic deep 500 handling and access rejection unchanged.
+        replace_file("src/catalog_complete.py", [
+            ("and str(failure.get(\"code\") or \"\") in (\"403\", \"500\", \"502\", \"503\")):", "and str(failure.get(\"code\") or \"\") == \"500\"):"),
+            ("                data, entries = _catalog_entries(body)\n                global_limiter.record_success()", "                if (isinstance(body, dict) and body.get(\"status\") == \"failure\"\n                        and isinstance(failure, dict)\n                        and str(failure.get(\"code\") or \"\") in (\"502\", \"503\")):\n                    raise ValueError(f\"Catalog application {failure.get('code')}\")\n                data, entries = _catalog_entries(body)\n                global_limiter.record_success()"),
+        ])
         # Diagnostic fields only; no extra crawler requests or task-pool writes.
         replace_file("src/raw_capture.py", [
             ("        for attempt in range(1, max_retries + 1):\n            catalog_started = False",
