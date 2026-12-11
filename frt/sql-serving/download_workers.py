@@ -13,6 +13,7 @@ sys.path[:0] = [str(ROOT/"src"), str(ROOT/"src/fr_db")]
 import requests
 from db_task_pool import DBTaskPool
 from pool_identity import identity
+from db_failure_policy import terminal_counts
 from fr_db.download_db_artifacts import Gate, list_artifacts, download_one
 
 
@@ -57,9 +58,8 @@ def main():
         raise ValueError("Invalid DB plan identity")
     pool = DBTaskPool(plan=plan)
     status = pool.status()
-    if status.get("completed") != expected or any(v for k,v in status.items() if k != "completed"):
-        raise RuntimeError("DB pool not fully committed")
-    sources = committed_sources(pool.artifact_digests(), origin, a.run_id, expected)
+    completed, _ = terminal_counts(status, expected)
+    sources = committed_sources(pool.artifact_digests(), origin, a.run_id, completed)
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
     a.output.mkdir(parents=True, exist_ok=True)
     gate, artifacts = Gate(), []

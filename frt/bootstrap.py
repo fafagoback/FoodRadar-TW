@@ -272,6 +272,15 @@ def main():
             ),
         ])
 
+        # FRT permits terminal DB failures within its 95% publish budget.
+        # Keep retry/reconciliation intact; DB16 validates the final terminal
+        # roster and preserves history for explicitly failed stores.
+        replace_file("src/runner_pool/recovery_plan.py", [
+            ('    if pool.phase=="db" and status.get("failed",0):\n'
+             '        raise RuntimeError("Unresolved DB store failures; keep existing website")\n',
+             ''),
+        ])
+
         # Shared FR runner transport is used unchanged. No project-specific remote pool adapter.
         replace_file("src/export_static_snapshots.py", [
             ("hub-google/UberEat", settings["hf_repo_id"]),

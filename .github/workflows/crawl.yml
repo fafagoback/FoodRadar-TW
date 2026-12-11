@@ -1185,7 +1185,7 @@ jobs:
 
   db_merge:
     name: DB 16｜驗收、合併、直接發布 SB
-    needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
+    needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator, ingest]
     if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'resume_db16' || inputs.mode == 'resume_sql' || inputs.mode == 'resume_native')) || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
     concurrency:
       group: foodradar-database-publisher
@@ -1305,10 +1305,13 @@ jobs:
 
           status=DBTaskPool(plan=plan).status()
           print("DB16_RESUME_POOL_STATUS="+json.dumps(status),flush=True)
-          if (not isinstance(status,dict) or status.get("completed")!=expected
-                  or any(type(n) is not int or n<0 for n in status.values())
-                  or sum(status.values())!=expected):
-              raise SystemExit("Pool is not fully committed; refusing partial publication")
+          if (not isinstance(status,dict) or not status.get("completed")
+                  or any(k not in ("completed","failed","pending","running","retry","local_done")
+                         or type(n) is not int or n<0 for k,n in status.items())
+                  or sum(status.values())!=expected
+                  or any(status.get(k,0) for k in ("pending","running","retry","local_done"))
+                  or status.get("failed",0)*100>expected*5):
+              raise SystemExit("Pool is not terminal or DB failure rate exceeds 5%; refusing publication")
           PY
       - name: 依已提交工作池名冊下載實際成果（15 並行）
         if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}
@@ -1317,8 +1320,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ inputs.mode == 'resume_db16' && inputs.source_run_id || github.run_id }}
         run: python frt/sql-serving/download_workers.py --run-id "$SOURCE" --output data/db-artifacts
-      - name: 平行驗證及直接合併店家 State（不重算價格、不建立 SQLite）
+      - name: 平行驗證及直接合併店家 State（失敗店家保留歷史、不重算成功店家）
         if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}
+        env:
+          FRT_FALLBACK_HISTORY_RUN: ${{ needs.db_plan.outputs.history_run_id || '' }}
+          FRT_FALLBACK_RAW_RUN: ${{ needs.ingest.outputs.raw_run_id || '' }}
         run: python frt/sql-serving/direct_db16.py
       - name: 已驗證 State 獨立提交 HF（不依賴 SB 或 SQL 建置）
         if: ${{ inputs.mode != 'resume_sql' && inputs.mode != 'resume_native' }}

@@ -19,6 +19,7 @@ import zstandard as zstd
 from compact_checkpoint import KINDS, OMITTED
 from db_16 import artifact_registry
 from db_task_pool import DBTaskPool
+from db_failure_policy import terminal_counts, terminal_registry, build_fallback, FALLBACK_ARTIFACT
 from pool_identity import identity
 from price_retention import retention_cutoff
 from release_policy import require_failure_budget
@@ -139,7 +140,7 @@ def scan_artifact(path, expected, cutoff, selected):
     return source, frames, counts, by_batch, sc, pc, tokens, keys, prepared
 
 
-def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORKERS):
+def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORKERS, fallback=None, failures=()):
     if not 1 <= workers <= 15:
         raise ValueError("Invalid DB16 parallelism")
     started = time.monotonic()
@@ -153,8 +154,19 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
             raise ValueError("Invalid or duplicate committed DB registry")
         expected.add(sid)
         groups[meta["artifact"]][sid] = meta["sha256"]
-    if expected != set(plan["weights"]) or len(expected) != plan["stores"]:
-        raise ValueError("Committed DB registry differs from plan")
+    fallback = fallback or {}
+    failed_ids = {row["store_uuid"] for row in failures}
+    if (len(failed_ids) != len(failures) or failed_ids != set(fallback)
+            or any(row["status"] != "failed" for row in failures)
+            or expected & failed_ids
+            or expected | failed_ids != set(plan["weights"])
+            or len(expected) + len(failed_ids) != plan["stores"]):
+        raise ValueError("Committed and quarantined DB roster differs from plan")
+    require_failure_budget(len(failed_ids), plan["stores"])
+    committed_count = len(expected)
+    if fallback:
+        groups[FALLBACK_ARTIFACT] = fallback
+        expected.update(failed_ids)
     cutoff = retention_cutoff(datetime.fromisoformat(plan["retention_at"]))
     selected = plan["selected_batches"]
     output.mkdir(parents=True, exist_ok=False)
@@ -273,6 +285,8 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
     (sd/"stores.index.json.zst").write_bytes(encoder.compress(json.dumps(
         {"format": FORMAT, "stores": index}, separators=(",", ":")).encode()))
     report = {**dict(counts), "verified_tasks": verified, "artifacts": len(names),
+              "committed_tasks": committed_count, "failed_tasks": len(failed_ids),
+              "quarantined_stores": [{"store_uuid": row["store_uuid"], "reason": (row.get("result") or {}).get("reason", "unknown")} for row in failures],
               "state_pack_bytes": cursor, "working_sqlite_bytes": 0,
               "validation_workers": workers, "merge_workers": DOWNLOAD_WORKERS,
               "run_seconds": round(time.monotonic()-started, 3)}
@@ -303,10 +317,14 @@ def main():
         raise ValueError("DB16 source identity mismatch")
     pool = DBTaskPool(plan=plan)
     status = pool.status()
-    if status.get("completed") != plan["stores"] or any(v for k,v in status.items() if k != "completed"):
-        raise RuntimeError("DB16 pool not fully committed")
-    rows = artifact_registry(a.artifacts, pool, plan)
-    merge_verified(a.artifacts, rows, a.output, plan)
+    _, failed = terminal_counts(status, plan["stores"])
+    if failed:
+        rows, failures = terminal_registry(pool, plan, status)
+        fallback = build_fallback(a.artifacts, plan, failures)
+        merge_verified(a.artifacts, rows, a.output, plan, fallback=fallback, failures=failures)
+    else:
+        rows = artifact_registry(a.artifacts, pool, plan)
+        merge_verified(a.artifacts, rows, a.output, plan)
 
 
 if __name__ == "__main__":
