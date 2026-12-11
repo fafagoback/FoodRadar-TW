@@ -1,0 +1,73 @@
+name: Experiment - Google Maps browser endpoints
+on:
+  push:
+    branches:
+      - experiment/google-geocoding-20261211
+    paths:
+      - .github/workflows/experiment-google-map-endpoints.yml
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Install browser test runner
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund --save-exact playwright@1.57.0
+          npx playwright install chromium
+      - name: Observe public Maps search and test normal cross-origin reads
+        run: |
+          cd "$RUNNER_TEMP"
+          node <<'JS'
+          const {chromium}=require('playwright');
+          const address='臺北市信義區信義路五段7號';
+          const q=encodeURIComponent(address);
+          (async()=>{
+            const browser=await chromium.launch();
+            try {
+              const ctx=await browser.newContext({locale:'zh-TW'});
+              const maps=await ctx.newPage();
+              const endpoints=new Map();
+              maps.on('response',res=>{
+                try{
+                  const u=new URL(res.url());
+                  if(!/(^|\.)google\.(com|com\.tw)$/.test(u.hostname))return;
+                  if(!/\/maps\/(preview\/|rpc\/|search|place|\$rpc)|\/search$/.test(u.pathname))return;
+                  const req=res.request();
+                  if(req.method()!=='GET')return;
+                  const key=u.origin+u.pathname;
+                  if(!endpoints.has(key)){
+                    endpoints.set(key,res.url());
+                    console.log('OBSERVED '+JSON.stringify({path:key,status:res.status(),type:req.resourceType(),cors:res.headers()['access-control-allow-origin']||null}));
+                  }
+                }catch(e){}
+              });
+              try{
+                await maps.goto('https://www.google.com/maps/search/?api=1&query='+q,{waitUntil:'domcontentloaded',timeout:25000});
+                await maps.waitForTimeout(6000);
+                console.log('MAP_PAGE '+JSON.stringify({title:await maps.title(),path:new URL(maps.url()).pathname,hasCoordinates:/!3d-?[0-9.]+!4d-?[0-9.]+/.test(maps.url())}));
+              }catch(e){console.log('MAP_NAV_ERROR '+String(e));}
+              const frt=await ctx.newPage();
+              await frt.route('https://frt-browser-test.invalid/',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>Cross-origin test</title>'}));
+              await frt.goto('https://frt-browser-test.invalid/');
+              const tests=[['Maps URL','https://www.google.com/maps/search/?api=1&query='+q],['Google map search','https://www.google.com/search?gl=tw&hl=zh-TW&tbm=map&q='+q],['Maps public search','https://www.google.com/maps/search/'+q]];
+              for(const [key,url] of endpoints){
+                if(/\/preview\/|\/rpc\/|\/\$rpc/.test(key)&&tests.length<7)tests.push([key,url]);
+              }
+              const results=await frt.evaluate(async tests=>{
+                return await Promise.all(tests.map(async ([name,url])=>{
+                  const start=performance.now();
+                  try{
+                    const r=await fetch(url,{mode:'cors',credentials:'omit',signal:AbortSignal.timeout(15000)});
+                    const body=await r.text();
+                    return {name,status:r.status,type:r.type,length:body.length,coordinatePattern:/!3d-?[0-9.]+!4d-?[0-9.]+/.test(body),elapsedMs:Math.round(performance.now()-start)};
+                  }catch(e){return {name,error:String(e),elapsedMs:Math.round(performance.now()-start)};}
+                }));
+              },tests);
+              for(const r of results)console.log('DIRECT_RESULT '+JSON.stringify(r));
+              console.log('OBSERVED_COUNT '+endpoints.size);
+            }finally{await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
