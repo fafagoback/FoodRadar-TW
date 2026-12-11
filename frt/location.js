@@ -57,7 +57,7 @@ function frtBeginLoading(){
   const state={controls,button,label,status,seconds,timer:null};
   frtLoading=state;
   if(button){button.disabled=true;button.classList.add('frt-refresh-running');button.setAttribute('aria-busy','true');}
-  for(const [el] of controls)el.disabled=true;
+  for(const [el] of controls)if(el.id!=='frt-geolocate')el.disabled=true;
   if(status){status.textContent='讀取中';status.classList.add('frt-loading-text');}
   const tick=()=>{
     const elapsed=Math.floor((performance.now()-started)/1000);
@@ -98,6 +98,9 @@ function initFRTLocation(){
   const locateDefaultMarkup=locate.innerHTML;
   const externalMessage='此介面無法取得定位，請使用外部瀏覽器';
   let externalBrowserRequired=false;
+  const ua=navigator.userAgent||'';
+  const inApp=/\bLine\/|FBAN|FBAV|FB_IAB|FB4A|Messenger|Instagram|;\s*wv\b/i.test(ua);
+  const appleMobile=/iPhone|iPad|iPod/i.test(ua)||(/Macintosh/i.test(ua)&&navigator.maxTouchPoints>1);
   const prefix=window.UBER_RADAR_CONFIG?.SINGLE_POINT?'fr':'frt';
   const key=prefix+'-location-v1';
   const tabKey=prefix+'-location-tab-v1';
@@ -175,7 +178,7 @@ function initFRTLocation(){
     clearTimeout(request.timer);
     clearTimeout(request.waitTimer);
     locate.removeAttribute('aria-busy');
-    locate.disabled=Boolean(frtLoading);
+    locate.disabled=false;
     return true;
   }
   async function apply(next){
@@ -245,19 +248,35 @@ function initFRTLocation(){
   }
   locate.addEventListener('click',()=>{
     if(externalBrowserRequired){openExternalBrowser();return;}
-    if(pendingGeolocate||changing||frtLoading){feedback('資料正在讀取或定位中，請稍候。');return;}
+    if(pendingGeolocate){feedback('定位中，請稍候。');return;}
     if(!canLocateWithRadius())return;
+    function showFailure(code){
+      if(inApp){showExternalBrowser();return;}
+      setManual(true);
+      const permissionHint=appleMobile
+        ?'請確認 iPhone 設定 → 隱私權與安全性 → 定位服務已開啟，Safari 網站允許定位，並於 Safari 網頁設定將位置設為「詢問」或「允許」。'
+        :'請在瀏覽器網站設定允許位置存取，並確認裝置定位服務已開啟。';
+      const messages={
+        1:'定位權限未開啟或遭拒絕（1）。'+permissionHint+' 再按「取得目前位置」。',
+        2:'手機暫時無法取得位置（2）。請確認定位服務已開啟、移至訊號較佳處後再試，或手動輸入經緯度。',
+        3:'定位逾時（3）。請再按「取得目前位置」，或手動輸入經緯度。',
+        4:'瀏覽器尚未回傳定位結果（4）。'+permissionHint+' 請再試一次。',
+        5:'瀏覽器回傳無效經緯度（5）。請重新定位或手動輸入。',
+        6:'此頁面無法啟動定位（6）。請確認網站使用 HTTPS、瀏覽器支援定位及網站權限設定。'
+      };
+      feedback(messages[code]||messages[6]);
+    }
     if(window.isSecureContext===false||!navigator.geolocation){
-      showExternalBrowser();return;
+      showFailure(6);return;
     }
     const request={timer:null,waitTimer:null,located:false};
     pendingGeolocate=request;
     locate.disabled=true;
     locate.setAttribute('aria-busy','true');
     feedback('正在取得目前位置，如出現定位權限視窗請選擇允許。');
-    function fail(){
+    function fail(code){
       if(request.located||!finishGeolocate(request))return;
-      showExternalBrowser();
+      showFailure(code);
     }
     function searchWhenReady(a,b){
       if(pendingGeolocate!==request)return;
@@ -274,14 +293,14 @@ function initFRTLocation(){
       apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
     }
     // One request per click; a watchdog covers WebViews that never call back.
-    request.timer=setTimeout(fail,20000);
+    request.timer=setTimeout(()=>fail(4),90000);
     try{
       navigator.geolocation.getCurrentPosition(position=>{
         if(pendingGeolocate!==request||request.located)return;
         const coords=position?.coords;
         const a=Number.isFinite(coords?.latitude)?Number(coords.latitude.toFixed(6)):NaN;
         const b=Number.isFinite(coords?.longitude)?Number(coords.longitude.toFixed(6)):NaN;
-        if(!Number.isFinite(a)||Math.abs(a)>90||!Number.isFinite(b)||Math.abs(b)>180){fail();return;}
+        if(!Number.isFinite(a)||Math.abs(a)>90||!Number.isFinite(b)||Math.abs(b)>180){fail(5);return;}
         request.located=true;
         lat.value=String(a);lon.value=String(b);
         lat.removeAttribute('aria-invalid');lon.removeAttribute('aria-invalid');
@@ -292,7 +311,7 @@ function initFRTLocation(){
           feedback('已取得經緯度，但資料仍在讀取。請稍後按搜尋。');
         },45000);
         searchWhenReady(a,b);
-      },fail,{enableHighAccuracy:false,timeout:12000,maximumAge:0});
-    }catch{fail();}
+      },error=>fail(error?.code),{enableHighAccuracy:false,timeout:30000,maximumAge:30000});
+    }catch{fail(6);}
   });
 }
