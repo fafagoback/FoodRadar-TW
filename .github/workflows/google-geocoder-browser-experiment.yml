@@ -10,10 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Install browser driver
-        run: npm install --no-save playwright-core
-      - name: Probe live Google responses
-        shell: bash
+      - run: npm install --no-save playwright-core
+      - name: Probe public Maps interfaces in normal browser
         run: |
           node <<'NODE'
           const {chromium}=require('playwright-core');
@@ -23,37 +21,47 @@ jobs:
             await new Promise(r=>server.listen(8765,'127.0.0.1',r));
             const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
             try{
-              const page=await browser.newPage();
-              page.on('console',m=>{if(m.type()==='error')console.log('browser console:',m.text());});
-              await page.goto('http://127.0.0.1:8765');
-              for(const address of ['台北市信義區信義路五段7號','台北市中正區忠孝西路一段49號']){
-                const url='https://www.google.com/search?gl=tw&hl=zh-TW&tbm=map&q='+encodeURIComponent(address);
-                console.log('ADDRESS',address);
-                try{
-                  const r=await fetch(url,{signal:AbortSignal.timeout(12000),headers:{'User-Agent':'Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36','Origin':'http://127.0.0.1:8765'}});
-                  const body=await r.text();
-                  const maps=body.match(/"https:\/\/www\.google\.com\/maps[^"]*"/g)||[];
-                  console.log('server',JSON.stringify({status:r.status,contentType:r.headers.get('content-type'),acao:r.headers.get('access-control-allow-origin'),length:body.length,finalURL:r.url,firstMap:maps[0]?.slice(0,500)||null,pairs:[...new Set(maps.flatMap(x=>x.match(/!3d-?\d+(?:\.\d+)?!4d-?\d+(?:\.\d+)?/g)||[]))].slice(0,5)}));
-                }catch(e){console.log('server error',String(e));}
-                const result=await page.evaluate(async url=>{
-                  const out={};
-                  await Promise.all(['cors','no-cors'].map(async mode=>{
-                    try{const r=await fetch(url,{mode,signal:AbortSignal.timeout(10000)});out[mode]={status:r.status,type:r.type,length:(await r.text()).length,url:r.url};}catch(e){out[mode]={error:String(e)};}
-                  }));
-                  out.jsonp=await new Promise(resolve=>{
-                    const s=document.createElement('script');let done=false;
-                    const end=x=>{if(done)return;done=true;s.remove();delete window.frtProbe;resolve(x);};
-                    window.frtProbe=x=>end({callback:true,type:typeof x});
-                    s.onerror=()=>end({callback:false,error:'script error'});
-                    s.onload=()=>end({callback:false,error:'loaded without callback'});
-                    s.src=url+'&callback=frtProbe';document.head.append(s);setTimeout(()=>end({callback:false,error:'timeout'}),8000);
-                  });
+              const p=await browser.newPage();
+              await p.goto('http://127.0.0.1:8765');
+              const q=encodeURIComponent('台北市信義區信義路五段7號');
+              const targets={
+                embed:'https://www.google.com/maps?q='+q+'&output=embed',
+                embedV1:'https://www.google.com/maps/embed/v1/place?q='+q,
+                mapsURL:'https://www.google.com/maps/search/?api=1&query='+q,
+                mapsSearch:'https://www.google.com/maps/search/'+q,
+                webSearch:'https://www.google.com/search?q='+q,
+                geocode:'https://maps.googleapis.com/maps/api/geocode/json?address='+q
+              };
+              console.log('FETCH_RESULTS',JSON.stringify(await p.evaluate(async targets=>Object.fromEntries(await Promise.all(Object.entries(targets).map(async ([k,url])=>{
+                try{const r=await fetch(url,{signal:AbortSignal.timeout(12000)});const t=await r.text();let summary=null;try{const j=JSON.parse(t);summary={status:j.status,error:j.error_message,results:j.results?.length};}catch{}return [k,{status:r.status,type:r.type,length:t.length,summary}];}
+                catch(e){return [k,{error:String(e)}];}
+              }))),targets)));
+              const frameResponses=[];
+              p.on('response',r=>{if(r.request().isNavigationRequest())frameResponses.push({url:r.url().slice(0,300),status:r.status()});});
+              for(const key of ['embed','embedV1']){
+                const result=await p.evaluate(async ({url,key})=>{
+                  const frame=document.createElement('iframe');
+                  frame.width=600;frame.height=450;
+                  const messages=[];
+                  const listener=e=>{if(e.source===frame.contentWindow)messages.push({origin:e.origin,type:typeof e.data,preview:typeof e.data==='string'?e.data.slice(0,150):Object.keys(e.data||{}).slice(0,10)});};
+                  window.addEventListener('message',listener);
+                  frame.src=url;document.body.append(frame);
+                  await new Promise(r=>setTimeout(r,8000));
+                  const out={key,messages};
+                  try{out.location=frame.contentWindow.location.href;}catch(e){out.locationError=e.name;}
+                  try{out.documentReadable=!!frame.contentWindow.document.body;}catch(e){out.documentError=e.name;}
+                  window.removeEventListener('message',listener);frame.remove();
                   return out;
-                },url);
-                console.log('browser results',JSON.stringify(result));
+                },{url:targets[key],key});
+                console.log('FRAME_RESULT',JSON.stringify(result));
               }
-              const url='https://www.google.com/maps/search/?api=1&query='+encodeURIComponent('台北市信義區信義路五段7號');
-              const p=await browser.newPage();try{await p.goto(url,{waitUntil:'domcontentloaded',timeout:15000});console.log('maps navigation',p.url());}catch(e){console.log('maps navigation error',String(e));}
+              console.log('FRAME_HTTP',JSON.stringify(frameResponses));
+              const popup=await p.evaluate(async url=>{
+                const w=window.open(url,'frt-map-probe');if(!w)return {blocked:true};
+                await new Promise(r=>setTimeout(r,7000));
+                let result={};try{result.url=w.location.href;}catch(e){result.locationError=e.name;}w.close();return result;
+              },targets.mapsURL);
+              console.log('POPUP_RESULT',JSON.stringify(popup));
             }finally{await browser.close();server.close();}
           })().catch(e=>{console.error(e);process.exit(1);});
           NODE
