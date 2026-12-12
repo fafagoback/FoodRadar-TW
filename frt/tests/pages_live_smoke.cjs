@@ -6,6 +6,8 @@ const GENERATION=String(process.env.EXPECTED_GENERATION||'').trim();
 const DIR=process.env.SCREENSHOT_DIR||'screenshots';
 const COMMIT=process.env.EXPECTED_COMMIT||'';
 const ROUTED=process.env.EXPECTED_ROUTED==='true';
+// A data-only handoff must work with the already deployed release UI.
+const DATA_ONLY=ROUTED&&!COMMIT;
 const PROJECT=process.env.EXPECTED_PROJECT||'';
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitForVersion(){
@@ -42,11 +44,13 @@ async function main(){
  try{
   await page.goto(BASE+'?smoke='+Date.now(),{waitUntil:'domcontentloaded',timeout:60000});
   await page.evaluate(()=>{window.__frtNavigationSentinel='same-document';});
-  if(!await page.locator('#frt-address').isVisible())throw Error('Address field missing');
+  if(!DATA_ONLY){
+   if(!await page.locator('#frt-address').isVisible())throw Error('Address field missing');
   for(const field of ['#frt-lat','#frt-lon'])if(await page.locator(field).getAttribute('type')!=='hidden')throw Error('Coordinates must be internal');
   await page.locator('#frt-search-location').click();
   if(await page.locator('#frt-address').getAttribute('aria-invalid')!=='true')throw Error('Missing address validation');
   if(!(await page.evaluate(()=>frtParseDecimal('２５．０３３')===25.033&&frtParseDecimal('121,5654')===121.5654&&Number.isNaN(frtParseDecimal(''))&&Number.isNaN(frtParseDecimal('25.1x')))))throw Error('Coordinate decimal parsing');
+  }
   await page.context().grantPermissions(['geolocation']);
   await page.context().setGeolocation({latitude:25.033,longitude:121.5654});
   const radius=page.locator('#frt-radius');
@@ -102,6 +106,7 @@ async function main(){
   }
   if(hf.length||edge.length)throw Error('Browser unexpectedly read HF or Edge Function');
   if(!products)throw Error('No visible real products');
+  if(!DATA_ONLY){
   // Block both session reads and writes while keeping the document open.
   await page.evaluate(()=>{
     const originalGet=Storage.prototype.getItem,originalSet=Storage.prototype.setItem;
@@ -152,6 +157,7 @@ async function main(){
     if(await gps.evaluate(()=>window.__gpsCalls.length)!==5)throw Error('GPS retry limit exceeded');
     console.log('FRT_GPS_CALLBACK_ACCEPTANCE=PASS');
   }finally{await gps.close();}
+  }
   let routeFallback=null;
   // Real deployed website and actual SB data, with only the route endpoint
   // blocked in an isolated browser. No mocked SQL responses or database writes.
@@ -183,7 +189,7 @@ async function main(){
    }catch(error){await backup.screenshot({path:DIR+'/route-fallback-failed.png',fullPage:true}).catch(()=>{});throw error;}
    finally{await backup.close();}
   }
-  const report={status:'PASS',url:BASE,batch:EXPECTED,generation:GENERATION,version,visible_products:products,observed,hf,errors,routeFallback,localDiscounts};
+  const report={status:'PASS',data_only:DATA_ONLY,url:BASE,batch:EXPECTED,generation:GENERATION,version,visible_products:products,observed,hf,errors,routeFallback,localDiscounts};
   await fs.writeFile(DIR+'/report.json',JSON.stringify(report,null,2));
   console.log('FRT_REAL_PAGES_BROWSER_ACCEPTANCE='+JSON.stringify(report));
  }catch(error){await page.screenshot({path:DIR+'/failed.png',fullPage:true}).catch(()=>{});await fs.writeFile(DIR+'/report.json',JSON.stringify({status:'FAIL',url:BASE,error:String(error),observed,hf,errors},null,2));throw error;}
