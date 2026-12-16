@@ -1,0 +1,150 @@
+name: FRT isolated catalog API experiments
+on:
+  push:
+    branches: [experiment/catalog-api-call-reduction]
+    paths: ['.github/workflows/experiment-catalog-api.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      FOODRADAR_CATALOG_429_RETRIES: '1'
+      FOODRADAR_STORE_RETRIES: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -r requirements-experiment.txt || pip install requests huggingface_hub zstandard
+          python frt/bootstrap.py
+          pip install -r requirements-crawl.txt
+      - name: Compare real native responses
+        shell: bash
+        run: |
+          mkdir -p experiment-results
+          cat > /tmp/experiment.py <<'PY'
+          import sys, os, json, time, hashlib, tempfile, traceback
+          from pathlib import Path
+          sys.path.insert(0,str(Path.cwd()/'src'))
+          cfg=json.loads(Path('config.json').read_text())
+          # Experimental source changes exist only in this runner checkout.
+          p=Path('src/catalog_complete.py')
+          s=p.read_text()
+          a='''        body, data, n, relative = None, None, 0, None'''
+          b='''        if os.getenv("FRT_EXPERIMENT") == "larger_page" and offset != DEEP_OFFSET_BOUNDARY:
+                      payload["pagingInfo"].update({"pageSize": 100, "limit": 100})
+                  if os.getenv("FRT_EXPERIMENT") == "unpaged" and offset != DEEP_OFFSET_BOUNDARY:
+                      payload["pagingInfo"]["enabled"] = False
+                  body, data, n, relative = None, None, 0, None'''
+          assert s.count(a)==1
+          s=s.replace(a,b)
+          a='''            for (index, section), (records, bodies, mode, children) in zip(
+                              pairs, assisted_map(walk, pairs)):
+                          add(index, section, records, bodies, mode, children)'''
+          b='''            grouped = {}
+                      if os.getenv("FRT_EXPERIMENT") == "grouped":
+                          # Prior complete single-page categories only; keep native large/unknown path.
+                          prior = set(json.loads(os.getenv("FRT_GROUP_ELIGIBLE","[]")))
+                          eligible = [pair for pair in pairs if pair[1] in prior]
+                          for i in range(0,len(eligible),4):
+                              chunk = eligible[i:i+4]
+                              if len(chunk)>1:
+                                  grouped.update(try_group(chunk))
+                      for index, section in pairs:
+                          records, bodies, mode, children = grouped.get(section) or walk(index, section)
+                          add(index, section, records, bodies, mode, children)'''
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          from menu_core import global_limiter,convert_api_data_to_schema,canonical_store_uuid
+          from feed_core import scan_single_point
+          from raw_capture import fetch_store_raw
+          from catalog_complete import merge_catalog_pages
+          from distributed_crawl import latest_raw_workload_weights
+          global_limiter.stop_on_access_rejection=True
+          results=[]
+          out=Path('experiment-results/results.json')
+          def record(x):
+              results.append(x)
+              out.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+              print('EXPERIMENT_RESULT='+json.dumps(x,ensure_ascii=False),flush=True)
+          def stop():
+              stat=global_limiter.snapshot()
+              return stat['rate_limit_events']>0 or stat['access_stopped']
+          weights=latest_raw_workload_weights(cfg)
+          point=min(cfg['discovery_points'],key=lambda p:(p['latitude']-25.0478)**2+(p['longitude']-121.5318)**2)
+          with tempfile.TemporaryDirectory() as td:
+              _,found,pages=scan_single_point(point,max_pages=0,raw_dir=Path(td))
+          if stop(): raise RuntimeError('Rate/access limit during discovery; stop experiment')
+          unique={}
+          for item in found:
+              sid=canonical_store_uuid(item['store_uuid'],item['store_url'])
+              unique[sid]={**item,'store_uuid':sid}
+          stores=sorted(unique.values(),key=lambda i:weights.get(i['store_uuid'],0),reverse=True)
+          known=[i for i in stores if i['store_uuid'] in weights]
+          large=known[:2]
+          small=next((i for i in reversed(known) if i not in large),None)
+          selected=large+([small] if small else [])
+          if not selected: raise RuntimeError('No historical matched stores at sampled coordinate')
+          record({'kind':'sample','feed_pages':pages,'discovered':len(stores),'point':point['id'],'stores':[{'uuid':i['store_uuid'],'name':i.get('name'),'historical_weight':weights[i['store_uuid']]} for i in selected]})
+          def canonical(root,res,store):
+              native=json.loads((root/res['response_path']).read_text())['data']
+              paths=list(dict.fromkeys(x['path'] for x in res.get('catalog_responses',[])))
+              raw=[json.loads((root/x).read_text()) for x in paths]
+              merged=merge_catalog_pages(native,raw) if raw else native
+              schema=convert_api_data_to_schema(merged,store['store_url'],store.get('name',''))
+              # Full FRT item projection, ignoring only menu section ordering.
+              rows={}
+              for section in schema['hasMenu']['hasMenuSection']:
+                  for item in section['hasMenuItem']:
+                      sid=str(item.get('identifier'))
+                      rows.setdefault(sid,set()).add(json.dumps([section['name'],item],sort_keys=True,ensure_ascii=False))
+              return rows
+          def capture(store,mode,eligible=()):
+              os.environ['FRT_EXPERIMENT']=mode
+              os.environ['FRT_GROUP_ELIGIBLE']=json.dumps(list(eligible))
+              before=global_limiter.snapshot()
+              start=time.monotonic()
+              with tempfile.TemporaryDirectory() as td:
+                  root=Path(td)
+                  res=fetch_store_raw(store,root,max_retries=1)
+                  after=global_limiter.snapshot()
+                  summary={'kind':'capture','name':store.get('name'),'uuid':store['store_uuid'],'mode':mode,'calls':after['requests']-before['requests'],'seconds':round(time.monotonic()-start,2),'success':res.get('success') is True and res.get('catalog_complete') is True and not res.get('inactive'),'error':res.get('error'),'sections':res.get('catalog_section_count'),'rate_limits':after['rate_limit_events']-before['rate_limit_events']}
+                  if not summary['success']:
+                      record(summary);return None,None,summary
+                  try: rows=canonical(root,res,store)
+                  except Exception as exc:
+                      summary.update(success=False,error=str(exc));record(summary);return None,None,summary
+                  summary['sku_count']=len(rows)
+                  summary['projection_sha256']=hashlib.sha256(json.dumps({k:sorted(v) for k,v in rows.items()},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+                  summary['grouped_scopes']=sum(x.get('mode')=='grouped_terminal' for x in res.get('catalog_section_reports',[]))
+                  record(summary)
+                  return rows,res,summary
+          for store in selected:
+              if stop(): break
+              base,br,bs=capture(store,'baseline')
+              if base is None or stop(): continue
+              eligible=[x['section_uuid'] for x in br.get('catalog_section_reports',[]) if x.get('section_uuid') and x.get('pages')==1 and not x.get('subsections')]
+              for mode in ['larger_page','unpaged','grouped']:
+                  if stop(): break
+                  if mode=='grouped' and len(eligible)<2:
+                      record({'kind':'skip','name':store.get('name'),'mode':mode,'reason':'fewer than two eligible terminal categories'});continue
+                  try:
+                      alt,ar,cs=capture(store,mode,eligible)
+                  except Exception as exc:
+                      record({'kind':'error','name':store.get('name'),'mode':mode,'error':str(exc)});continue
+                  if alt is not None:
+                      missing=set(base)-set(alt);extra=set(alt)-set(base)
+                      changed=sum(base[k]!=alt[k] for k in base.keys() & alt.keys())
+                      record({'kind':'comparison','name':store.get('name'),'mode':mode,'baseline_calls':bs['calls'],'candidate_calls':cs['calls'],'missing_skus':len(missing),'extra_skus':len(extra),'changed_item_projections':changed,'exact_match':not missing and not extra and not changed,'calls_saved':bs['calls']-cs['calls']})
+          record({'kind':'end','rate_limiter':global_limiter.snapshot(),'stopped_for_rate_or_access_limit':stop()})
+          PY
+          python -u /tmp/experiment.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: catalog-api-experiment
+          path: experiment-results/

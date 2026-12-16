@@ -1,0 +1,106 @@
+name: FRT observe public storefront request format
+on:
+  push:
+    branches: [experiment/catalog-api-call-reduction]
+    paths: ['.github/workflows/experiment-native-browser.yml']
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python frt/bootstrap.py
+          pip -q install requests playwright
+          python -m playwright install chromium
+      - name: Observe actual browser API calls and loaded public scripts
+        run: |
+          mkdir -p browser-results
+          PYTHONPATH=src python -u - <<'PY'
+          import json,tempfile,re
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from feed_core import scan_single_point,extract_stores_from_feed
+          from menu_core import global_limiter
+          from playwright.sync_api import sync_playwright
+          cfg=json.loads(Path('config.json').read_text())
+          point=min(cfg['discovery_points'],key=lambda p:(p['latitude']-25.0478)**2+(p['longitude']-121.5318)**2)
+          report=[]
+          def emit(row):
+              report.append(row)
+              Path('browser-results/report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+              print('BROWSER_RESULT='+json.dumps(row,ensure_ascii=False),flush=True)
+          with tempfile.TemporaryDirectory() as td:
+              root=Path(td)
+              try:scan_single_point(point,max_pages=1,raw_dir=root)
+              except RuntimeError as e:
+                  if 'truncated at max_pages=1' not in str(e):raise
+              if global_limiter.snapshot()['rate_limit_events']:raise SystemExit('Rate limited; stop')
+              found=extract_stores_from_feed(json.loads(next(root.glob('*status-200.body')).read_text())['data']['feedItems'])
+          item=next(i for i in found if any(w in str(i.get('name')) for w in ('全聯','屈臣氏','家樂福')) and i.get('store_url'))
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              ctx=browser.new_context(locale='zh-TW',geolocation={'latitude':point['latitude'],'longitude':point['longitude']},permissions=['geolocation'])
+              page=ctx.new_page()
+              state={'blocked':False,'catalog_requests':0,'titles':[]}
+              scripts=[]
+              def on_request(req):
+                  if not any(x in req.url for x in ('/api/getCatalogPresentationV2','/api/getStoreV1')):return
+                  try:payload=req.post_data_json or {}
+                  except Exception:payload={}
+                  if '/api/getCatalogPresentationV2' in req.url:state['catalog_requests']+=1
+                  emit({'type':'native_request','api':urlsplit(req.url).path,'body_keys':sorted(payload),'storeFilters':payload.get('storeFilters'),'pagingInfo':payload.get('pagingInfo'),'source':payload.get('source')})
+              def on_response(resp):
+                  if resp.request.resource_type=='document' or '/api/' in resp.url:
+                      if resp.status in (401,403,429):
+                          state['blocked']=True
+                          emit({'type':'restriction','path':urlsplit(resp.url).path,'status':resp.status})
+                  if resp.request.resource_type=='script' and resp.status==200 and len(scripts)<35:scripts.append(resp)
+                  if '/api/getStoreV1' in resp.url and resp.status==200:
+                      try:
+                          data=resp.json().get('data') or {}
+                          for x in data.get('sections') or []:
+                              if isinstance(x,dict):
+                                  t=x.get('title') or x.get('name')
+                                  if isinstance(t,dict):t=t.get('text')
+                                  if isinstance(t,str) and t:state['titles'].append(t)
+                          state['titles'].extend(k for k in (data.get('aisles') or {}) if isinstance(k,str) and k)
+                      except Exception:pass
+              page.on('request',on_request);page.on('response',on_response)
+              emit({'type':'store','name':item['name'],'url':item['store_url']})
+              try:
+                  response=page.goto(item['store_url'],wait_until='domcontentloaded',timeout=25000)
+                  emit({'type':'navigation','status':response.status if response else None,'title':page.title()})
+                  if not state['blocked']:page.wait_for_timeout(3500)
+                  if not state['blocked']:
+                      for t in list(dict.fromkeys(state['titles']))[:12]:
+                          loc=page.get_by_text(t,exact=True).first
+                          if loc.is_visible():
+                              loc.click(timeout=2000);page.wait_for_timeout(2000)
+                              if state['blocked'] or state['catalog_requests']>=3:break
+                  # Inspect only JS already loaded by this unmodified public page.
+                  matches=0
+                  if not state['blocked']:
+                      for resp in scripts:
+                          try:
+                              js=resp.text()
+                              if len(js)>5000000:continue
+                              for token in ('getCatalogPresentationV2','subsectionUuids','sectionUuids','pagingInfo'):
+                                  for match in list(re.finditer(token,js))[:3]:
+                                      if matches>=30:break
+                                      snippet=js[max(0,match.start()-160):match.end()+180]
+                                      emit({'type':'public_js','script':urlsplit(resp.url).path,'token':token,'context':snippet})
+                                      matches+=1
+                          except Exception:pass
+                  emit({'type':'summary','catalog_requests':state['catalog_requests'],'visible_category_candidates':len(set(state['titles'])),'script_matches':matches,'blocked':state['blocked']})
+              finally:
+                  page.screenshot(path='browser-results/storefront.png')
+                  browser.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-browser-audit
+          path: browser-results/

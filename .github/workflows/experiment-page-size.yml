@@ -1,0 +1,87 @@
+name: FRT quick page-size probe
+on:
+  push:
+    branches: [experiment/catalog-api-call-reduction]
+    paths: ['.github/workflows/experiment-page-size.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python frt/bootstrap.py
+          pip -q install requests
+      - name: Compare first catalog page only
+        run: |
+          mkdir -p probe-results
+          PYTHONPATH=src python -u - <<'PY'
+          import json,copy,time,tempfile
+          from pathlib import Path
+          from menu_core import attach_delivery_location,canonical_store_uuid,global_limiter
+          from feed_core import scan_single_point,extract_stores_from_feed
+          from catalog_complete import _catalog_entries,_item_count,_catalog_skus,CATALOG_API
+          import requests
+          cfg=json.loads(Path('config.json').read_text())
+          point=min(cfg['discovery_points'],key=lambda p:(p['latitude']-25.0478)**2+(p['longitude']-121.5318)**2)
+          result=[]
+          def record(row):
+              result.append(row)
+              Path('probe-results/report.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+              print('PAGE_SIZE_PROBE='+json.dumps(row,ensure_ascii=False),flush=True)
+          with tempfile.TemporaryDirectory() as td:
+              root=Path(td)
+              try: scan_single_point(point,max_pages=1,raw_dir=root)
+              except RuntimeError as e:
+                  if 'truncated at max_pages=1' not in str(e): raise
+              files=list(root.glob('*status-200.body'))
+              if not files: raise RuntimeError('No native feed')
+              found=extract_stores_from_feed(json.loads(files[-1].read_text())['data']['feedItems'])
+          if global_limiter.snapshot()['rate_limit_events']: raise RuntimeError('Rate limit during feed; stop')
+          unique={}
+          for item in found:
+              sid=canonical_store_uuid(item['store_uuid'],item['store_url'])
+              if not sid: continue
+              item.update(store_uuid=sid,discovered_points=[{'point_id':point['id'],'lat':point['latitude'],'lon':point['longitude'],'county':point['county']}])
+              unique[sid]=item
+          words=('全聯','屈臣氏','7-ELEVEN','7-11','統一超商','全家','家樂福','超市','超商','量販','美廉社','康是美')
+          stores=sorted(unique.values(),key=lambda i:not any(w.lower() in str(i.get('name','')).lower() for w in words))
+          headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36','Accept':'*/*','Accept-Language':'zh-TW,zh;q=0.9,en-US;q=0.8','x-csrf-token':'x','Content-Type':'application/json'}
+          def probe(session,item,label,paging):
+              payload={'sortAndFilters':None,'storeFilters':{'storeUuid':item['store_uuid'],'sectionUuids':None,'subsectionUuids':None},'pagingInfo':paging,'source':'NV_L2_CATALOG'}
+              global_limiter.wait()
+              resp=session.post(CATALOG_API,json=payload,headers=headers,timeout=12)
+              row={'store':item.get('name'),'mode':label,'http':resp.status_code,'bytes':len(resp.content)}
+              try:
+                  body=resp.json()
+                  row['native_status']=body.get('status')
+                  row['native_code']=(body.get('data') or {}).get('code')
+                  if resp.status_code in (401,403,429) or str(row['native_code']) in ('401','403','429'):
+                      record(row);raise SystemExit('Rate/access limit; stop without retry')
+                  data,entries=_catalog_entries(body)
+                  row.update(items=_item_count(entries),unique_skus=len(_catalog_skus([body])),paging=data['pagingInfo'])
+              except (ValueError,TypeError,AttributeError) as e: row['error']=str(e)
+              record(row)
+              return row
+          tested=0
+          for item in stores[:6]:
+              with requests.Session() as session:
+                  if not attach_delivery_location(session,item):continue
+                  base=probe(session,item,'baseline',{'enabled':True,'offset':0})
+                  if not base.get('paging',{}).get('hasMore') or not base.get('items'):continue
+                  probe(session,item,'pageSize100',{'enabled':True,'offset':0,'pageSize':100})
+                  probe(session,item,'limit100',{'enabled':True,'offset':0,'limit':100})
+                  probe(session,item,'combined100',{'enabled':True,'offset':0,'pageSize':100,'limit':100})
+                  probe(session,item,'pagingDisabled',{'enabled':False,'offset':0})
+                  tested+=1
+                  if tested>=2:break
+          record({'completed':True,'eligible_stores_tested':tested})
+          if not tested:raise RuntimeError('No multi-page store found in sample')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: page-size-probe
+          path: probe-results/

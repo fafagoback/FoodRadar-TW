@@ -1,0 +1,126 @@
+name: FRT grouped category quick verification
+on:
+  push:
+    branches: [experiment/catalog-api-call-reduction]
+    paths: ['.github/workflows/experiment-grouped-scopes.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python frt/bootstrap.py
+          pip -q install requests
+      - name: Compare separately captured and grouped native scopes
+        run: |
+          mkdir -p group-results
+          PYTHONPATH=src python -u - <<'PY'
+          import json,tempfile,hashlib,requests
+          from pathlib import Path
+          from menu_core import attach_delivery_location,canonical_store_uuid,global_limiter
+          from feed_core import scan_single_point,extract_stores_from_feed
+          from catalog_complete import _catalog_entries,_section_ids,_subsections_for,_native_subsections_from_catalog,CATALOG_API
+          cfg=json.loads(Path('config.json').read_text())
+          point=min(cfg['discovery_points'],key=lambda p:(p['latitude']-25.0478)**2+(p['longitude']-121.5318)**2)
+          results=[]
+          def emit(row):
+              results.append(row)
+              Path('group-results/report.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))
+              print('GROUP_RESULT='+json.dumps(row,ensure_ascii=False),flush=True)
+          with tempfile.TemporaryDirectory() as td:
+              root=Path(td)
+              try: scan_single_point(point,max_pages=1,raw_dir=root)
+              except RuntimeError as e:
+                  if 'truncated at max_pages=1' not in str(e): raise
+              if global_limiter.snapshot()['rate_limit_events']: raise SystemExit('Rate limited; stop')
+              found=extract_stores_from_feed(json.loads(next(root.glob('*status-200.body')).read_text())['data']['feedItems'])
+          unique={}
+          for item in found:
+              sid=canonical_store_uuid(item['store_uuid'],item['store_url'])
+              if sid: unique[sid]={**item,'store_uuid':sid,'discovered_points':[{'point_id':point['id'],'lat':point['latitude'],'lon':point['longitude'],'county':point['county']}]}
+          stores=[i for i in unique.values() if any(w in str(i.get('name')) for w in ('屈臣氏','全聯','家樂福','全家','統一超商','7-ELEVEN'))][:3]
+          headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36','Accept':'*/*','Accept-Language':'zh-TW,zh;q=0.9,en-US;q=0.8','x-csrf-token':'x','Content-Type':'application/json'}
+          calls=0
+          def post(session,url,payload):
+              global calls
+              if calls>=100: raise SystemExit('Sample request budget reached')
+              global_limiter.wait();calls+=1
+              response=session.post(url,json=payload,headers=headers,timeout=12)
+              try: body=response.json()
+              except ValueError: body={}
+              code=str((body.get('data') or {}).get('code')) if isinstance(body.get('data'),dict) else ''
+              if response.status_code in (401,403,429) or code in ('401','403','429'):
+                  emit({'stop':'rate/access restriction','status':response.status_code,'code':code,'calls':calls});raise SystemExit('Stop on restriction')
+              response.raise_for_status()
+              return body
+          def read(session,store,kind,ids,offset=0):
+              filters={'storeUuid':store['store_uuid'],'sectionUuids':None,'subsectionUuids':None}
+              filters[kind]=ids
+              body=post(session,CATALOG_API,{'sortAndFilters':None,'storeFilters':filters,'pagingInfo':{'enabled':True,'offset':offset},'source':'NV_L2_CATALOG'})
+              data,groups=_catalog_entries(body)
+              return body,data['pagingInfo'],groups
+          def projection(groups):
+              items={}
+              for g in groups:
+                  standard=(g.get('payload') or {}).get('standardItemsPayload') or {}
+                  for item in standard.get('catalogItems') or []:
+                      sid=item.get('uuid') or item.get('itemUuid') or item.get('id')
+                      if not sid: raise ValueError('Missing SKU identity')
+                      # Compare native item fields and category identity, not count alone.
+                      row=[g.get('catalogSectionUUID') or g.get('sectionUuid'),g.get('subsectionUuid'),standard.get('title'),item]
+                      items.setdefault(sid,set()).add(json.dumps(row,sort_keys=True,ensure_ascii=False))
+              return items
+          def union(rows):
+              out={}
+              for row in rows:
+                  for k,v in row.items():out.setdefault(k,set()).update(v)
+              return out
+          def compare(session,store,kind,candidates):
+              terminal=[]
+              for sid in list(dict.fromkeys(candidates))[:8]:
+                  try:
+                      _,p,g=read(session,store,kind,[sid])
+                      q=projection(g)
+                      if q and p['hasMore'] is False:terminal.append((sid,q))
+                  except (ValueError,requests.RequestException) as e:emit({'store':store.get('name'),'kind':kind,'error':str(e)})
+                  if len(terminal)>=4:break
+              for size in (2,4):
+                  if len(terminal)<size:continue
+                  picked=terminal[:size]
+                  base=union([v for _,v in picked])
+                  start=calls
+                  try:
+                      _,p,g=read(session,store,kind,[sid for sid,_ in picked])
+                      actual=projection(g)
+                      missing=set(base)-set(actual);extra=set(actual)-set(base)
+                      changed=sum(base[k]!=actual[k] for k in base.keys() & actual.keys())
+                      emit({'store':store.get('name'),'kind':kind,'scopes':size,'separate_calls':size,'grouped_calls':calls-start,'baseline_skus':len(base),'grouped_skus':len(actual),'missing':len(missing),'extra':len(extra),'changed_native_items_or_categories':changed,'hasMore':p['hasMore'],'exact_match':not missing and not extra and not changed and p['hasMore'] is False})
+                  except (ValueError,requests.RequestException) as e:emit({'store':store.get('name'),'kind':kind,'scopes':size,'error':str(e)})
+              emit({'store':store.get('name'),'kind':kind,'eligible_terminal_scopes':len(terminal)})
+          for store in stores:
+              with requests.Session() as s:
+                  if not attach_delivery_location(s,store):continue
+                  native=post(s,'https://www.ubereats.com/api/getStoreV1',{'storeUuid':store['store_uuid'],'sfNuggetCount':24})['data']
+                  parents=_section_ids(native)
+                  children=[]
+                  for parent in parents:children.extend(_subsections_for(native,parent))
+                  # Obtain real child identifiers from observed parent pages, never guess them.
+                  for parent in parents[:3]:
+                      try:
+                          body,_,_=read(s,store,'sectionUuids',[parent])
+                          children.extend(_native_subsections_from_catalog([body],parent))
+                      except (ValueError,requests.RequestException):pass
+                  emit({'store':store.get('name'),'native_parents':len(parents),'native_children_found':len(set(children))})
+                  compare(s,store,'sectionUuids',parents)
+                  compare(s,store,'subsectionUuids',children)
+          emit({'completed':True,'sample_stores':len(stores),'requests':calls})
+          if not stores:raise RuntimeError('No eligible store in first feed page')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grouped-scope-probe
+          path: group-results/
