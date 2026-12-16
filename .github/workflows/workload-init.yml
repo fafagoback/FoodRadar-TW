@@ -1,0 +1,55 @@
+name: FRT workload initialization
+on:
+  push:
+    branches: [feat/frt-three-batches]
+    paths: ['.github/workflows/workload-init.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  initialize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python frt/bootstrap.py
+          python -m pip install -q -r requirements-crawl.txt
+          gh run download 49746110437 -n fr-runner-pool-crawl-a1-w0-seed -D audit-results
+          gh run download 49746110437 -n foodradar-shared-feed-a3b08673d02d92bc -D audit-results/discovery
+          gh run download 49746110437 -n fr-current-raw-metadata -D audit-results/metadata
+          echo 'd87b60c3196d7638cbad8732521d8a8fadeb7735d8d8d4706ba9dba9eaa871d5  audit-results/pool.sqlite' | sha256sum -c
+          echo '1a02bb94298b3175b656888d1eb021015d39e60999ca2bdb93e189bc21577be1  audit-results/metadata/manifest.json' | sha256sum -c
+          PYTHONPATH=src python - <<'PY'
+          from frt_workload import *
+          from discovery_evidence import read_manifest, manifest_digest
+          import sqlite3
+          cfg=json.loads(Path('config.json').read_bytes())
+          base=Path("audit-results")
+          path=base/"discovery/discovery.json"
+          assert manifest_digest(path)==json.loads((base/"metadata/delivery-identity.json").read_bytes())["discovery_sha256"]
+          seed=dict(sqlite3.connect(base/"pool.sqlite").execute('SELECT sid,priority FROM tasks'))
+          rows={sid:dict(workload_weight=w) for sid,w in seed.items()}
+          raw=json.loads((base/"metadata/manifest.json").read_bytes())
+          feed=read_manifest(path)
+          assert set(seed)=={r["store_uuid"] for r in raw["stores"]}=={r["store_uuid"] for r in feed["stores"]}
+          seen(rows,feed["stores"],raw["discovery_started_at"])
+          print(observe(rows,raw["stores"],raw["batch_id"],cfg["large_store_weight_threshold"]))
+          assert len(rows)==53241 and len(freeze(rows,"2026-12-17",cfg["large_store_weight_threshold"])["large"])==3109
+          Path("verified.zst").write_bytes(pack(rows))
+          PY
+      - name: Save verified initial index only
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          PYTHONPATH=src python - <<'PY'
+          from frt_workload import *
+          ledger=Ledger(json.loads(Path('config.json').read_bytes()))
+          rows=unpack(Path("verified.zst").read_bytes())
+          if not ledger.api.file_exists(ledger.repo,INDEX,repo_type='dataset',revision=ledger.rev):
+              ledger.commit({INDEX:rows})
+          ledger.refresh()
+          assert ledger.load()==rows
+          print("Verified",len(rows))
+          PY

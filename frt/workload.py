@@ -64,8 +64,11 @@ def observe(rows, stores, batch, threshold):
         for key in ("store_url", "crawl_elapsed_ms", "crawl_api_requests", "catalog_section_count"):
             if s.get(key) is not None:
                 row[key] = s[key]
-        row["product_count"] = s.get("catalog_unique_skus")
-        row["catalog_page_count"] = len(s.get("catalog_responses") or [])
+        if s.get("catalog_unique_skus") is not None:
+            row["product_count"] = s["catalog_unique_skus"]
+            row["product_batch"] = batch
+        if s.get("catalog_responses") is not None:
+            row["catalog_page_count"] = len(s["catalog_responses"])
         if state != "complete" or not any(s.get(k) for k in (
                 "crawl_elapsed_ms", "crawl_api_requests", "catalog_responses", "catalog_section_count")):
             counts["retained"] += 1
@@ -112,7 +115,7 @@ def export(rows, output, threshold):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     fields = ["store_uuid", "name", "store_url", "store_lat", "store_lon", "workload_weight",
-              "is_large_store", "product_count", "catalog_section_count", "catalog_page_count",
+              "is_large_store", "product_count", "product_batch", "catalog_section_count", "catalog_page_count",
               "crawl_api_requests", "crawl_elapsed_ms", "capture_status", "source_batch",
               "last_seen_at", "last_success_at", "last_observation_at", "attempt_batch"]
     ordered = sorted(rows, key=lambda sid: (-rows[sid].get("workload_weight", 400), sid))
@@ -214,9 +217,13 @@ class Ledger:
         else:
             seen(rows, discovered.values(), schedule["started_at"])
             counts = observe(rows, stores, batch, self.threshold)
+            counts["requests"] = sum(s.get("crawl_api_requests") or 0 for s in stores)
+            counts["observed_products"] = sum(s.get("catalog_unique_skus") or 0 for s in stores)
+            counts["unknown_product_counts"] = sum(s.get("catalog_unique_skus") is None for s in stores)
             report = dict(schedule=schedule, counts=counts, finished_at=datetime.now(TW).isoformat(),
                           results={s["store_uuid"]: status(s) for s in stores})
             self.commit({INDEX: rows, key: report})
         summary("### 工作量更新\n" + json.dumps(report["counts"]))
+        (Path("data")/"workload-report.json").write_bytes(json.dumps(report).encode())
         export(rows, "data/workload", self.threshold)
 
