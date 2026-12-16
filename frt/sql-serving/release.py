@@ -1,4 +1,5 @@
 """01/DB16: build static geo-grid shards directly from verified worker State (zero Supabase / zero SQL spool)."""
+import time
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from datetime import datetime
 from pathlib import Path
@@ -93,7 +94,9 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
             tmp_path = Path(tmp)
             native_dir = tmp_path / "native"
             proj_dir = tmp_path / "projection"
-            report = build_native(state, native_dir, roster)
+            start = time.monotonic()
+            report = build_native(state, native_dir, roster, static=True)
+            native_end = time.monotonic()
             del roster
             print("FRT_NATIVE_BUILD_COMPLETE", report["counts"]["stores"], report["counts"]["searchable_links"], flush=True)
             if report["batch"] != plan["batch_id"] or report["counts"]["stores"] != expected_stores:
@@ -102,7 +105,14 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
             state = None
 
             run_projection(native_dir, proj_dir)
+            projection_end = time.monotonic()
             summary = build_from_native(native_dir, proj_dir, shards_out)
+            timing = {"native": native_end-start, "projection": projection_end-native_end,
+                      "shards": time.monotonic()-projection_end}
+            print("FRT_STATIC_SECONDS=" + json.dumps(timing), flush=True)
+            if os.getenv("GITHUB_STEP_SUMMARY"):
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as out:
+                    print("DB16 各階段耗時（秒）", {k:round(v,2) for k,v in timing.items()}, file=out)
 
         batch = draft["batch_id"]
         sha = summary["sha256"]

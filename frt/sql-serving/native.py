@@ -234,11 +234,30 @@ def direct_uuids(values):
     return b''.join(values)
 
 
-def build_native(collection,directory,roster,*,legacy_compressed=False):
+def static_column(values, *, allow_split_ex=False):
+    # Transient columns are immediately decoded by build_shards. Avoid serializing
+    # several candidate compression formats per column just to pick a winner.
+    if not values:
+        return [0, values]
+    first = values[0]
+    if type(first) in (int, str, bytes, type(None)):
+        if all(type(v) is type(first) and v == first for v in values):
+            return [1, first]
+        if len(values) > 12 and values.count(first) * 8 >= len(values) * 7:
+            return [4, [first, [[i,v] for i,v in enumerate(values)
+                                if type(v) is not type(first) or v != first]]]
+    if all(type(v) is int and 0 <= v <= 255 for v in values):
+        return [5, bytes(values)]
+    return [0, values]
+
+
+def build_native(collection,directory,roster,*,legacy_compressed=False,static=False):
+    if static and legacy_compressed:
+        raise ValueError("Static projection requires the direct codec")
     source,store_rows=(load_direct_source(collection) if isinstance(collection,StateCollection) else load_serving_source(collection))
     enc=zstd.ZstdCompressor(level=22,write_content_size=True) if legacy_compressed else RawMessagePack()
     pools=_build_token_pools(source)
-    chunks,history,sc,hc,shared_uuids,descs,c1,c2,active=_pack_v3_records(source,pools,store_sort_key=geographic_key)
+    chunks,history,sc,hc,shared_uuids,descs,c1,c2,active=_pack_v3_records(source,pools,store_sort_key=geographic_key, static_columns=static_column if static else None)
     search_writer=None
     if legacy_compressed:
         indexes,searchable=build_frontend_blocks(source,pools,active,sc,hc,enc,roster,roster["source"])

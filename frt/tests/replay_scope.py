@@ -44,7 +44,7 @@ assert sets["morning"] | sets["noon"] == set(seed)
 del feed
 raw=json.loads((base/"metadata/manifest.json").read_bytes())
 assert set(seed)=={s["store_uuid"] for s in raw["stores"]}
-seen(rows,found,raw["discovery_started_at"])
+seen(rows,found.values(),raw["discovery_started_at"])
 export(rows,base/"before",threshold)
 print(observe(rows,raw["stores"],raw["batch_id"],threshold))
 export(rows,base/"after",threshold)

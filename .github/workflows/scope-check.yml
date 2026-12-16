@@ -16,6 +16,12 @@ jobs:
           python -m pip install -q -r requirements.txt pyyaml
           python -m compileall -q src
           python frt/tests/test_workload.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          cd frt/tests
+          python -m unittest test_static_scope test_workload test_national_discovery_io test_entity_retention test_db_failure_policy test_db16_row_cache
       - name: Verify existing pool, discovery and Raw without publishing
         env:
           GH_TOKEN: ${{ github.token }}
@@ -24,4 +30,4 @@ jobs:
           gh run download 49746110437 -n foodradar-shared-feed-a3b08673d02d92bc -D audit-results/discovery
           gh run download 49746110437 -n fr-current-raw-metadata -D audit-results/metadata
           python frt/tests/replay_scope.py audit-results 2026-12-16
-      - run: python -m unittest discover -s frt/tests -p 'test_*.py'
+

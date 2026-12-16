@@ -22,8 +22,6 @@ from direct_db16 import merge_verified
 from direct_state import StateCollection, ServingCache, load_serving_source
 from fr_db.compact_web_adapter import load_serving_source as old_source
 from native import build_native, TRANSIENT_FORMAT, SqlStoreWriter
-from sql_native_layout import transform
-from publish import prepare,rows_for
 from state_pack import encode_shop
 from test_packed_updates import document
 from verified_prices import quote_from_native_item
@@ -79,6 +77,8 @@ def fixture(root,ids=IDS,preprocessed=False):
 
 class DirectDB16Tests(unittest.TestCase):
     def test_state_and_serving_parity(self):
+        from sql_native_layout import transform
+        from publish import prepare,rows_for
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             plan,registry=fixture(root/"artifacts")
@@ -219,6 +219,7 @@ class DirectDB16Tests(unittest.TestCase):
                 self.assertEqual(original[k],distributed[k],k)
 
     def test_worker_preprocessing_exact_v3_parity_and_corruption(self):
+        from sql_native_layout import transform
         from compact_web_v2 import _build_token_pools
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -257,6 +258,7 @@ class DirectDB16Tests(unittest.TestCase):
                 merge_verified(root/'prepared',prepared_registry,root/'bad',plan,workers=2)
 
     def test_serving_cache_reads_verified_frame_once_and_falls_back(self):
+        from sql_native_layout import transform
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -338,6 +340,7 @@ class DirectDB16Tests(unittest.TestCase):
             pool.finalize_batch.assert_called_once()
 
     def test_shared_uuid_across_shop_chunks(self):
+        from sql_native_layout import transform
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             ids=[str(uuid.UUID(int=i+1,version=4)) for i in range(120)]
