@@ -1,0 +1,51 @@
+name: FRT actual 429 history audit - zero external requests
+on:
+  push:
+    branches:
+      - experiment/429-natural-audit-20261214
+    paths:
+      - .github/workflows/natural-429-audit.yml
+      - frt/natural_429_log_audit.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download original FRT API response logs via GitHub Actions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p 429-audit
+          curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 90 \
+            -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' \
+            'https://api.github.com/repos/fafagoback/FoodRadar-TW/actions/jobs/150590804435/logs' \
+            -o 429-audit/production_worker_20261212.log
+          curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 90 \
+            -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' \
+            'https://api.github.com/repos/fafagoback/FoodRadar-TW/actions/jobs/151375749782/logs' \
+            -o 429-audit/rate_test_20261214.log
+          test -s 429-audit/production_worker_20261212.log
+          test -s 429-audit/rate_test_20261214.log
+      - name: Compile and audit real 429 events, classify limitations
+        run: |
+          python3 -m py_compile frt/natural_429_log_audit.py
+          python3 frt/natural_429_log_audit.py
+      - name: Upload timestamped evidence CSV and audit JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: historical-429-evidence
+          path: |
+            429-audit/historical_429_intervals.csv
+            429-audit/historical_429_audit.json
+          retention-days: 7
+          if-no-files-found: warn
