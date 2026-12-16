@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {resolveFRTScope} from '../sql-serving/scope.mjs';
+const geos=new Map([[1,[1,0,0,true]],[2,[2,0,8,true]],[3,[3,0,8,true]],[4,[4,0,8,true]],[5,[5,0,8,false]]]);
+const points=[[10,0,0],[11,0,1],[12,0,2],[12,0,2],[13,0,8]];
+const m=new Map([[10,[2,2,2,3,4,5]],[11,[3,4,5]],[12,[4,5]],[13,[2,3]]]);
+const dist=(a,b,c,d)=>Math.hypot(a-c,b-d);
+const loc={enabled:true,latitude:0,longitude:0,radiusKm:5};
+assert.deepEqual([...resolveFRTScope(geos,points,m,loc,dist).ids],[1,4]);
+assert.deepEqual([...resolveFRTScope(geos,points,m,{...loc,radiusKm:1},dist).ids],[1]);
+assert.throws(()=>resolveFRTScope(geos,points,m,{...loc,radiusKm:6},dist));
+console.log('FRT 3-point scope regression PASS');
