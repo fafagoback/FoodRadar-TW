@@ -1,0 +1,52 @@
+name: FRT 429 natural recovery real API observer (normal cadence)
+on:
+  push:
+    branches:
+      - experiment/429-live-baseline-observer-20261214
+    paths:
+      - .github/workflows/429-live-natural-observation.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: frt-429-normal-cadence-observer
+  cancel-in-progress: false
+jobs:
+  observe:
+    name: Real API 429 observation at existing crawler cadence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load shared FR core pinned by FRT
+        run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install crawl dependencies
+        run: pip install -r requirements-crawl.txt
+      - name: Load actual discovery roster
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-worker-roster-5ae09c1017dd4a51
+          run-id: '49170084227'
+          github-token: ${{ github.token }}
+          path: experiment-roster
+      - name: Observe actual API and respect rate-limit denial without rate-limit induction
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -m py_compile frt/catalog_speed_experiment.py frt/live_429_recovery_observer.py
+          python3 -u frt/live_429_recovery_observer.py
+      - name: Save real API event timestamps and cooldown evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-429-observation
+          path: |
+            live-429-observation.json
+            429-evidence-normal-*.json
+            429-evidence-recovery.json
+          if-no-files-found: warn
+          retention-days: 7

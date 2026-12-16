@@ -1,0 +1,167 @@
+name: FRT extended natural 429 recovery observation
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/cooldown-natural-extended.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: frt-extended-cooldown-observation
+  cancel-in-progress: false
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load pinned shared FR core
+        run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install crawl dependencies
+        run: pip install -r requirements-crawl.txt
+      - name: Download actual FRT discovery roster
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-worker-roster-5ae09c1017dd4a51
+          run-id: '49170084227'
+          github-token: ${{ github.token }}
+          path: experiment-roster
+      - name: Extended real API observation at normal speed, respect retry-after
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -m py_compile frt/catalog_speed_experiment.py
+          python3 -u - <<'PY'
+          import datetime
+          import email.utils
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import time
+          
+          repo = pathlib.Path.cwd()
+          result_file = repo / "experiment-results.json"
+          summary_file = repo / "natural-cooldown-summary.json"
+          report = {
+              "mode": "extended_natural_rate_observation",
+              "production_crawler_modified": False,
+              "target_requests_per_second": 4,
+              "max_normal_windows": 6,
+              "normal_windows": [],
+              "cooldown_seconds": None,
+              "results": [],
+              "outcome": "unfinished"
+          }
+          
+          def retry_seconds(raw):
+              if not raw:
+                  return 0.0
+              try:
+                  return max(0.0, float(raw))
+              except (ValueError, TypeError):
+                  try:
+                      d = email.utils.parsedate_to_datetime(raw)
+                      if d.tzinfo is None:
+                          d = d.replace(tzinfo=datetime.timezone.utc)
+                      return max(0.0, (d - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+                  except (TypeError, ValueError, OverflowError):
+                      return 0.0
+          
+          def phase(rate, title):
+              result_file.unlink(missing_ok=True)
+              code = subprocess.run(
+                  [sys.executable, "frt/catalog_speed_experiment.py"],
+                  env={**os.environ, "FRT_PHASE_RATE": str(rate)},
+                  check=False,
+              ).returncode
+              if not result_file.exists():
+                  raise RuntimeError("No phase report from real API run")
+              dest = repo / ("cooldown-" + title + ".json")
+              result_file.rename(dest)
+              data = json.loads(dest.read_text())
+              return code, data
+          
+          try:
+              for i in range(1, 7):
+                  rc, data = phase(4, f"normal-{i:02d}")
+                  counts = {}
+                  for e in data.get("events", []):
+                      code = str(e.get("code", "unfinished"))
+                      counts[code] = counts.get(code, 0) + 1
+                  report["normal_windows"].append({
+                      "window": i,
+                      "requests": len(data.get("events", [])),
+                      "statuses": counts,
+                      "stop_reason": data.get("stop_reason"),
+                  })
+                  refusals = [e for e in data.get("events", []) if str(e.get("code")) in ("401", "403", "429")]
+                  if any(str(e.get("code")) in ("401", "403") for e in refusals):
+                      report["outcome"] = "stopped_401_403"
+                      break
+                  if rc or data.get("stop_reason") == "three_consecutive_service_or_transport_errors":
+                      report["outcome"] = "stopped_on_error"
+                      break
+                  throttled = [e for e in refusals if str(e.get("code")) == "429"]
+                  if not throttled:
+                      continue
+                  last = max(throttled, key=lambda e: e["response_t"])
+                  last_429_mono = data["clock_origin_monotonic"] + last["response_t"]
+                  report["last_429_timestamp_utc_estimate"] = (
+                      datetime.datetime.now(datetime.timezone.utc) -
+                      datetime.timedelta(seconds=time.monotonic() - last_429_mono)
+                  ).isoformat()
+                  report["last_429_endpoint"] = last.get("endpoint")
+                  report["last_429_retry_after"] = last.get("retry_after")
+                  # A safety-oriented recovery observation, not a search for a shorter interval.
+                  wait = max(120.0, retry_seconds(last.get("retry_after")))
+                  report["cooldown_seconds"] = wait
+                  if wait > 300:
+                      report["outcome"] = "retry_after_exceeds_test_budget"
+                      break
+                  time.sleep(max(0, last_429_mono + wait - time.monotonic()))
+                  rc, recovery = phase(1, "recovery")
+                  events = recovery.get("events", [])
+                  first = min(events, key=lambda e: e["t"]) if events else None
+                  successes = [e for e in events if str(e.get("code")) == "200"]
+                  report["actual_gap_seconds"] = (
+                      round(recovery["clock_origin_monotonic"] + first["t"] - last_429_mono, 4) if first else None
+                  )
+                  report["first_success_after_429_seconds"] = (
+                      round(recovery["clock_origin_monotonic"] + min(e["response_t"] for e in successes) - last_429_mono, 4)
+                      if successes else None
+                  )
+                  report["recovery_requests"] = len(events)
+                  report["recovery_successes"] = len(successes)
+                  report["recovery_429"] = sum(str(e.get("code")) == "429" for e in events)
+                  report["recovery_other"] = len(events) - len(successes) - report["recovery_429"]
+                  report["outcome"] = (
+                      "recovered_at_observed_wait_not_minimum"
+                      if successes and report["recovery_429"] == 0 and rc == 0
+                      else "recovery_not_verified"
+                  )
+                  break
+              else:
+                  report["outcome"] = "no_natural_429_after_six_windows"
+          finally:
+              summary_file.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+              print("EXTENDED_COOLDOWN_OBSERVATION=" + json.dumps(report, ensure_ascii=False), flush=True)
+          PY
+      - name: Upload real observation logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: natural-429-recovery-observation
+          path: |
+            natural-cooldown-summary.json
+            cooldown-normal-*.json
+            cooldown-recovery.json
+          retention-days: 7
+          if-no-files-found: warn

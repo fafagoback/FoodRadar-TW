@@ -1,0 +1,32 @@
+name: FRT historical catalog request audit
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/catalog-request-audit.yml
+      - frt/catalog_request_audit.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests zstandard huggingface_hub
+      - name: Audit saved raw catalog bodies
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python frt/catalog_request_audit.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: catalog-request-audit
+          path: catalog-request-audit.json
+          if-no-files-found: warn
+          retention-days: 7

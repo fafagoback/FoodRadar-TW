@@ -1,0 +1,52 @@
+name: FRT normal-rate cooldown observation
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/cooldown-observation.yml
+      - frt/cooldown_observation.py
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: frt-cooldown-observation
+  cancel-in-progress: true
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load pinned FR core
+        run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install crawl dependencies
+        run: pip install -r requirements-crawl.txt
+      - name: Download actual FRT discovery roster
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-worker-roster-5ae09c1017dd4a51
+          run-id: '49170084227'
+          github-token: ${{ github.token }}
+          path: experiment-roster
+      - name: Observe natural rate limits without inducing them
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python -m py_compile frt/catalog_speed_experiment.py frt/cooldown_observation.py
+          python frt/cooldown_observation.py
+      - name: Upload observed cooldown evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cooldown-observation
+          path: |
+            cooldown-observation.json
+            cooldown-normal.json
+            cooldown-recovery.json
+          retention-days: 7
+          if-no-files-found: warn

@@ -1,0 +1,8 @@
+{
+  "mode": "repair_unfinished_db_stores",
+  "source_run_id": 46377612279,
+  "source_batch": "20261130191406",
+  "expected_unfinished_stores": 28,
+  "reuse_completed_stores": 51331,
+  "no_uber_eats_calls": true
+}

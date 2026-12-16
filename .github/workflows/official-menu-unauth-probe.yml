@@ -1,0 +1,43 @@
+name: FRT official menu API unauthenticated probe
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/official-menu-unauth-probe.yml
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Five read-only GETs without authorization
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.error, json, time
+          stores=[
+            ("萬家福 天母店","773cda1c-4917-416a-8527-91a078e1c6ef"),
+            ("大全聯 湳雅店","1b54800a-4c49-411a-a9d7-6609c3030d25"),
+            ("全聯 台中文山","54b6962b-546e-5329-8ae0-2377fa73b06a"),
+            ("屈臣氏 龍潭門市","837711b2-77ca-454a-8fc4-50cde988ac30"),
+            ("統一超商 關聖門市","18ffb6a0-4ffc-5398-966c-bb2d6653cbb5"),
+          ]
+          for name,sid in stores:
+              url=f"https://api.uber.com/v2/eats/stores/{sid}/menus"
+              req=urllib.request.Request(url,headers={"Accept":"application/json"},method="GET")
+              row={"name":name,"uuid":sid}
+              start=time.monotonic()
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as resp:
+                      row.update(status=resp.status,body=resp.read(1024).decode("utf-8","replace"))
+              except urllib.error.HTTPError as exc:
+                  row.update(status=exc.code,body=exc.read(1024).decode("utf-8","replace"))
+              except Exception as exc:
+                  row.update(error=str(exc)[:300])
+              row["seconds"]=round(time.monotonic()-start,3)
+              print("MENU_PROBE="+json.dumps(row,ensure_ascii=False),flush=True)
+              if row.get("status")==429:break
+              time.sleep(1)
+          PY

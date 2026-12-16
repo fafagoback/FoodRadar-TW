@@ -1,0 +1,86 @@
+name: FRT beverage keyword sample
+on:
+  push:
+    branches: [experiment/catalog-grouping-20261214]
+    paths: ['.github/workflows/catalog-beverage-search.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements-crawl.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-worker-roster-5ae09c1017dd4a51
+          run-id: '49170084227'
+          github-token: ${{ github.token }}
+          path: experiment-roster
+      - name: Measure ordinary beverage keyword result
+        run: |
+          PYTHONPATH=src python -u - <<'PY'
+          import json,pathlib,time
+          import requests,zstandard as zstd
+          from menu_core import attach_delivery_location,global_limiter
+          from verified_prices import quote_from_native_item
+          global_limiter.stop_on_access_rejection=True
+          samples=[('萬家福','be8fa92d-7735-499e-9a05-67eb3b9d8011'),('大全聯','95ab30ee-188b-4ece-a062-e229d537ceb6'),('屈臣氏','285eaa22-6b38-435c-9f33-c2925fa17fa6')]
+          p=next(pathlib.Path('experiment-roster').rglob('worker-roster.json.zst'))
+          with p.open('rb') as f,zstd.ZstdDecompressor().stream_reader(f) as reader:data=json.load(reader)
+          stores=data['stores']
+          if isinstance(stores,dict):stores=stores.values()
+          roster={s['store_uuid']:s for s in stores if s.get('store_uuid')}
+          headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36','Accept':'*/*','Accept-Language':'zh-TW,zh;q=0.9','x-csrf-token':'x','Content-Type':'application/json'}
+          results=[]
+          def emit(row):
+              results.append(row)
+              print('BEVERAGE_RESULT='+json.dumps(row,ensure_ascii=False),flush=True)
+              pathlib.Path('beverage-results.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))
+          def collect(obj):
+              out={}
+              def walk(x):
+                  if isinstance(x,dict):
+                      for k,v in x.items():
+                          if k=='catalogItems' and isinstance(v,list):
+                              for i in v:
+                                  if isinstance(i,dict):
+                                      sku=i.get('uuid') or i.get('itemUuid') or i.get('id')
+                                      if sku:out[sku]=i
+                          else:walk(v)
+                  elif isinstance(x,list):
+                      for v in x:walk(v)
+              walk(obj);return out
+          for name,sid in samples:
+              with requests.Session() as session:
+                  if sid not in roster or not attach_delivery_location(session,roster[sid]):
+                      emit({'store':name,'error':'missing location'});continue
+                  global_limiter.wait();time.sleep(1)
+                  payload={'diningMode':'DELIVERY','sectionUUIDs':None,'storeUUIDs':[sid],'userQuery':'飲料','isGrocery':False,'entrypointContext':'IN_STORE_SEARCH'}
+                  try:
+                      response=session.post('https://www.ubereats.com/api/getInStoreSearchV1',json=payload,headers=headers,timeout=12)
+                      b=response.json();d=b.get('data') or {}
+                      code=str(d.get('code','')) if isinstance(d,dict) and b.get('status')=='failure' else ''
+                      if response.status_code in (401,403,429) or code in ('401','403','429'):
+                          emit({'store':name,'stopped':True,'status':response.status_code,'code':code});break
+                      if response.status_code!=200 or b.get('status')=='failure':
+                          emit({'store':name,'error':response.status_code,'code':code});continue
+                      global_limiter.record_success()
+                      items=collect(d.get('catalogSectionsMap') or {})
+                      quotes=[quote_from_native_item(i) or {} for i in items.values()]
+                      emit({'store':name,'query':'飲料','unique_skus':len(items),'verified_quotes':sum(q.get('status')=='VERIFIED_MENU' for q in quotes),'sample_titles':[i.get('title') for i in list(items.values())[:8]],'response_keys':sorted(d),'pagingInfo':d.get('pagingInfo')})
+                  except (ValueError,requests.RequestException) as e:emit({'store':name,'error':str(e)[:160]})
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: beverage-results
+          path: beverage-results.json
+          retention-days: 7

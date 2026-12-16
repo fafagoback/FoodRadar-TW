@@ -1,0 +1,32 @@
+name: FRT catalog overlap replay
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/catalog-overlap-replay.yml
+      - frt/catalog_overlap_replay.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests zstandard huggingface_hub
+      - name: Replay historical catalog overlaps
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python frt/catalog_overlap_replay.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: catalog-overlap-replay
+          path: catalog-overlap-replay.json
+          if-no-files-found: warn
+          retention-days: 7

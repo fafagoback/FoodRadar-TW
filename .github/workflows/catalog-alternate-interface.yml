@@ -1,0 +1,128 @@
+name: FRT alternate catalog interface experiment
+on:
+  push:
+    branches: [experiment/catalog-grouping-20261214]
+    paths: ['.github/workflows/catalog-alternate-interface.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements-crawl.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-worker-roster-5ae09c1017dd4a51
+          run-id: '49170084227'
+          github-token: ${{ github.token }}
+          path: experiment-roster
+      - name: Compare alternate interfaces with normal catalog
+        run: |
+          PYTHONPATH=src python -u - <<'PY'
+          import json, pathlib, hashlib, time, copy
+          import requests, zstandard as zstd
+          from menu_core import attach_delivery_location, global_limiter
+          from catalog_complete import _catalog_entries, CATALOG_API
+          global_limiter.stop_on_access_rejection=True
+          samples=[
+              ('屈臣氏','285eaa22-6b38-435c-9f33-c2925fa17fa6','b17c8ad9-ab16-5ac6-87f0-2fc9ecc03770','洗髮精'),
+              ('萬家福','be8fa92d-7735-499e-9a05-67eb3b9d8011','8ffc03be-c2c1-5b21-95bc-b1b4a68235a6','牛奶'),
+              ('大全聯','95ab30ee-188b-4ece-a062-e229d537ceb6','d538ca45-b215-5916-aa89-1e895dda0542','牛奶')]
+          path=next(pathlib.Path('experiment-roster').rglob('worker-roster.json.zst'))
+          with path.open('rb') as f,zstd.ZstdDecompressor().stream_reader(f) as reader: data=json.load(reader)
+          stores=data['stores']
+          if isinstance(stores,dict): stores=stores.values()
+          roster={s['store_uuid']:s for s in stores if s.get('store_uuid')}
+          heads={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36','Accept':'*/*','Accept-Language':'zh-TW,zh;q=0.9','x-csrf-token':'x','Content-Type':'application/json'}
+          total=0; results=[]
+          class Stop(Exception): pass
+          def emit(row):
+              results.append(row)
+              print('ALT_RESULT='+json.dumps(row,ensure_ascii=False),flush=True)
+              pathlib.Path('alternate-interface-results.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))
+          def post(session,url,payload):
+              global total
+              if total>=45: raise Stop('request budget reached')
+              global_limiter.wait()
+              time.sleep(0.5)
+              total+=1
+              r=session.post(url,json=payload,headers=heads,timeout=12)
+              try: b=r.json()
+              except ValueError: b={}
+              d=b.get('data') or {}
+              code=str(d.get('code','')) if isinstance(d,dict) else ''
+              if r.status_code in (401,403,429) or code in ('401','403','429'): raise Stop('upstream access or rate refusal; no retries')
+              if r.status_code!=200 or b.get('status')=='failure': raise ValueError(f'HTTP={r.status_code} code={code}')
+              global_limiter.record_success()
+              return b
+          def collect(obj):
+              out=set()
+              def walk(x):
+                  if isinstance(x,dict):
+                      for k,v in x.items():
+                          if k=='catalogItems' and isinstance(v,list):
+                              for item in v:
+                                  if not isinstance(item,dict): continue
+                                  sku=item.get('uuid') or item.get('itemUuid') or item.get('id')
+                                  if sku: out.add((sku,hashlib.sha256(json.dumps(item,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()))
+                          else: walk(v)
+                  elif isinstance(x,list):
+                      for v in x: walk(v)
+              walk(obj)
+              return out
+          def skus(items): return {x[0] for x in items}
+          def page(session,payload):
+              b=post(session,CATALOG_API,payload)
+              d,groups=_catalog_entries(b)
+              return d['pagingInfo'],collect(groups)
+          def scan(session,payload,first):
+              p,items=first; all_items=set(items); seen={0}; pages=1
+              while p.get('hasMore'):
+                  off=p.get('offset')
+                  if type(off)!=int or off in seen or off>=1000 or pages>=10: return all_items,pages,False
+                  seen.add(off)
+                  next_payload=copy.deepcopy(payload); next_payload['pagingInfo']['offset']=off
+                  p,items=page(session,next_payload); all_items.update(items); pages+=1
+              return all_items,pages,True
+          try:
+              for name,sid,section,query in samples:
+                  if sid not in roster: emit({'store':name,'error':'roster missing'}); continue
+                  with requests.Session() as session:
+                      if not attach_delivery_location(session,roster[sid]): emit({'store':name,'error':'delivery point missing'}); continue
+                      try:
+                          payload={'sortAndFilters':None,'storeFilters':{'storeUuid':sid,'sectionUuids':[section],'subsectionUuids':None},'pagingInfo':{'enabled':True,'offset':0},'source':'NV_L2_CATALOG'}
+                          first=page(session,payload)
+                          base,bpages,complete=scan(session,payload,first)
+                          emit({'store':name,'variant':'baseline','first_unique_skus':len(skus(first[1])),'first_native_variants':len(first[1]),'next_offset':first[0].get('offset'),'total_unique_skus':len(skus(base)),'pages':bpages,'complete':complete})
+                          alt=copy.deepcopy(payload); alt['storeFilters']['shouldReturnSegmentedControlData']=True
+                          a=page(session,alt)
+                          row={'store':name,'variant':'segmented_control','first_unique_skus':len(skus(a[1])),'first_native_variants':len(a[1]),'next_offset':a[0].get('offset'),'same_first_native_items':a[1]==first[1]}
+                          if len(skus(a[1]))>len(skus(first[1])) or a[0]!=first[0] or a[1]!=first[1]:
+                              items,pages,done=scan(session,alt,a)
+                              row.update(pages=pages,complete=done,missing_skus=len(skus(base)-skus(items)),extra_skus=len(skus(items)-skus(base)),missing_native_variants=len(base-items),extra_native_variants=len(items-base),verified_saved_pages=bpages-pages if complete and done and base==items else 0)
+                          else: row['verified_saved_pages']=0
+                          emit(row)
+                          search={'diningMode':'DELIVERY','sectionUUIDs':None,'storeUUIDs':[sid],'userQuery':query,'isGrocery':False,'entrypointContext':'IN_STORE_SEARCH'}
+                          try:
+                              raw=post(session,'https://www.ubereats.com/api/getInStoreSearchV1',search).get('data') or {}
+                              items=collect(raw.get('catalogSectionsMap') or {})
+                              emit({'store':name,'variant':'ordinary_store_search','query':query,'unique_skus':len(skus(items)),'native_variants':len(items),'overlap_with_test_section':len(skus(items)&skus(base)),'native_overlap':len(items&base),'complete_catalog_proven':False,'response_keys':sorted(raw)})
+                          except (ValueError,requests.RequestException) as e: emit({'store':name,'variant':'ordinary_store_search','error':str(e)[:160]})
+                      except (ValueError,requests.RequestException) as e: emit({'store':name,'error':str(e)[:160]})
+          except Stop as e: emit({'stopped':str(e)})
+          finally: emit({'summary':True,'total_requests':total,'verified_saved_pages':sum(r.get('verified_saved_pages',0) for r in results)})
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: alternate-interface-results
+          path: alternate-interface-results.json
+          retention-days: 7
