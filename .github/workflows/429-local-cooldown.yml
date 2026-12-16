@@ -1,0 +1,113 @@
+name: FRT isolated cooldown harness (synthetic localhost only)
+on:
+  push:
+    branches: [experiment/429-local-cooldown-20261214]
+    paths: ['.github/workflows/429-local-cooldown.yml']
+permissions:
+  contents: read
+jobs:
+  local-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Test real loopback HTTP, never production API
+        shell: bash
+        run: |
+          python3 -u - <<'PY'
+          import concurrent.futures as cf
+          import datetime as dt
+          import http.client
+          import http.server
+          import json
+          import os
+          import threading
+          import time
+          
+          def stamp():
+              return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
+          
+          def trial(mode, threshold, wait, retry_after=False):
+              state = {"deadline": None}
+              lock = threading.Lock()
+              class Handler(http.server.BaseHTTPRequestHandler):
+                  def log_message(self, *args): pass
+                  def do_GET(self):
+                      with lock:
+                          if self.path == "/arm":
+                              state["deadline"] = time.monotonic() + threshold
+                          limited = time.monotonic() < state["deadline"]
+                      status = 429 if limited and mode == "http" else 200
+                      payload = json.dumps({"status": 429 if limited else 200}).encode()
+                      self.send_response(status)
+                      if limited and retry_after:
+                          self.send_header("Retry-After", str(threshold))
+                      self.send_header("Content-Length", str(len(payload)))
+                      self.end_headers()
+                      self.wfile.write(payload)
+              server = http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+              thread = threading.Thread(target=server.serve_forever,daemon=True)
+              thread.start()
+              def get(path):
+                  conn = http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=3)
+                  t0 = time.monotonic()
+                  utc0 = stamp()
+                  try:
+                      conn.request("GET",path)
+                      r = conn.getresponse()
+                      body = json.loads(r.read())
+                      kind = "http429" if r.status == 429 else "app429" if r.status == 200 and body.get("status") == 429 else "ok" if r.status == 200 and body.get("status") == 200 else "other"
+                      return {"kind":kind,"start":utc0,"end":stamp(),"start_mono":t0,"end_mono":time.monotonic(),"retry_after":r.getheader("Retry-After")}
+                  finally:
+                      conn.close()
+              try:
+                  first = get("/arm")
+                  assert first["kind"] in ("http429","app429")
+                  effective = max(wait,int(first["retry_after"] or 0))
+                  deadline = first["end_mono"] + effective
+                  time.sleep(max(0,deadline-time.monotonic()))
+                  probe = get("/probe")
+                  rows = [probe]
+                  if probe["kind"] == "ok":
+                      with cf.ThreadPoolExecutor(max_workers=8) as pool:
+                          rows.extend(pool.map(lambda _:get("/probe"),range(8)))
+                  result = {"environment":"synthetic_loopback_http_only","mode":mode,"fixture_threshold_s":threshold,"configured_s":wait,"effective_s":effective,"actual_s":round(probe["start_mono"]-first["end_mono"],6),"last_429_utc":first["end"],"next_request_utc":probe["start"],"first_success_utc":next((r["end"] for r in sorted(rows,key=lambda r:r["end_mono"]) if r["kind"]=="ok"),None),"requests":len(rows),"success":sum(r["kind"]=="ok" for r in rows),"http429":sum(r["kind"]=="http429" for r in rows),"app429":sum(r["kind"]=="app429" for r in rows),"other":sum(r["kind"]=="other" for r in rows),"retry_after":first["retry_after"],"run_url":os.getenv("GITHUB_SERVER_URL","")+"/"+os.getenv("GITHUB_REPOSITORY","")+"/actions/runs/"+os.getenv("GITHUB_RUN_ID","local")}
+                  result["outcome"]="pass" if result["success"]==len(rows) else "429" if result["http429"]+result["app429"] else "inconclusive"
+                  print("LOCAL_TRIAL="+json.dumps(result),flush=True)
+                  return result
+              finally:
+                  server.shutdown()
+                  server.server_close()
+                  thread.join()
+          
+          def search(mode, threshold):
+              lo,hi=0,8
+              rows=[trial(mode,threshold,lo),trial(mode,threshold,hi)]
+              assert rows[0]["outcome"]=="429" and rows[1]["outcome"]=="pass"
+              while hi-lo>1:
+                  mid=(lo+hi)//2
+                  row=trial(mode,threshold,mid)
+                  rows.append(row)
+                  if row["outcome"]=="pass": hi=mid
+                  elif row["outcome"]=="429": lo=mid
+                  else: raise RuntimeError("inconclusive")
+              assert hi==threshold,(mode,lo,hi,threshold)
+              print("LOCAL_BOUND="+json.dumps({"mode":mode,"fixture_threshold_s":threshold,"last_fail_s":lo,"first_pass_s":hi}),flush=True)
+              return rows
+          
+          with cf.ThreadPoolExecutor(max_workers=5) as pool:
+              tasks=[pool.submit(search,m,t) for m in ("http","app") for t in (3,5)]
+              retry=pool.submit(trial,"http",3,1,True)
+              all_rows=[r for f in tasks for r in f.result()]
+              row=retry.result()
+              assert row["outcome"]=="pass" and row["actual_s"]>=3
+              all_rows.append(row)
+          with open("cooldown-local-results.json","w") as f:
+              json.dump(all_rows,f,indent=2)
+          print("LOCAL_COMPLETE="+json.dumps({"trials":len(all_rows),"production_requests":0}),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-local-cooldown-results
+          path: cooldown-local-results.json
+          retention-days: 7
