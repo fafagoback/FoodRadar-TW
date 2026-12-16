@@ -1,0 +1,64 @@
+name: FRT API request reduction experiments
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/catalog-request-reduction.yml
+      - frt/catalog_parent_reduction_audit.py
+      - frt/catalog_page_size_experiment.py
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  parent-audit:
+    name: Offline parent and child coverage audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements-crawl.txt
+      - name: Audit native parent pages and child coverage
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python frt/catalog_parent_reduction_audit.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parent-reduction-audit
+          path: catalog-request-audit.json
+          if-no-files-found: warn
+          retention-days: 7
+  page-size:
+    name: Bounded live page-size comparison
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements-crawl.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-worker-roster-5ae09c1017dd4a51
+          run-id: '49170084227'
+          github-token: ${{ github.token }}
+          path: experiment-roster
+      - name: Compare full terminal category results
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python frt/catalog_page_size_experiment.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: page-size-results
+          path: page-size-results.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,0 +1,146 @@
+name: FRT search wildcard compatibility
+on:
+  push:
+    branches: [experiment/catalog-grouping-20261214]
+    paths: ['.github/workflows/catalog-search-wildcard.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements-crawl.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-worker-roster-5ae09c1017dd4a51
+          run-id: '49170084227'
+          github-token: ${{ github.token }}
+          path: experiment-roster
+      - name: Compare search coverage and verified prices
+        run: |
+          PYTHONPATH=src python -u - <<'PY'
+          import json,pathlib,time,copy,collections
+          import requests,zstandard as zstd
+          from menu_core import attach_delivery_location,global_limiter
+          from catalog_complete import _catalog_entries,CATALOG_API
+          from verified_prices import quote_from_native_item
+          global_limiter.stop_on_access_rejection=True
+          samples=[('屈臣氏','285eaa22-6b38-435c-9f33-c2925fa17fa6','b17c8ad9-ab16-5ac6-87f0-2fc9ecc03770','洗髮精'),('萬家福','be8fa92d-7735-499e-9a05-67eb3b9d8011','8ffc03be-c2c1-5b21-95bc-b1b4a68235a6','牛奶'),('大全聯','95ab30ee-188b-4ece-a062-e229d537ceb6','d538ca45-b215-5916-aa89-1e895dda0542','牛奶')]
+          p=next(pathlib.Path('experiment-roster').rglob('worker-roster.json.zst'))
+          with p.open('rb') as f,zstd.ZstdDecompressor().stream_reader(f) as reader: data=json.load(reader)
+          stores=data['stores']
+          if isinstance(stores,dict): stores=stores.values()
+          roster={s['store_uuid']:s for s in stores if s.get('store_uuid')}
+          headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36','Accept':'*/*','Accept-Language':'zh-TW,zh;q=0.9','x-csrf-token':'x','Content-Type':'application/json'}
+          results=[]; total=0
+          class Stop(Exception):pass
+          def emit(row):
+              results.append(row)
+              print('SEARCH_RESULT='+json.dumps(row,ensure_ascii=False),flush=True)
+              pathlib.Path('search-wildcard-results.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))
+          def post(session,url,payload):
+              global total
+              if total>=45:raise Stop('request budget reached')
+              global_limiter.wait();time.sleep(0.6);total+=1
+              r=session.post(url,json=payload,headers=headers,timeout=12)
+              try:b=r.json()
+              except ValueError:b={}
+              d=b.get('data') or {};code=str(d.get('code','')) if isinstance(d,dict) and b.get('status')=='failure' else ''
+              if r.status_code in (401,403,429) or code in ('401','403','429'):raise Stop('upstream refusal: stopped without retry')
+              if r.status_code!=200 or b.get('status')=='failure':raise ValueError(f'HTTP={r.status_code} code={code}')
+              global_limiter.record_success()
+              return b
+          def collect(obj):
+              out=collections.defaultdict(list)
+              def walk(x):
+                  if isinstance(x,dict):
+                      for k,v in x.items():
+                          if k=='catalogItems' and isinstance(v,list):
+                              for item in v:
+                                  if isinstance(item,dict):
+                                      sku=item.get('uuid') or item.get('itemUuid') or item.get('id')
+                                      if sku:out[sku].append(item)
+                          else:walk(v)
+                  elif isinstance(x,list):
+                      for v in x:walk(v)
+              walk(obj);return out
+          def merge(a,b):
+              for k,v in b.items():a[k].extend(v)
+          def j(x):return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+          def quote(i):
+              q=quote_from_native_item(i) or {};q.pop('source_hash',None);return j(q)
+          def qset(items):return {quote(i) for i in items}
+          def prices(items):return {j(i.get('price')) for i in items}
+          def promo(items):
+              return {j({k:i.get(k) for k in ('itemPromotion','itemLevelPromotion','promoInfo')}|{'promoType':(i.get('catalogItemAnalyticsData') or {}).get('promoType')}) for i in items}
+          def title(x):
+              if isinstance(x,str):return x.strip()
+              if isinstance(x,dict):return title(x.get('text') or x.get('title') or x.get('value'))
+              return ''
+          def get_labels(meta,section):
+              labels=[]
+              for x in meta.get('sections') or []:
+                  if isinstance(x,dict) and (x.get('uuid')==section or x.get('catalogSectionUUID')==section):
+                      for k in ('title','name','label'): 
+                          if title(x.get(k)):labels.append(title(x[k]))
+              for key,entries in (meta.get('aisles') or {}).items():
+                  if not isinstance(entries,list):continue
+                  for x in entries:
+                      if isinstance(x,dict) and x.get('catalogSectionUUID')==section:
+                          for k in ('title','name','label','text','displayName','aisleName','catalogSectionTitle'):
+                              if title(x.get(k)):labels.append(title(x[k]))
+                          if not labels and len(key)<35:labels.append(key)
+              return list(dict.fromkeys(x for x in labels if 1<=len(x)<=35))
+          def report(name,query,base,found,base_pages,done,raw):
+              common=base.keys()&found.keys()
+              exact_price=sum(prices(base[k])==prices(found[k]) for k in common)
+              exact_promo=sum(promo(base[k])==promo(found[k]) for k in common)
+              exact_quote=sum(qset(base[k])==qset(found[k]) for k in common)
+              valid_bogo={k for k,v in base.items() if any((quote_from_native_item(i) or {}).get('kind')=='SAME_SKU_BXGY' for i in v)}
+              emit({'store':name,'variant':'search','query':query,'baseline_skus':len(base),'baseline_pages':base_pages,'baseline_complete':done,'search_skus':len(found),'matched':len(common),'missing':len(base.keys()-found.keys()),'extra':len(found.keys()-base.keys()),'price_equal':exact_price,'promo_equal':exact_promo,'quote_equal':exact_quote,'baseline_bogo':len(valid_bogo),'matched_bogo':len(valid_bogo&common),'equal_bogo_quotes':sum(qset(base[k])==qset(found[k]) for k in valid_bogo&common),'search_keys':sorted(raw),'pagingInfo':raw.get('pagingInfo'),'query_metadata_keys':sorted(raw['queries']) if isinstance(raw.get('queries'),dict) else [],'category_replacement_verified':bool(done and common==base.keys() and exact_price==exact_promo==exact_quote==len(base) and not(found.keys()-base.keys()))})
+          try:
+              for name,sid,section,previous in samples:
+                  with requests.Session() as session:
+                      if sid not in roster or not attach_delivery_location(session,roster[sid]):emit({'store':name,'error':'missing roster location'});continue
+                      try:
+                          meta=post(session,'https://www.ubereats.com/api/getStoreV1',{'storeUuid':sid,'sfNuggetCount':24}).get('data') or {}
+                          labels=get_labels(meta,section)
+                          emit({'store':name,'variant':'metadata','section':section,'category_labels':labels})
+                          payload={'sortAndFilters':None,'storeFilters':{'storeUuid':sid,'sectionUuids':[section],'subsectionUuids':None},'pagingInfo':{'enabled':True,'offset':0},'source':'NV_L2_CATALOG'}
+                          base=collections.defaultdict(list);seen={0};pages=0;done=False
+                          while pages<10:
+                              d,groups=_catalog_entries(post(session,CATALOG_API,payload));merge(base,collect(groups));pages+=1
+                              pg=d['pagingInfo']
+                              if not pg['hasMore']:done=True;break
+                              off=pg.get('offset')
+                              if type(off)!=int or off in seen or off>=1000:break
+                              seen.add(off);payload['pagingInfo']['offset']=off
+                          emit({'store':name,'variant':'baseline','skus':len(base),'pages':pages,'complete':done})
+                          combined=collections.defaultdict(list);query_count=0
+                          for term in list(dict.fromkeys([previous,'*',''])):
+                              try:
+                                  body={'diningMode':'DELIVERY','sectionUUIDs':None,'storeUUIDs':[sid],'userQuery':term,'isGrocery':False,'entrypointContext':'IN_STORE_SEARCH'}
+                                  raw=post(session,'https://www.ubereats.com/api/getInStoreSearchV1',body).get('data') or {}
+                                  found=collect(raw.get('catalogSectionsMap') or {})
+                                  query_count+=1;merge(combined,found);report(name,term,base,found,pages,done,raw)
+                              except (ValueError,requests.RequestException) as e:emit({'store':name,'query':term,'error':str(e)[:160]})
+                          if query_count>1:
+                              report(name,'union_of_searches',base,combined,pages,done,{})
+                      except (ValueError,requests.RequestException) as e:emit({'store':name,'error':str(e)[:160]})
+          except Stop as e:emit({'stopped':str(e)})
+          finally:emit({'summary':True,'total_requests':total,'verified_category_replacements':sum(r.get('category_replacement_verified',False) for r in results)})
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: search-wildcard-results
+          path: search-wildcard-results.json
+          retention-days: 7

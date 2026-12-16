@@ -1,0 +1,146 @@
+name: FRT embedded inventory coverage audit
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/catalog-embedded-inventory-audit.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests zstandard huggingface_hub
+      - name: Compare embedded metadata inventory against retained catalog pages
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import collections, hashlib, json, os, re
+          from pathlib import Path
+          import requests, zstandard as zstd
+          from huggingface_hub import hf_hub_download, hf_hub_url
+          cfg=json.loads(Path('config.json').read_text())
+          repo=cfg['hf_repo_id']; folder=cfg['hf_folder'].strip('/')
+          token=os.environ.get('HF_TOKEN')
+          def download(path):
+              return Path(hf_hub_download(repo,path,repo_type='dataset',token=token))
+          session=requests.Session()
+          if token:session.headers['Authorization']='Bearer '+token
+          budget=120*1024*1024; used=0
+          def canon(item):
+              return hashlib.sha256(json.dumps(item,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+          def sku(item):
+              if not isinstance(item,dict):return None
+              v=item.get('uuid') or item.get('itemUuid') or item.get('id')
+              return v if isinstance(v,str) and v else None
+          def product(item):
+              return bool(sku(item) and ('title' in item or 'name' in item) and ('price' in item or 'priceTagline' in item))
+          def walk(obj,path=()):
+              if isinstance(obj,dict):
+                  yield obj,path
+                  for k,v in obj.items():
+                      if isinstance(v,(dict,list)):
+                          key='UUID' if re.fullmatch(r'[0-9a-fA-F-]{36}',k) else k
+                          yield from walk(v,path+(key,))
+              elif isinstance(obj,list):
+                  for v in obj:
+                      if isinstance(v,(dict,list)):yield from walk(v,path+('[]',))
+          def read_frame(url,o,n):
+              global used
+              if used+n>budget:raise ValueError('byte budget')
+              with session.get(url,headers={'Range':f'bytes={o}-{o+n-1}','Accept-Encoding':'identity'},stream=True,timeout=45) as r:
+                  if r.status_code!=206 or not r.headers.get('Content-Range','').startswith(f'bytes {o}-{o+n-1}/'):
+                      raise ValueError('range not honored')
+                  raw=r.raw.read(n+1)
+              if len(raw)!=n:raise ValueError('frame length mismatch')
+              used+=n
+              return zstd.ZstdDecompressor().decompress(raw,max_output_size=128*1024*1024)
+          totals=collections.Counter(); paths=collections.Counter(); rows=[]
+          def save():
+              Path('embedded-inventory.json').write_text(json.dumps({'totals':dict(totals),'metadata_paths':dict(paths),'stores':rows,'compressed_bytes':used},ensure_ascii=False,indent=2))
+          for batch in ('20261213214449','20261214093631'):
+              m=json.loads(download(folder+'/'+batch+'/manifest.json').read_text())
+              with download(m['index_path']).open('rb') as f,zstd.ZstdDecompressor().stream_reader(f) as reader:idx=json.load(reader)
+              url=hf_hub_url(repo,m['archive_path'],repo_type='dataset')
+              candidates=sorted([s for s in m['stores'] if s.get('success') and not s.get('inactive') and not s.get('catalog_partial') and int(s.get('catalog_section_count') or 0)>1],key=lambda s:-int(s.get('crawl_api_requests') or 0))
+              picks=[]
+              for lo,hi in ((350,100000),(150,350),(60,150),(1,60)):
+                  picks.extend([s for s in candidates if lo<=int(s.get('crawl_api_requests') or 0)<hi][:8])
+              for s in picks:
+                  sid=s['store_uuid']; retained={r['path']:r for r in s.get('catalog_responses',[])}
+                  if not retained or not s.get('response_path'):continue
+                  members=idx['stores'].get(sid,{})
+                  targets=set(retained)|{s['response_path']}
+                  if not targets<=members.keys():continue
+                  frames=collections.defaultdict(list)
+                  for name in targets:
+                      e=members[name];frames[tuple(e[:2])].append((name,e))
+                  if used+sum(n for _,n in frames)>budget:continue
+                  try:
+                      meta=None; catalogs={}
+                      for (o,n),names in sorted(frames.items()):
+                          frame=read_frame(url,o,n)
+                          for name,e in names:
+                              raw=frame[e[2]:e[2]+e[3]]
+                              if hashlib.sha256(raw).hexdigest()!=e[4]:raise ValueError('checksum mismatch')
+                              data=json.loads(raw).get('data') or {}
+                              if name==s['response_path']:meta=data
+                              else:catalogs[name]=data
+                      if not isinstance(meta,dict):raise ValueError('metadata missing')
+                      inventory=collections.defaultdict(set)
+                      embedded=set()
+                      for obj,p in walk(meta):
+                          if product(obj):
+                              pair=(sku(obj),canon(obj)); embedded.add(pair)
+                              inventory['.'.join(p)].add(pair)
+                      paths.update({p:len(v) for p,v in inventory.items()})
+                      scopes=collections.defaultdict(list); all_variants=set()
+                      for name,r in retained.items():
+                          data=catalogs[name]
+                          pairs=set()
+                          for g in data.get('catalog') or []:
+                              if not isinstance(g,dict):continue
+                              for item in ((g.get('payload') or {}).get('standardItemsPayload') or {}).get('catalogItems') or []:
+                                  if sku(item):pairs.add((sku(item),canon(item)))
+                          all_variants.update(pairs)
+                          scopes[(r.get('section_uuid'),r.get('subsection_uuid'))].append((r,data,pairs))
+                      baseline_skus={x[0] for x in all_variants}
+                      if len(baseline_skus)!=int(s.get('catalog_unique_skus') or 0):
+                          raise ValueError('retained SKU count mismatch')
+                      embedded_skus={x[0] for x in embedded}
+                      row=collections.Counter(stores=1,requests=int(s.get('crawl_api_requests') or 0),baseline_skus=len(baseline_skus),embedded_matching_skus=len(baseline_skus&embedded_skus),baseline_variants=len(all_variants),embedded_exact_variants=len(all_variants&embedded),scopes=len(scopes),retained_pages=len(retained))
+                      for scope,pages in scopes.items():
+                          pairs=set().union(*(p[2] for p in pages))
+                          if not pairs:continue
+                          ids={x[0] for x in pairs}
+                          terminal=any(d.get('pagingInfo',{}).get('hasMore') is False for _,d,_ in pages)
+                          if terminal and ids<=embedded_skus:
+                              row.update(sku_covered_scopes=1,sku_covered_pages=len(pages))
+                          if terminal and pairs<=embedded:
+                              row.update(exact_covered_scopes=1,exact_covered_pages=len(pages))
+                      # Even exact item equality is only an upper bound: category membership
+                      # and independently documented completeness are not yet proven.
+                      totals.update(row)
+                      record={'batch':batch,'uuid':sid,**dict(row),'metadata_paths':{p:len(v) for p,v in inventory.items()}}
+                      rows.append(record)
+                      print('EMBEDDED_STORE='+json.dumps(record,ensure_ascii=False),flush=True)
+                      save()
+                  except Exception as e:
+                      print('EMBEDDED_ERROR='+json.dumps({'batch':batch,'uuid':sid,'error':str(e)[:160]}),flush=True)
+          print('EMBEDDED_RESULT='+json.dumps({'totals':dict(totals),'metadata_paths':dict(paths),'compressed_bytes':used,'live_uber_requests':0,'note':'retrospective upper bound only; no authorization to skip future pages'},ensure_ascii=False),flush=True)
+          if not rows:raise SystemExit('No verified historical sample')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: embedded-inventory
+          path: embedded-inventory.json
+          retention-days: 7

@@ -1,0 +1,74 @@
+name: FRT high-cost catalog source priority audit
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/catalog-source-priority-audit.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rank:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install huggingface_hub
+      - name: Rank immutable historical catalog request costs
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os,json,collections,math,re
+          from pathlib import Path
+          from urllib.parse import urlparse,unquote
+          from huggingface_hub import hf_hub_download
+          c=json.loads(Path('config.json').read_text())
+          repo=c['hf_repo_id']; folder=c['hf_folder'].strip('/')
+          batches=['20261213214449','20261214093631']
+          result=[]
+          for batch in batches:
+              path=hf_hub_download(repo,folder+'/'+batch+'/manifest.json',repo_type='dataset',token=os.environ.get('HF_TOKEN'))
+              m=json.loads(Path(path).read_text())
+              rows=[s for s in m['stores'] if s.get('success') and not s.get('inactive')]
+              def count(s):return int(s.get('crawl_api_requests') or 0)
+              ranked=sorted(rows,key=count,reverse=True)
+              total=sum(map(count,rows))
+              multi=[s for s in ranked if (s.get('catalog_section_count') or 0)>1]
+              groups=collections.defaultdict(list)
+              unknown=0
+              for s in multi:
+                  raw=s.get('store_name') or s.get('name')
+                  slug=unquote(urlparse(str(s.get('store_url') or '')).path).strip('/').split('/')
+                  if not raw:
+                      raw=slug[1] if len(slug)>1 and slug[0]=='store' else ''
+                  # This is only a label for review, not proof of shared inventories or ownership.
+                  label=str(raw or '').strip()
+                  if not label:
+                      unknown+=1
+                      continue
+                  groups[label].append(s)
+              exact_groups=sorted([dict(label=k,stores=len(v),requests=sum(map(count,v))) for k,v in groups.items()],key=lambda v:-v['requests'])
+              budget=15*4*3600
+              required=max(0,total-budget)
+              saved=0; n=0
+              # Model an approved one-request full equivalent catalog per selected store.
+              # Not an assertion that this API or promotion parity is available.
+              for s in ranked:
+                  if saved>=required:break
+                  if count(s)<=1:break
+                  saved+=count(s)-1;n+=1
+              record=dict(batch=batch,stores=len(rows),requests=total,multi_stores=len(multi),multi_requests=sum(map(count,multi)),one_hour_request_budget=budget,required_savings=required,minimum_top_cost_stores_if_one_equivalent_request=(n if saved>=required else None),modeled_savings=saved,unlabeled_multi=unknown,top_exact_labels=exact_groups[:30],top_stores=[dict(uuid=s.get('store_uuid'),requests=count(s),sections=s.get('catalog_section_count')) for s in ranked[:15]],live_uber_requests=0)
+              print('SOURCE_PRIORITY='+json.dumps(record,ensure_ascii=False),flush=True)
+              result.append(record)
+          Path('source-priority.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-priority
+          path: source-priority.json
+          retention-days: 7

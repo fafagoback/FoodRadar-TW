@@ -1,0 +1,33 @@
+name: FRT 60-second rate classification regression
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/catalog-grouping-experiment.yml
+      - frt/catalog_rate_search.py
+      - frt/tests/fixtures/rate-search-49206420997.json
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: frt-catalog-rate-measurement
+  cancel-in-progress: true
+jobs:
+  replay:
+    name: Validate 60-second classification with recorded live results
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile experiment scripts and run regression checks
+        run: |
+          python3 -m py_compile frt/catalog_speed_experiment.py frt/catalog_rate_search.py
+          python3 frt/catalog_rate_search.py --self-test
+          python3 frt/catalog_rate_search.py --replay frt/tests/fixtures/rate-search-49206420997.json
+      - name: Upload replay report
+        uses: actions/upload-artifact@v4
+        with:
+          name: catalog-rate-regression
+          path: experiment-results.json
+          retention-days: 7

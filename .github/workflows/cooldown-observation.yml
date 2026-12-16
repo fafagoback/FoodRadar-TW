@@ -1,0 +1,61 @@
+name: Installed worker runtime cache smoke test
+on:
+  push:
+    branches:
+      - experiment/catalog-grouping-20261214
+    paths:
+      - .github/workflows/cooldown-observation.yml
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e81e414bcd32c9e459c72dd5258e186fd079cb6f
+      - run: python3 frt/bootstrap.py
+      - name: Build or restore crawl runtime
+        uses: ./.github/actions/fr-runtime
+        with:
+          profile: crawl
+      - name: Verify isolated crawl interpreter
+        run: |
+          python -c 'import sys,requests,zstandard,cryptography; assert sys.prefix != sys.base_prefix; print(sys.executable)'
+          du -sh "$RUNNER_TEMP/fr-runtime-crawl" .github/actions/fr-dynamic-crawl/node_modules
+      - name: Build or restore DB runtime
+        uses: ./.github/actions/fr-runtime
+        with:
+          profile: db
+          artifact-tools: 'false'
+      - name: Verify isolated DB interpreter
+        run: |
+          python -c 'import sys,pyarrow,duckdb,bs4,msgpack; assert sys.prefix != sys.base_prefix; print(sys.executable)'
+          du -sh "$RUNNER_TEMP/fr-runtime-db"
+  restore:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e81e414bcd32c9e459c72dd5258e186fd079cb6f
+      - run: python3 frt/bootstrap.py
+      - name: Restore crawl runtime on independent runner
+        uses: ./.github/actions/fr-runtime
+        with:
+          profile: crawl
+      - name: Verify crawl environment
+        run: |
+          python -c 'import sys,requests,zstandard,cryptography; assert sys.prefix != sys.base_prefix; print(sys.executable)'
+          node -e "require('./.github/actions/fr-dynamic-crawl/node_modules/@actions/artifact')"
+      - name: Restore DB runtime on independent runner
+        uses: ./.github/actions/fr-runtime
+        with:
+          profile: db
+          artifact-tools: 'false'
+      - name: Check workflow integration
+        run: |
+          python -c 'import sys,pyarrow,duckdb,yaml,bs4; assert sys.prefix != sys.base_prefix'
+          python -m unittest discover -s tests -p test_runner_pool_workflow.py -v
