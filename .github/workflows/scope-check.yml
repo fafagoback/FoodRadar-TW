@@ -1,33 +1,76 @@
-name: FRT offline scope check
+name: FRT offline DB16 comparison
 on:
   push:
     branches: [feat/frt-three-batches]
+    paths: ['.github/workflows/scope-check.yml']
 permissions:
   contents: read
   actions: read
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 175
+    env:
+      FR_POOL_RESUME_RUN: '49746110437'
+      FR_RUNNER_POOL_FILE: data/pool.sqlite
+      FR_QUEUE_BACKEND: runner
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          python frt/bootstrap.py
-          python -m pip install -q -r requirements.txt pyyaml
-          python -m compileall -q src
-          python frt/tests/test_workload.py
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - run: |
-          cd frt/tests
-          PYTHONPATH=../.. python -m unittest test_static_scope test_workload test_national_discovery_io test_entity_retention test_db_failure_policy test_db16_row_cache
-      - name: Verify existing pool, discovery and Raw without publishing
-        env:
-          GH_TOKEN: ${{ github.token }}
+          python frt/bootstrap.py
+          python -m pip install -q -r requirements.txt
+          gh run download "$FR_POOL_RESUME_RUN" -n frt-db-seeded-plan -D data
+          python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --source-run "$FR_POOL_RESUME_RUN"
+          python frt/sql-serving/download_workers.py --run-id "$FR_POOL_RESUME_RUN" --output data/db-artifacts
+      - run: python frt/sql-serving/direct_db16.py
+      - name: Build without uploading
         run: |
-          gh run download 49746110437 -n fr-runner-pool-crawl-a1-w0-seed -D audit-results
-          gh run download 49746110437 -n foodradar-shared-feed-a3b08673d02d92bc -D audit-results/discovery
-          gh run download 49746110437 -n fr-current-raw-metadata -D audit-results/metadata
-          python frt/tests/replay_scope.py audit-results 2026-12-16
-
+          python - <<'PY'
+          import sys, json
+          from pathlib import Path
+          sys.path.insert(0,'frt/sql-serving')
+          from release import StateCollection,verified_delivery,build_native
+          plan=json.loads(Path("data/frt-db-plan.json").read_bytes())
+          state=StateCollection(Path("data/db16/state"),plan)
+          try:
+              report=build_native(state,Path("data/native"),verified_delivery(plan),static=True)
+              print(report["counts"])
+          finally:
+              state.close()
+          PY
+      - name: Compare every decoded cell and history bucket
+        run: |
+          gh run download "$FR_POOL_RESUME_RUN" -n frt-static-shards -D data/old
+          python - <<'PY'
+          import sys,gzip,json,hashlib
+          from pathlib import Path
+          sys.path.insert(0,'frt/sql-serving')
+          from release import run_projection,build_from_native
+          run_projection(Path('data/native'),Path('data/proj'))
+          build_from_native(Path('data/native'),Path('data/proj'),Path('data/new'))
+          def inventory(folder):
+              base=Path(folder)/'data'
+              latest=json.loads((base/'latest.json').read_bytes())
+              base=base/latest['generation']
+              result={}
+              for p in base.rglob('*.gz'):
+                  raw=gzip.decompress(p.read_bytes())
+                  if p.name=='manifest.json.gz':
+                      doc=json.loads(raw)
+                      for k in ('generation','sha256'):doc.pop(k)
+                      for cell in doc['cells'].values():cell.pop('bytes')
+                      raw=json.dumps(doc,sort_keys=True).encode()
+                  result[str(p.relative_to(base))]=hashlib.sha256(raw).hexdigest()
+              return result
+          new,old=inventory("data/new"),inventory("data/old")
+          mismatch=[k for k in new.keys()|old.keys() if new.get(k)!=old.get(k)]
+          print(len(new),len(old),len(mismatch),mismatch[:5])
+          assert new and not mismatch
+          PY
