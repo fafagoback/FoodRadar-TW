@@ -1,0 +1,47 @@
+name: CFP full artifact packing experiment
+on:
+  push:
+    branches: [cf]
+    paths:
+      - 'frt/tests/cfp_full_pack.py'
+      - '.github/workflows/cfp-pack-experiment.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cfp-packing-experiment
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy==2.2.6 shapely==2.1.2 msgpack==1.1.1 zstandard==0.23.0
+      - name: Download fixed complete SQL Artifact from GitHub only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/16303489566/zip > source.zip
+          unzip -q source.zip -d source
+          find source -name manifest.json
+      - name: Full packing benchmark (no external database)
+        run: |
+          set -euo pipefail
+          ROOT=$(find source -name manifest.json -print | while read -r x; do if test -d "$(dirname "$x")/spool"; then dirname "$x"; fi; done)
+          test -n "$ROOT"
+          python -u frt/tests/cfp_full_pack.py "$ROOT" result
+          cat result/report.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep measurement report (avoid multi-GB artifact storage)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cfp-full-pack-report
+          path: |
+            result/report.json
+            result/regions.csv
+          if-no-files-found: error
+          retention-days: 7

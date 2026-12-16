@@ -1,0 +1,143 @@
+name: FRT 03｜儲存空間清理
+run-name: 'FRT 03｜儲存空間清理｜#${{ github.run_number }}${{ inputs.handoff_id && format(''｜交接 {0}'', inputs.handoff_id) || '''' }}'
+on:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+    inputs:
+      handoff_id:
+        description: '01 交接識別碼（自動流程使用）'
+        type: string
+        required: false
+      parent_crawl_run_id:
+        description: '來源 01 Run ID（安全檢查）'
+        type: string
+        required: false
+      source_run_id:
+        description: '02 網站部署 Run ID（留空為獨立清理）'
+        type: string
+        required: false
+      crawl_after_recovery:
+        description: '本次清理成功後啟動新爬蟲'
+        type: boolean
+        default: false
+      db_only:
+        description: '只刪除已退役的 HF DB/ 網站資料，不動 Raw、State 或 Artifact'
+        type: boolean
+        default: false
+      dry_run:
+        description: '只盤點，不刪除'
+        type: boolean
+        default: false
+      allow_history_squash:
+        description: '明確允許不可逆 HF 歷史壓縮（預設否）'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: foodradar-pages-deployment
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    name: 03｜清理已退役 HF 網站 DB、過期 Raw 及舊 State
+    if: ${{ github.ref == 'refs/heads/main' }}
+    concurrency:
+      group: foodradar-database-publisher
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FR_CLEANUP_PARENT_RUN: ${{ inputs.parent_crawl_run_id || '' }}
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 準備 Python 執行環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 準備 Node.js 執行環境
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 使用釘選 FR 共同核心
+        run: python3 frt/bootstrap.py
+      - name: 清理前統一安全檢查
+        id: safety
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRT_DRY_RUN: ${{ inputs.dry_run || false }}
+          FRT_DB_ONLY: ${{ inputs.db_only || false }}
+          REQUIRED_CLEANUP: ${{ inputs.source_run_id != '' }}
+        run: |
+          python3 - <<'PY'
+          import os,sys
+          from datetime import datetime,timezone,timedelta
+          sys.path.insert(0,"scripts")
+          from cleanup_artifacts import active_crawl,active_deploy,api,jobs_for
+          dry=os.environ["FRT_DRY_RUN"]=="true"
+          db_only=os.environ['FRT_DB_ONLY']=='true'
+          busy=not dry and (active_deploy() or (not db_only and active_crawl()))
+          recent=False
+          if not dry and not busy and os.environ["GITHUB_EVENT_NAME"]=="schedule":
+              cutoff=datetime.now(timezone.utc)-timedelta(hours=12)
+              runs=api("/actions/workflows/fr-retention.yml/runs?branch=main&status=success&per_page=5")
+              for run in (runs or {}).get("workflow_runs",[]):
+                  if str(run["id"])==os.environ["GITHUB_RUN_ID"]: continue
+                  for job in jobs_for(run["id"]):
+                      for step in job.get("steps",[]):
+                          if step.get("name")=="確認本次清理確實完成" and step.get("conclusion")=="success":
+                              stamp=step.get("completed_at")
+                              if stamp and datetime.fromisoformat(stamp.replace("Z","+00:00"))>=cutoff:
+                                  recent=True
+          allowed=not busy and not recent
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write("allowed="+str(allowed).lower()+"\n")
+          if busy and (db_only or os.environ["REQUIRED_CLEANUP"]=="true"):
+              raise RuntimeError("Active 01/02; required cleanup cannot proceed")
+          PY
+      - name: 安裝 HF 清理所需套件
+        if: ${{ steps.safety.outputs.allowed == 'true' }}
+        run: python3 -m pip install -r requirements-retention.txt
+      - name: 刪除已廢止 build-db 和臨時 Workflow 的舊執行紀錄
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true && inputs.db_only != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prune_legacy_fr_workflows.py
+      - name: 清理歷史 Artifact 並產生中文報告
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.db_only != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
+        run: python3 -u scripts/cleanup_artifacts.py
+      - name: 清理無用 SQLite、180 天前 Raw、歷史 State 及暫存成果
+        if: ${{ steps.safety.outputs.allowed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FRT_ALLOW_HISTORY_SQUASH: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_history_squash == true }}
+          FRT_DRY_RUN: ${{ inputs.dry_run || false }}
+          FRT_DB_ONLY: ${{ inputs.db_only || false }}
+        run: |
+          args=()
+          [[ "$FRT_DRY_RUN" == true ]] || args+=(--apply)
+          [[ "$FRT_DB_ONLY" != true ]] || args+=(--db-only)
+          python frt/sql-serving/cleanup.py "${args[@]}"
+      - name: 確認本次清理確實完成
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
+        run: echo '03 完成受保護的清理，保留 SB 正式資料、State 和 180 天 Raw；DB 歷史維持 60 天。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 接續發布完成後啟動新爬蟲
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true && inputs.db_only != true && inputs.crawl_after_recovery == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
+      - name: 本階段中文成果報告
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          REPORT_RESULT: ${{ job.status }}
+          REPORT_ALLOWED: ${{ steps.safety.outputs.allowed }}
+          REPORT_DRY_RUN: ${{ inputs.dry_run || false }}
+          REPORT_DB_ONLY: ${{ inputs.db_only || false }}
+        run: python3 frt/action_report.py cleanup
