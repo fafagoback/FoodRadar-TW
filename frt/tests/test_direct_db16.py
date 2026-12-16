@@ -78,8 +78,6 @@ def fixture(root,ids=IDS,preprocessed=False):
 
 class DirectDB16Tests(unittest.TestCase):
     def test_state_and_serving_parity(self):
-        from sql_native_layout import transform
-        from publish import prepare,rows_for
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             plan,registry=fixture(root/"artifacts")
@@ -137,55 +135,13 @@ class DirectDB16Tests(unittest.TestCase):
                         self.assertEqual(path.read_bytes(),other.read_bytes(),path.name)
                 for path in aa.glob('*.bin'):
                     self.assertEqual(path.read_bytes(),(bb/path.name).read_bytes(),path.name)
-                compressed=root/'legacy-compressed'
-                build_native(new,compressed,roster,legacy_compressed=True)
-                old_sql,new_sql=root/'legacy-sql',root/'raw-sql'
-                transform(compressed,old_sql);transform(bb,new_sql)
-                for path in old_sql.glob('*.jsonl'):
-                    self.assertEqual(path.read_bytes(),(new_sql/path.name).read_bytes(),path.name)
-                reader=os.environ.get('FRT_TEST_READER_DIR')
-                if reader:
-                    for source,dest in ((compressed,root/'legacy-projection'),(bb,root/'raw-projection')):
-                        dest.mkdir()
-                        subprocess.run(['node',str(ROOT/'frt/sql-serving/project.mjs'),str(source),reader,str(dest)],check=True)
-                    for path in (root/'legacy-projection').iterdir():
-                        other=root/'raw-projection'/path.name
-                        if path.name=='geo.json':
-                            a_geo,b_geo=json.loads(path.read_text()),json.loads(other.read_text())
-                            self.assertEqual(a_geo,b_geo)
-                        elif path.name=='search.jsonl':
-                            self.assertEqual(list(map(json.loads,path.read_text().splitlines())),list(map(json.loads,other.read_text().splitlines())))
-                        else:self.assertEqual(path.read_bytes(),other.read_bytes(),path.name)
-                    prepared=[]
-                    for sql,projection in ((old_sql,root/'legacy-projection'),(new_sql,root/'raw-projection')):
-                        spool=projection/'spool';spool.mkdir()
-                        gen,manifest=prepare(sql,projection,spool)
-                        prepared.append((gen,manifest))
-                        for table,rows in rows_for(sql,projection):
-                            expected=[{'generation':gen,**row} for row in rows]
-                            actual=[row for path in sorted((spool/table).glob('*.json')) for row in json.loads(path.read_text())]
-                            self.assertEqual(expected,actual,table)
-                    self.assertEqual(prepared[0],prepared[1], 'identical SQL generation and upload chunk hashes')
-                    if os.environ.get('FRT_TEST_POSTGRES')=='1':
-                        from measure_capacity import measure
-                        from publish import publish
-                        gen,manifest=prepared[1]
-                        measured=measure(gen,manifest,root/'raw-projection'/'spool',
-                            {'version_num':'170006','block_size':'8192','toast':'pglz','encoding':'UTF8','locale':'en-US','provider':'i'},publish,inline=True)
-                        self.assertTrue(measured['validated'])
-                        print('FRT_END_TO_END_POSTGRES_PASS',flush=True)
-                from native_checkpoint import mark_ready,verify
-                cp=root/'checkpoint';cp.mkdir();(cp/'rows').symlink_to(bb,target_is_directory=True)
-                (cp/'native-report.json').write_text(json.dumps(r2))
-                receipt={'batch_id':r2['batch'],'source_run_id':'123','state':{k:{'path':f"State/versions/{r2['batch']}/123/{name}",'sha256':'a'*64,'bytes':1} for k,name in [('pack','stores.pack.zst'),('index','stores.index.json.zst')]}}
-                (cp/'state-draft.json').write_text(json.dumps({'receipt':receipt,'counts':r2['counts'],'prior':None}))
-                (cp/'db16-report.json').write_text('{}')
-                mark_ready(cp);self.assertEqual(verify(cp)[0],r2)
+                sys.path.insert(0,str(ROOT/"frt/cf-static"))
+                from build_shards import read_bin_table
+                read_bin_table(bb,"dictionary",r2)
                 bad=bb/'dictionary.bin'
                 blob=bad.read_bytes();bad.write_bytes(bytes([blob[0]^1])+blob[1:])
-                with self.assertRaisesRegex(ValueError,'Native checkpoint payload checksum mismatch'):verify(cp)
-                with self.assertRaisesRegex(ValueError,'Binary payload identity mismatch'):
-                    transform(bb,root/'corrupt-sql')
+                with self.assertRaisesRegex(ValueError,"Binary payload checksum mismatch"):
+                    read_bin_table(bb,"dictionary",r2)
             finally:
                 old.close()
                 new.close()
@@ -220,7 +176,6 @@ class DirectDB16Tests(unittest.TestCase):
                 self.assertEqual(original[k],distributed[k],k)
 
     def test_worker_preprocessing_exact_v3_parity_and_corruption(self):
-        from sql_native_layout import transform
         from compact_web_v2 import _build_token_pools
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -249,9 +204,6 @@ class DirectDB16Tests(unittest.TestCase):
                 build_native(a,root/'a',roster);build_native(b,root/'b',roster)
                 for p in (root/'a').iterdir():
                     self.assertEqual(p.read_bytes(),(root/'b'/p.name).read_bytes(),p.name)
-                transform(root/'a',root/'a-sql');transform(root/'b',root/'b-sql')
-                for p in (root/'a-sql').iterdir():
-                    self.assertEqual(p.read_bytes(),(root/'b-sql'/p.name).read_bytes(),p.name)
             finally:a.close();b.close()
             bad=next((root/'prepared').glob('*/serving.frames.zst'))
             raw=bad.read_bytes();bad.write_bytes(bytes([raw[0]^1])+raw[1:])
@@ -259,7 +211,6 @@ class DirectDB16Tests(unittest.TestCase):
                 merge_verified(root/'prepared',prepared_registry,root/'bad',plan,workers=2)
 
     def test_serving_cache_reads_verified_frame_once_and_falls_back(self):
-        from sql_native_layout import transform
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -285,10 +236,9 @@ class DirectDB16Tests(unittest.TestCase):
                     else:
                         self.assertGreater(state.frame_decodes,len(ids))
                         self.assertGreater(cache.fallback_reads,0)
-                    transform(root/label,root/(label+'-sql'))
                 finally:state.close()
-            for path in (root/'cached-sql').glob('*.jsonl'):
-                self.assertEqual(path.read_bytes(),(root/'fallback-sql'/path.name).read_bytes(),path.name)
+            for path in (root/'cached').iterdir():
+                self.assertEqual(path.read_bytes(),(root/'fallback'/path.name).read_bytes(),path.name)
 
     def test_direct_store_writer_columns_and_deals(self):
         from sql_native_codec import decode
@@ -341,7 +291,6 @@ class DirectDB16Tests(unittest.TestCase):
             pool.finalize_batch.assert_called_once()
 
     def test_shared_uuid_across_shop_chunks(self):
-        from sql_native_layout import transform
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             ids=[str(uuid.UUID(int=i+1,version=4)) for i in range(120)]
@@ -360,9 +309,10 @@ class DirectDB16Tests(unittest.TestCase):
                 build_native(state,old,roster,legacy_compressed=True)
                 self.assertGreater(report['counts']['shop_chunks'],1)
                 self.assertGreater(report['counts']['uuid_chunks'],0)
-                transform(old,root/'old-sql');transform(new,root/'new-sql')
-                for path in (root/'old-sql').glob('*.jsonl'):
-                    self.assertEqual(path.read_bytes(),(root/'new-sql'/path.name).read_bytes(),path.name)
+                fast=root/"static"
+                result=build_native(state,fast,roster,static=True)
+                self.assertEqual(result["counts"]["uuid_chunks"],0)
+                self.assertEqual((new/"search.jsonl").read_bytes(),(fast/"search.jsonl").read_bytes())
                 reader=os.environ.get('FRT_TEST_READER_DIR')
                 if reader:
                     for src,dest in ((old,root/'old-proj'),(new,root/'new-proj')):

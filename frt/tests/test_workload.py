@@ -1,12 +1,14 @@
 import json
 import os
+import tempfile
+from unittest.mock import patch
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT/"src"), str(ROOT/"frt")]
-from workload import freeze, select, observe, pack, unpack, slot, TW, datetime
+from workload import Ledger, INDEX, freeze, select, observe, pack, unpack, slot, TW, datetime
 from discovery_evidence import scheduled_ids
 
 CFG = json.loads((ROOT/"config.json").read_bytes())
@@ -32,6 +34,43 @@ class WorkloadTests(unittest.TestCase):
             check_scope_budget(scope,100,6,0)
         with self.assertRaises(ValueError):
             check_scope_budget(scope,100,0,51)
+
+    def test_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class Offline(Ledger):
+                def __init__(self):
+                    self.threshold=T
+                    self.commit({INDEX:{"a":{"workload_weight":T},"b":{"workload_weight":T-1}}})
+
+                def refresh(self):
+                    pass
+
+                def read(self,key):
+                    path = Path(tmp)/key
+                    return path if path.is_file() else None
+
+                def commit(self,changes):
+                    for key,val in changes.items():
+                        path = Path(tmp)/key
+                        path.parent.mkdir(exist_ok=True,parents=True)
+                        path.write_bytes(pack(val))
+
+            ledger=Offline()
+            discovered = {sid:dict(store_uuid=sid) for sid in "ab"}
+            plan = dict(day="2026-12-16", slot="morning", started_at="2026-12-16T06:00:00+08:00")
+            am,_ = ledger.prepare(plan,discovered)
+            captured=[dict(store_uuid="b",success=True,catalog_complete=True,crawl_elapsed_ms=T+1)]
+            with patch("workload.export"):
+                ledger.finish(am,discovered,captured,"20261216063000")
+                first=ledger.read(INDEX).read_bytes()
+                ledger.finish(am,discovered,captured,"20261216063000")
+                self.assertEqual(ledger.read(INDEX).read_bytes(),first)
+            noon,weights=ledger.prepare(dict(plan,slot="noon"),discovered)
+            self.assertEqual(noon["snapshot"],am["snapshot"])
+            self.assertEqual(noon["excluded"],["b"])
+            self.assertEqual(weights["b"],T+1)
+            tomorrow,_=ledger.prepare(dict(plan,slot="noon",day="2026-12-17"),discovered)
+            self.assertEqual(tomorrow["excluded"],[])
 
     def test_schedule(self):
         rows = {"a":{"workload_weight":T}, "b":{"workload_weight":T-1}}

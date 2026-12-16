@@ -143,6 +143,14 @@ jobs:
               f.write('generation=' + latest['generation'] + '\nsha256=' + latest['sha256'] + '\n')
           PY
 
+      - name: 記錄 01 至網站上線的實際耗時
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          REPORT_RESULT: ${{ job.status }}
+        run: python3 frt/action_report.py pages
+
   deploy_web:
     if: ${{ inputs.source_run_id == '' || inputs.deploy_web == true }}
     name: 純前端雙站部署（CF Pages + GitHub Pages，不含切片）

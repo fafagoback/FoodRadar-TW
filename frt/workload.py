@@ -3,6 +3,8 @@ import csv
 import hashlib
 import json
 import os
+import time
+from urllib.parse import unquote, urlsplit
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -114,7 +116,7 @@ def select(discovered, snapshot, plan):
 def export(rows, output, threshold):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    fields = ["store_uuid", "name", "store_url", "store_lat", "store_lon", "workload_weight",
+    fields = ["store_uuid", "name", "store_slug", "store_url", "store_lat", "store_lon", "workload_weight",
               "is_large_store", "product_count", "product_batch", "catalog_section_count", "catalog_page_count",
               "crawl_api_requests", "crawl_elapsed_ms", "capture_status", "source_batch",
               "last_seen_at", "last_success_at", "last_observation_at", "attempt_batch"]
@@ -129,8 +131,12 @@ def export(rows, output, threshold):
                 if label == "large" and not large:
                     continue
                 name = r.get("name", "")
+                parts = urlsplit(r.get("store_url","")).path.strip("/").split("/")
+                slug = unquote(parts[-2]) if len(parts) > 1 else ""
+                def safe(value):
+                    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
                 writer.writerow(dict(r, store_uuid=sid, is_large_store=large,
-                                     name=("'" + name if name.lstrip().startswith(("=", "+", "-", "@")) else name)))
+                                     name=safe(name), store_slug=safe(slug)))
     weights = [r.get("workload_weight", 400) for r in rows.values()]
     with (output / "thresholds.csv").open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
@@ -200,7 +206,8 @@ class Ledger:
                 f"排除 {len(schedule['excluded']):,} 家，應爬 {len(stores)-len(schedule['excluded']):,} 家。")
         return schedule, {sid: rows.get(sid, {}).get("workload_weight", 400) for sid in stores}
 
-    def finish(self, schedule, discovered, stores, batch):
+    def finish(self, schedule, discovered, stores, batch, responses=()):
+        started = time.monotonic()
         if not schedule:
             return
         from discovery_evidence import scheduled_ids
@@ -218,6 +225,8 @@ class Ledger:
             seen(rows, discovered.values(), schedule["started_at"])
             counts = observe(rows, stores, batch, self.threshold)
             counts["catalog_partial"] = sum(s.get("catalog_partial") is True for s in stores)
+            counts["http_403"] = sum("-status-403." in path for path in responses)
+            counts["http_429"] = sum("-status-429." in path for path in responses)
             counts["requests"] = sum(s.get("crawl_api_requests") or 0 for s in stores)
             counts["observed_products"] = sum(s.get("catalog_unique_skus") or 0 for s in stores)
             counts["unknown_product_counts"] = sum(s.get("catalog_unique_skus") is None for s in stores)
@@ -232,5 +241,6 @@ class Ledger:
             ("unknown_product_counts","商品數未知店家")]))
         n = report["counts"]["catalog_partial"]
         summary(f"商品部分成功 {n:,} 家，占全台探索 {n/schedule['discovered']:.2%}，占當批 {n/len(stores):.2%}。")
+        summary(f"原始回應留存的 HTTP 403 至少 {counts.get('http_403','未知')} 次，429 至少 {counts.get('http_429','未知')} 次。")
         export(rows, "data/workload", self.threshold)
-
+        summary(f"工作量更新與統計匯出耗時 {time.monotonic()-started:.1f} 秒。")

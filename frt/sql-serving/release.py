@@ -35,7 +35,7 @@ def run_projection(native_dir: Path, proj_dir: Path) -> None:
         if subprocess.check_output(["git", "-C", str(core), "rev-parse", "HEAD"], text=True).strip() != sha:
             raise ValueError("FR reader SHA mismatch")
         (core / "package.json").write_text('{"type":"module","private":true}', encoding="utf-8")
-        _run("npm", "install", "--no-save", "--ignore-scripts", "fzstd@0.1.1", "@msgpack/msgpack@3.1.3", cwd=core)
+        _run(shutil.which("npm") or "npm", "install", "--no-save", "--ignore-scripts", "fzstd@0.1.1", "@msgpack/msgpack@3.1.3", cwd=core)
         (core / "web/vendor").mkdir(exist_ok=True)
         (core / "web/vendor/catalog-codecs.mjs").write_text(
             'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n',

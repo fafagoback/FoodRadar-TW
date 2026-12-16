@@ -24,7 +24,7 @@ class HistoryCheckpointTests(unittest.TestCase):
             def write(api,repo,path,value,rev,clear_pending=False):
                 self.assertEqual(rev,str(len(files)))
                 files[path]=value
-            with patch.object(h,"upload_verified",upload),patch.object(r,"read",read),patch.object(r,"write",write),patch.object(r,"active_version",side_effect=AssertionError("SB must not be consulted")):
+            with patch.object(h,"upload_verified",upload),patch.object(r,"read",read),patch.object(r,"write",write),patch.object(r,"active_version",create=True,side_effect=AssertionError("SB must not be consulted")):
                 receipt=h.persist(verified,plan,api)
                 self.assertEqual(receipt["batch_id"],plan["batch_id"])
                 self.assertEqual(files[r.COMPUTED],receipt)

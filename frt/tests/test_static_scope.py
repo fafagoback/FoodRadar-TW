@@ -68,4 +68,3 @@ class StaticParity(unittest.TestCase):
                     data["manifest.json.gz"].pop(key)
                 results.append(data)
             self.assertEqual(results[0],results[1])
-

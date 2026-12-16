@@ -12,7 +12,7 @@ def state(batch,letter):
 class IndependentStateTest(unittest.TestCase):
     def setUp(self):
         self.old=state("20261209063000","a")
-        self.old["db"]={"backend":"supabase","batch":self.old["batch_id"]}
+        self.old["db"]={"backend":"cf-static","batch":self.old["batch_id"]}
         self.new=state("20261209183000","b")
         self.api=self
         self.files={r.STATE:self.old,**{v["path"]:True for s in (self.old,self.new) for v in s["state"].values()}}
@@ -25,7 +25,7 @@ class IndependentStateTest(unittest.TestCase):
     def repo_info(self,**kwargs):return type("Info",(),{"sha":str(self.rev)})()
     def file_exists(self,repo,path,**kwargs):return path in self.files
     def test_commit_without_sb(self):
-        with patch.object(r,"active_version",side_effect=AssertionError("SB must not be called")):
+        with patch.object(r,"active_version",create=True,side_effect=AssertionError("SB must not be called")):
             r.commit_computed(self.api,"repo",self.new,self.old)
             self.assertEqual(r.latest_history(self.api,"repo"),self.new)
         self.assertEqual(self.files[r.STATE],self.old)
@@ -53,19 +53,20 @@ class IndependentStateTest(unittest.TestCase):
     def test_old_pending_can_be_adopted_without_sb(self):
         self.new["db"]={"batch":self.new["batch_id"],"generation":"g","sha256":"x"}
         self.files[r.PENDING]={"prior":self.old,"receipt":self.new}
-        with patch.object(r,"active_version",side_effect=AssertionError("SB must not be called")):
+        with patch.object(r,"active_version",create=True,side_effect=AssertionError("SB must not be called")):
             got=r.recover_history_only(self.api,"repo")
         self.assertEqual(got["batch_id"],self.new["batch_id"])
         self.assertEqual(self.files[r.STATE],self.old)
         self.assertIn(r.PENDING,self.files)
     def test_serving_rebase_without_history_rollback(self):
         other=state("20261209120000","c")
-        self.new["batches"]=[[other["batch_id"]]]
-        self.assertEqual(r.publication_parent(other,{"prior":self.old},self.new),other)
+        self.files.update({v["path"]:True for v in other["state"].values()})
+        r.commit_computed(self.api,"repo",other,self.old)
+        r.commit_computed(self.api,"repo",self.new,other)
+        self.assertEqual(r.commit_computed(self.api,"repo",other,self.old,allow_older=True),self.new)
+        self.assertEqual(r.latest_history(self.api,"repo"),self.new)
         with self.assertRaises(ValueError):
-            r.publication_parent(self.new,{"prior":self.old},other)
-        with self.assertRaises(ValueError):
-            r.publication_parent(other,{"prior":self.old},dict(self.new,batches=[]))
+            r.commit_computed(self.api,"repo",other,self.old)
     def test_cleanup_keeps_unpublished_recent_artifact(self):
         from datetime import datetime,timezone
         later=state("20261210100000","c")

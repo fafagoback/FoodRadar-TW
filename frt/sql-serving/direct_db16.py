@@ -220,6 +220,7 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
     row_cache_index = {}
     row_cache_dir = sd / "row-cache"
     row_cache_dir.mkdir()
+    cache_destination = row_cache_dir if shutil.disk_usage(row_cache_dir).free > ROW_CACHE_RESERVE else None
 
     names = sorted(groups)
     # Independent worker files can decode Python records on different cores.
@@ -228,7 +229,7 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
     with executor(max_workers=workers) as pool:
         for start in range(0, len(names), workers):
             pending = [pool.submit(scan_artifact, directory/name, groups[name], cutoff, selected,
-                                   row_cache_dir=row_cache_dir) for name in names[start:start+workers]]
+                                   row_cache_dir=cache_destination) for name in names[start:start+workers]]
             for future in pending:
                 source, frames, local, batch_counts, s_cols, p_cols, ts, ks, prepared, rc_entries = future.result()
                 if (sc and s_cols and sc != s_cols) or (pc and p_cols and pc != p_cols):
