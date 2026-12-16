@@ -1,0 +1,583 @@
+/**
+ * FRT Cloudflare Pages Static Geo-Grid Shard Client (Plan 2).
+ * Zero Supabase traffic, unlimited Cloudflare Pages CDN bandwidth, < 20ms local search.
+ * Drop-in replacement for frt/sql-serving/catalog-client.js.
+ */
+const DEFAULT_DATA_BASE = "https://discount-data.monsterport.com/";
+function dataUrl(rel) {
+  const base = ((typeof window !== "undefined" && window.FRT_DATA_BASE) || DEFAULT_DATA_BASE).replace(/\/+$/, "") + "/";
+  return new URL(String(rel).replace(/^\/+/, ""), base).href;
+}
+
+const collator = new Intl.Collator("zh-Hant-TW", { numeric: true, sensitivity: "base" });
+let manifestPromise = null;
+const cellCache = new Map();
+const histCache = new Map();
+
+export function resetGeneration() {
+  manifestPromise = null;
+  cellCache.clear();
+  histCache.clear();
+}
+
+function normText(v) {
+  return String(v ?? "").normalize("NFKC").toLowerCase().trim();
+}
+
+function kmDistance(a, b, c, d) {
+  const rad = Math.PI / 180;
+  const s1 = Math.sin(((c - a) * rad) / 2);
+  const s2 = Math.sin(((d - b) * rad) / 2);
+  const v = s1 * s1 + Math.cos(a * rad) * Math.cos(c * rad) * s2 * s2;
+  return 12742 * Math.asin(Math.min(1.0, Math.sqrt(v)));
+}
+
+async function fetchGzJson(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
+  if (!res.ok) throw Error(`Static shard HTTP ${res.status}: ${url}`);
+  const ds = new DecompressionStream("gzip");
+  const decompressed = res.body.pipeThrough(ds);
+  return new Response(decompressed).json();
+}
+
+async function getManifest() {
+  if (!manifestPromise) {
+    manifestPromise = (async () => {
+      const latestRes = await fetch(dataUrl("data/latest.json") + "?t=" + Date.now(), {
+        cache: "no-store",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!latestRes.ok) throw Error("Static catalog latest.json HTTP " + latestRes.status);
+      const latest = await latestRes.json();
+      const m = await fetchGzJson(dataUrl(latest.manifest));
+      const times = (m.crawl_batches || []).map(x => x[1]).filter(Boolean).sort();
+      m._latestTime = times.length ? times[times.length - 1] : "";
+      m._baselineTime = times.length ? times[0] : "";
+      if (m._latestTime) {
+        const latestDate = new Date(m._latestTime.slice(0, 10) + "T00:00:00Z");
+        const cutoff = new Date(latestDate.getTime() - 6 * 86400000).toISOString().slice(0, 10);
+        const top = m._latestTime.slice(0, 10);
+        m._sevenDays = [...new Set(times.map(t => t.slice(0, 10)).filter(d => d >= cutoff && d <= top))].sort();
+      } else {
+        m._sevenDays = [];
+      }
+      m._catNorms = (m.categories || []).map(normText);
+      return m;
+    })().catch(err => {
+      manifestPromise = null;
+      throw err;
+    });
+  }
+  return manifestPromise;
+}
+
+function loadCell(m, ck) {
+  if (!m.cells[ck]) return Promise.resolve(null);
+  const fullKey = m.generation + ":" + ck;
+  if (!cellCache.has(fullKey)) {
+    const p = fetchGzJson(dataUrl(`data/${m.generation}/cells/${ck}.json.gz`)).then(cell => {
+      cell._nameNorms = (cell.names || []).map(normText);
+      cell._storeMap = new Map(cell.stores.map(s => [s[0], s]));
+      return cell;
+    }).catch(e => {
+      cellCache.delete(fullKey);
+      throw e;
+    });
+    cellCache.set(fullKey, p);
+  }
+  return cellCache.get(fullKey);
+}
+
+function loadHistBucket(m, bucket) {
+  const fullKey = `${m.generation}:h:${bucket}`;
+  if (!histCache.has(fullKey)) {
+    const pad = String(bucket).padStart(3, "0");
+    const p = fetchGzJson(dataUrl(`data/${m.generation}/hist/${pad}.json.gz`)).catch(e => {
+      histCache.delete(fullKey);
+      throw e;
+    });
+    histCache.set(fullKey, p);
+  }
+  return histCache.get(fullKey);
+}
+
+function findContainingTriangle(m, a, b) {
+  for (const t of m.delivery_triangles || []) {
+    const [i, j, k, x, y, u, v, w, z] = t;
+    if (a < Math.min(x, u, w) - 1e-10 || a > Math.max(x, u, w) + 1e-10) continue;
+    if (b < Math.min(y, v, z) - 1e-10 || b > Math.max(y, v, z) + 1e-10) continue;
+    const c1 = (v - y) * (a - x) - (u - x) * (b - y);
+    const c2 = (z - v) * (a - u) - (w - u) * (b - v);
+    const c3 = (y - z) * (a - w) - (x - w) * (b - z);
+    if ((c1 >= -1e-10 && c2 >= -1e-10 && c3 >= -1e-10) || (c1 <= 1e-10 && c2 <= 1e-10 && c3 <= 1e-10)) {
+      return [i, j, k];
+    }
+  }
+  return null;
+}
+
+async function resolveScope(m, loc) {
+  const a = Number(loc?.latitude), b = Number(loc?.longitude), r = Number(loc?.radiusKm);
+  if (!loc?.enabled || !Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(r) || r < 0.1 || r > 5) {
+    throw Error("invalid_location");
+  }
+  const g = m.grid_deg;
+  const dLat = r / 110.0;
+  const dLon = r / (111.32 * Math.max(0.1, Math.cos((a * Math.PI) / 180)));
+  const rMin = Math.floor((a - dLat) / g), rMax = Math.floor((a + dLat) / g);
+  const cMin = Math.floor((b - dLon) / g), cMax = Math.floor((b + dLon) / g);
+
+  const cellKeys = new Set();
+  for (let ri = rMin; ri <= rMax; ri++) {
+    for (let ci = cMin; ci <= cMax; ci++) {
+      const ck = `${ri}_${ci}`;
+      if (m.cells[ck]) cellKeys.add(ck);
+    }
+  }
+
+  // Delivery triangle observed stores
+  const observedIds = new Set();
+  const tri = findContainingTriangle(m, a, b);
+  if (tri) {
+    const counts = new Map();
+    for (const pid of tri) {
+      const pt = m.delivery_points[String(pid)];
+      if (!pt) continue;
+      for (const sid of pt[2]) counts.set(sid, (counts.get(sid) || 0) + 1);
+    }
+    for (const [sid, cnt] of counts) {
+      if (cnt === 3) {
+        observedIds.add(sid);
+        const ck = m.store_cell[String(sid)];
+        if (ck) cellKeys.add(ck);
+      }
+    }
+  }
+
+  const cells = (await Promise.all([...cellKeys].map(ck => loadCell(m, ck)))).filter(Boolean);
+  const scopedStores = [];
+  const seen = new Set();
+  for (const cell of cells) {
+    for (const st of cell.stores) {
+      const sid = st[0];
+      if (seen.has(sid)) continue;
+      const dist = kmDistance(a, b, st[5], st[6]);
+      const inRadius = dist <= r;
+      if (inRadius || observedIds.has(sid)) {
+        seen.add(sid);
+        scopedStores.push({ st, cell, outside: !inRadius, dist });
+      }
+    }
+  }
+  return { a, b, r, scopedStores };
+}
+
+function tok(m, kind, id) {
+  if (id == null || id < 0) return null;
+  const arr = m.tokens?.[kind];
+  return arr && id < arr.length ? arr[id] : null;
+}
+
+function buildProductCard(m, st, cell, it, outside, dist) {
+  const [
+    ord0, nameIdx, catId, priceId, flags, discPct, savAmt, _verPct, seenId, firstId, descIdx,
+    price0, mqPrice, mqEff, eff, qty, mqQty, ptype, mqPtype, uOv, firstTsId, lastTsId,
+    bf, evId, ref0, sdRef, sdPct, sdAmt, vdPctRaw, dispOrigCents, npromoId, availId, clabelId,
+    smFirst, smLast, smActive, dealInfo
+  ] = it;
+
+  const sid = st[0], suid = st[1];
+  const puid = `${sid}:${ord0}`;
+  const latest = m._latestTime;
+  const ev = tok(m, "ev", evId);
+  const native = ev === "VERIFIED_MENU";
+  const raw = mqPrice || price0 || 0;
+  const verified = native ? (mqEff || 0) : 0;
+  const effective = verified > 0 ? verified : raw;
+  const storeLast = tok(m, "ts", smLast);
+  const last0 = tok(m, "ts", lastTsId);
+  const first0 = tok(m, "ts", firstTsId) || "";
+  const storeFirst = tok(m, "ts", smFirst) || tok(m, "ts", st[19]) || "";
+  const av = (bf >> 6) & 3, so = (bf >> 8) & 3;
+  const isAvail = av === 1 ? true : av === 2 ? false : undefined;
+  const isSoldOut = so === 1 ? true : so === 2 ? false : undefined;
+  const cur = Boolean(storeLast === latest && last0 === latest && smActive === 1 && ((bf >> 1) & 1) === 1 && native);
+  const present = Boolean(cur && ((bf >> 2) & 1) === 1 && isSoldOut !== true && isAvail !== false && (price0 || 0) > 0);
+  const refprice = sdRef || 0;
+  const pct = cur ? (sdPct || 0) : 0;
+  const drop0 = Boolean(cur && pct > 0 && refprice > effective);
+
+  let vdPct = vdPctRaw;
+  if (vdPct == null) {
+    if (!native) vdPct = 0;
+    else if (dispOrigCents > 0 && mqEff > 0) vdPct = (((dispOrigCents / 100 - mqEff) * 100) / (dispOrigCents / 100));
+    else if (price0 > 0 && eff > 0 && eff < price0) vdPct = ((price0 - eff) * 100) / price0;
+    else vdPct = 0;
+  }
+
+  const desc0 = descIdx === -1 ? null : descIdx === -2 ? "" : (cell.descs[descIdx] ?? "");
+  const card = {
+    product_id: puid, product_uuid: puid, store_id: suid, store_uuid: suid,
+    store_name: st[2], product_name: cell.names[nameIdx] || "", category_name: m.categories[catId] || "",
+    description: desc0,
+    display_original_price: dispOrigCents != null ? dispOrigCents / 100 : null,
+    category_uuids: [],
+    price: raw > 0 ? raw : (price0 || 0),
+    quantity: mqQty || qty || 1,
+    promo_type: mqPtype || ptype || "",
+    eff_price: verified || null, effective_price: verified || null,
+    verified_discount_pct: native ? (vdPct || 0) : 0,
+    price_evidence_status: ev,
+    order_action_url: uOv || st[23],
+    rating_value: st[7], review_count: st[8], locality: st[4], street_address: st[22], city: st[3],
+    latitude: st[5], longitude: st[6],
+    crawled_time: last0 || latest, first_seen: first0, listing_started_at: first0,
+    store_first_seen: storeFirst,
+    original_price: drop0 ? refprice : effective,
+    reference_price: ref0 > 0 ? ref0 : null,
+    seven_day_reference_price: refprice > 0 ? refprice : null,
+    is_new_price_drop: present && ((bf >> 3) & 1) === 1 ? 1 : 0,
+    is_verified_delivery_deal: drop0 && present,
+    archive_reference_price: 0, archive_discount_pct: 0, archive_savings_amount: 0, archive_evidence_count: 0, archive_is_price_deal: 0,
+    current_price: effective, price_direction: "unknown", price_change_amount: 0, price_change_percent: 0,
+    is_price_drop: drop0 ? 1 : 0,
+    discount_pct: drop0 ? pct : 0,
+    savings_amount: drop0 ? (sdAmt || 0) : 0,
+    is_price_deal: drop0 && ((bf >> 4) & 1) === 1 ? 1 : 0,
+    is_current_price_observation: present, is_current_menu_observation: cur,
+    is_menu_catalog_available: true, delivery_available: cur ? present : null,
+    status: (bf & 1) === 1 ? "active" : "inactive", is_open: 1,
+    distance_km: dist,
+    delivery_observed_outside_radius: outside,
+    delivery_observation_batch: outside ? m.batch : null,
+  };
+  if (npromoId >= 0) card.native_promo_type = tok(m, "npromo", npromoId);
+  if (availId >= 0) card.availability_state = tok(m, "avail", availId);
+  if (clabelId >= 0) card.cart_promo_label = tok(m, "clabel", clabelId);
+  if (isAvail !== undefined) card.is_available = isAvail;
+  if (isSoldOut !== undefined) card.is_sold_out = isSoldOut;
+  if (dealInfo) card.discount_started_at = dealInfo[0];
+  return card;
+}
+
+function buildDealCard(m, st, cell, it, outside, dist) {
+  const dealInfo = it[36];
+  if (!dealInfo) return buildProductCard(m, st, cell, it, outside, dist);
+  const [ord0, nameIdx, catId, _priceId, _flags, discPct, savAmt, _verPct, _seenId, firstId] = it;
+  const sid = st[0], suid = st[1], puid = `${sid}:${ord0}`;
+  return {
+    product_id: puid, product_uuid: puid, store_id: suid, store_uuid: suid,
+    store_name: st[2], product_name: cell.names[nameIdx] || "", category_name: m.categories[catId] || "",
+    city: st[3], locality: st[4], street_address: st[22], latitude: st[5], longitude: st[6],
+    original_price: dealInfo[1], current_price: dealInfo[2], price: dealInfo[3],
+    order_action_url: dealInfo[4] || st[23], crawled_time: dealInfo[5] || m._latestTime,
+    quantity: dealInfo[6] || 1,
+    first_seen: tok(m, "ts", firstId) || "",
+    discount_pct: discPct, savings_amount: savAmt,
+    discount_started_at: dealInfo[0],
+    distance_km: dist,
+    delivery_observed_outside_radius: outside,
+    delivery_observation_batch: outside ? m.batch : null,
+  };
+}
+
+export async function scopedOverview(location) {
+  const m = await getManifest();
+  const { scopedStores } = await resolveScope(m, location);
+  let products = 0, currentCount = 0, refCount = 0, promos = 0, newStores = 0, newProducts = 0, deals = 0, maxSavings = 0, remote = 0;
+  for (const { st, outside } of scopedStores) {
+    products += st[11]; currentCount += st[12]; refCount += st[13]; promos += st[14];
+    newStores += st[15]; newProducts += st[16]; deals += st[17];
+    if (st[18] > maxSavings) maxSavings = st[18];
+    if (outside) remote++;
+  }
+  const stores = scopedStores.length;
+  return {
+    meta: {
+      ...m.meta,
+      application: "FoodRadar",
+      latest_batch: m.batch,
+      latest_processed_at: m._latestTime,
+      baseline_processed_at: m._baselineTime,
+      seven_day_verified_dates: m._sevenDays,
+      seven_day_history_incomplete: m._sevenDays.length < 7,
+      source_counts: { stores, products },
+      published_searchable_products: products,
+      published_searchable_stores: stores,
+      active_products: products,
+      current_verified_products: currentCount,
+      active_comparable_products: refCount,
+      seven_day_reference_products: refCount,
+      active_platform_promotions: promos,
+      remote_observed_stores: remote,
+      delivery_observation_batch: m.batch,
+    },
+    summary: { stores: newStores, newProducts, promotions: promos, maxSavings, deals },
+  };
+}
+
+export const frScopedOverview = scopedOverview;
+export async function metadata(location) { return (await scopedOverview(location)).meta; }
+export async function fastSummary(location) { return (await scopedOverview(location)).summary; }
+
+export async function searchStoresPage(opts = {}) {
+  const m = await getManifest();
+  const { scopedStores } = await resolveScope(m, opts.location);
+  const newOnly = opts.newOnly !== false;
+  const city = String(opts.city || "");
+  const words = normText(opts.keyword || "").split(/\s+/).filter(Boolean);
+  const sort = opts.sort || "rating_desc";
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 50));
+
+  const filtered = scopedStores.filter(({ st }) => {
+    if (newOnly && !(st[15] > 0)) return false;
+    if (!st[2]) return false;
+    if (city && city !== "全部" && !st[3].includes(city)) return false;
+    for (const w of words) if (!st[10].includes(w)) return false;
+    return true;
+  });
+
+  filtered.sort((A, B) => {
+    const a = A.st, b = B.st;
+    let d = 0;
+    if (sort === "name_asc" || sort === "store_name_asc") d = a[9] - b[9];
+    else if (sort === "store_name_desc") d = b[9] - a[9];
+    else if (sort === "new_asc") d = String(tok(m, "ts", a[19]) || "").localeCompare(String(tok(m, "ts", b[19]) || ""));
+    else if (sort === "new_desc") d = String(tok(m, "ts", b[19]) || "").localeCompare(String(tok(m, "ts", a[19]) || ""));
+    else if (sort === "items_asc") d = a[21] - b[21];
+    else if (sort === "items_desc") d = b[21] - a[21];
+    else if (sort === "reviews_asc") d = a[8] - b[8];
+    else if (sort === "reviews_desc") d = b[8] - a[8];
+    else if (sort === "rating_asc") d = (a[7] || 0) - (b[7] || 0) || (b[8] - a[8]);
+    else if (sort === "rating_desc") d = (b[7] || 0) - (a[7] || 0) || (b[8] - a[8]);
+    return d || (a[0] - b[0]);
+  });
+
+  const start = (page - 1) * pageSize;
+  const rows = filtered.slice(start, start + pageSize).map(({ st, outside, dist }) => ({
+    store_id: st[0], store_uuid: st[1], store_name: st[2], name: st[2],
+    city: st[3], locality: st[4], rating_value: st[7], rating: st[7], review_count: st[8],
+    total_menu_items: st[21], latitude: st[5], longitude: st[6],
+    street_address: st[22], address: st[22], order_action_url: st[23],
+    first_seen: tok(m, "ts", st[19]), last_seen: tok(m, "ts", st[20]),
+    distance_km: dist, delivery_observed_outside_radius: outside,
+    delivery_observation_batch: outside ? m.batch : null,
+  }));
+  return { total: filtered.length, rows, hasNext: start + pageSize < filtered.length };
+}
+
+async function runProductSearch(opts = {}) {
+  const m = await getManifest();
+  const { scopedStores } = await resolveScope(m, opts.location);
+  const kind = opts.kind || "global";
+  const sort = opts.sort || (kind === "discounts" ? "discount_desc" : kind === "newProducts" ? "new_desc" : "price_asc");
+  const promo = String(opts.promoType || "");
+  const city = String(opts.city || "");
+  const category = String(opts.category || "");
+  const words = normText(opts.keyword || "").split(/\s+/).filter(Boolean);
+  const dropOnly = kind === "discounts" || promo === "實質降價30";
+  const minDiscount = Number(opts.minDiscount) || 30;
+  const minSavings = Number(opts.minSavings) || 0;
+  let priceLo = null, priceHi = null;
+  if ((kind === "global" || kind === "newProducts") && /^(0-100|100-200|200-500|500-)$/.test(opts.priceRange || "")) {
+    const [lo, hi] = opts.priceRange.split("-");
+    priceLo = Number(lo) * 100;
+    priceHi = hi ? Number(hi) * 100 : null;
+  }
+
+  const candidates = [];
+  for (const { st, cell, outside, dist } of scopedStores) {
+    if (city && city !== "全部" && !st[3].includes(city)) continue;
+    const items = cell.items[String(st[0])];
+    if (!items) continue;
+    for (const it of items) {
+      const flags = it[4];
+      if (!(flags & 1)) continue;
+      if (dropOnly) {
+        if (!(flags & 2) || it[5] < minDiscount || it[6] < minSavings) continue;
+      } else if (kind === "newProducts") {
+        if (!(flags & 16)) continue;
+      } else if (kind === "promos" || (kind === "global" && sort === "promo_only")) {
+        if (!(flags & 64)) continue;
+      }
+      const pr = m.prices[String(it[3])];
+      if (!pr) continue;
+      if (kind === "promos" && promo) {
+        if (promo === "平台優惠" && !(flags & 32)) continue;
+        else if (promo === "買一送一" && (!(flags & 32) || !/^買\d+送\d+$/.test(pr[3]))) continue;
+        else if (promo === "折" && (!(flags & 32) || pr[3] !== "直接折價")) continue;
+        else if (["半價", "加1元", "多入"].includes(promo)) continue;
+      }
+      const unit = (flags & 128) && pr[1] > 0 ? pr[1] : null;
+      if (priceLo != null && (unit == null || unit < priceLo || (priceHi != null && unit >= priceHi))) continue;
+      if (category && category !== "全部" && !(m.categories[it[2]] || "").includes(category)) continue;
+      if (words.length) {
+        const nn = cell._nameNorms[it[1]] || "";
+        const cn = m._catNorms[it[2]] || "";
+        const sn = st[10] || "";
+        let ok = true;
+        for (const w of words) {
+          if (!nn.includes(w) && !cn.includes(w) && !sn.includes(w)) { ok = false; break; }
+        }
+        if (!ok) continue;
+      }
+      const discountSort = dropOnly ? it[5] : Math.max(it[5], (flags & 32) ? it[7] : 0);
+      const dateSort = m.times[kind === "newProducts" && !dropOnly ? it[9] : it[8]] ?? null;
+      candidates.push({ st, cell, it, outside, dist, unit, discountSort, dateSort, pr });
+    }
+  }
+
+  // Group deals for discounts tab (applied before countOnly so discountCount matches rendered total)
+  let list = candidates;
+  if (kind === "discounts" && opts.groupDeals !== false) {
+    const groups = new Map();
+    for (const c of candidates) {
+      const name = c.cell.names[c.it[1]] || "";
+      const di = c.it[36];
+      const key = di
+        ? `${name}|${di[1]}|${di[2]}|${di[3]}|${di[6]}|${c.it[5]}|${c.it[6]}`
+        : `${c.st[0]}:${c.it[0]}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(c);
+    }
+    list = [];
+    for (const members of groups.values()) {
+      members.sort((a, b) => (b.st[7] || 0) - (a.st[7] || 0) || a.st[0] - b.st[0] || a.it[0] - b.it[0]);
+      const rep = { ...members[0], _members: members.length > 1 ? members : null };
+      list.push(rep);
+    }
+  }
+
+  if (opts.countOnly) return { total: list.length, rows: [], hasNext: false };
+
+  const cmpNull = (a, b, desc) => {
+    if (a == null && b == null) return 0;
+    if (a == null) return 1;
+    if (b == null) return -1;
+    return desc ? b - a : a - b;
+  };
+
+  list.sort((a, b) => {
+    let d = 0;
+    if (sort === "price_asc") d = cmpNull(a.unit, b.unit, false);
+    else if (sort === "price_desc") d = cmpNull(a.unit, b.unit, true);
+    else if (sort === "discount_asc") d = cmpNull(a.discountSort, b.discountSort, false);
+    else if (sort === "discount_desc") d = cmpNull(a.discountSort, b.discountSort, true);
+    else if (sort === "savings_asc") d = cmpNull(a.it[6], b.it[6], false);
+    else if (sort === "savings_desc") d = cmpNull(a.it[6], b.it[6], true);
+    else if (sort === "new_asc") d = cmpNull(a.dateSort, b.dateSort, false);
+    else if (sort === "new_desc") d = cmpNull(a.dateSort, b.dateSort, true);
+    else if (sort === "rating_asc") d = cmpNull(a.st[7] || 0, b.st[7] || 0, false);
+    else if (sort === "rating_desc") d = cmpNull(a.st[7] || 0, b.st[7] || 0, true);
+    else if (sort === "promo_first") d = ((b.it[4] & 64) - (a.it[4] & 64));
+    else if (sort === "store_name_asc") d = a.st[9] - b.st[9];
+    else if (sort === "store_name_desc") d = b.st[9] - a.st[9];
+    else if (sort === "name_asc" || sort === "product_name_asc") d = collator.compare(a.cell.names[a.it[1]] || "", b.cell.names[b.it[1]] || "");
+    else if (sort === "product_name_desc") d = collator.compare(b.cell.names[b.it[1]] || "", a.cell.names[a.it[1]] || "");
+    return d || ((b.st[7] || 0) - (a.st[7] || 0)) || (a.st[0] - b.st[0]) || (a.it[0] - b.it[0]);
+  });
+
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 50));
+  const start = (page - 1) * pageSize;
+  const rows = list.slice(start, start + pageSize).map((c, idx) => {
+    const card = kind === "discounts"
+      ? buildDealCard(m, c.st, c.cell, c.it, c.outside, c.dist)
+      : buildProductCard(m, c.st, c.cell, c.it, c.outside, c.dist);
+    if (c._members) {
+      const limit = opts.expandGroup ? c._members.length : 3;
+      card.group_count = c._members.length;
+      card.group_store_names = c._members.map(x => x.st[2]);
+      card.group_members = c._members.slice(0, limit).map(x => {
+        const mc = buildDealCard(m, x.st, x.cell, x.it, x.outside, x.dist);
+        return {
+          store_name: mc.store_name, store_uuid: mc.store_uuid, product_uuid: mc.product_uuid,
+          city: mc.city, locality: mc.locality, street_address: mc.street_address,
+          order_action_url: mc.order_action_url, discount_started_at: mc.discount_started_at,
+          delivery_observed_outside_radius: mc.delivery_observed_outside_radius,
+        };
+      });
+      if (c._members.length > 3 && !opts.expandGroup) {
+        card.group_lookup = { ...opts, page: start + idx + 1, pageSize: 1, expandGroup: true };
+      }
+    }
+    return card;
+  });
+  return { total: list.length, rows, hasNext: start + pageSize < list.length };
+}
+
+export async function searchProductsPage(opts = {}) {
+  const { onCount, shouldCount, isCurrent, ...safe } = opts;
+  const res = await runProductSearch(safe);
+  if (typeof onCount === "function" && (!shouldCount || shouldCount())) onCount(res.total);
+  return res;
+}
+
+export async function loadSQLProductPage(_invoke, opts = {}) {
+  return runProductSearch(opts);
+}
+
+export async function expandDiscountGroup(lookup) {
+  const res = await runProductSearch({ ...lookup, expandGroup: true });
+  return res.rows[0] || null;
+}
+
+export async function discountCount(opts = {}) {
+  const res = await runProductSearch({ ...opts, kind: "discounts", countOnly: true });
+  return res.total;
+}
+
+export async function packedCurrentProduct(storeUuid, productUuid) {
+  const m = await getManifest();
+  const match = String(productUuid || "").match(/^(\d+):(\d+)$/);
+  const sid = match ? Number(match[1]) : m.store_uuid_to_id[String(storeUuid).toLowerCase()];
+  if (!sid) return null;
+  const ck = m.store_cell[String(sid)];
+  if (!ck) return null;
+  const cell = await loadCell(m, ck);
+  const st = cell?._storeMap?.get(sid);
+  const items = cell?.items?.[String(sid)];
+  if (!st || !items) return null;
+  const ord0 = match ? Number(match[2]) : -1;
+  const it = items.find(x => x[0] === ord0);
+  if (!it) return null;
+  return buildProductCard(m, st, cell, it, false, null);
+}
+
+export async function packedHistory(storeUuid, productUuid) {
+  const m = await getManifest();
+  const match = String(productUuid || "").match(/^(\d+):(\d+)$/);
+  if (!match) return [];
+  const sid = Number(match[1]), ord0 = Number(match[2]);
+  const bucket = await loadHistBucket(m, sid % m.hist_buckets);
+  const variants = bucket?.[String(sid)]?.[String(ord0)];
+  if (!variants) return [];
+  const events = [];
+  for (const [maskHex, menu, kind0, buy0, free0, received, payable] of variants) {
+    const stateStr = JSON.stringify({
+      price: menu / 100,
+      quantity: received,
+      promo_type: kind0 === 0 ? "無" : kind0 === 1 ? `買${buy0}送${free0}` : "直接折價",
+      effective_price: payable / (100 * received),
+      price_evidence_status: "VERIFIED_MENU",
+      menu_quote_valid: true,
+      price_valid: false,
+      delivery_available: false,
+    });
+    const nBytes = maskHex.length / 2;
+    for (let bi = 0; bi < nBytes; bi++) {
+      const byteVal = parseInt(maskHex.slice(bi * 2, bi * 2 + 2), 16);
+      if (!byteVal) continue;
+      for (let bit = 0; bit < 8; bit++) {
+        if (!(byteVal & (1 << bit))) continue;
+        const obs = m.batch_keys[bi * 8 + bit];
+        if (obs && obs[1]) {
+          events.push({ event_time: obs[1], event_type: "MENU_QUOTE", new_state: stateStr });
+        }
+      }
+    }
+  }
+  events.sort((a, b) => (a.event_time < b.event_time ? -1 : a.event_time > b.event_time ? 1 : 0));
+  return events;
+}

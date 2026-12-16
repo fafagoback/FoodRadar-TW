@@ -1,0 +1,265 @@
+name: FRT 02｜資料與網頁發布
+run-name: "FRT 02｜${{ inputs.source_run_id != '' && '資料分片發布' || '前端網頁部署' }}｜#${{ github.run_number }}${{ inputs.handoff_label && format('｜承接 {0}', inputs.handoff_label) || inputs.source_run_number && format('｜承接 01 #{0}', inputs.source_run_number) || inputs.source_run_id && '｜承接 01（來源編號未提供）' || '' }}"
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: '01 正式爬蟲 Run ID（填寫＝發布切片資料至資料站；留空＝僅部署前端網頁）'
+        type: string
+        required: false
+        default: ''
+      deploy_web:
+        description: '同時重新部署前端網頁（留空 source_run_id 時自動啟用）'
+        type: boolean
+        default: false
+      source_run_number:
+        description: '來源 01 任務編號（自動流程使用）'
+        type: string
+        required: false
+      handoff_label:
+        description: '原始交接批次的可讀名稱（自動流程使用）'
+        type: string
+        required: false
+      handoff_id:
+        description: '01 交接識別碼（自動流程使用）'
+        type: string
+        required: false
+      chain_cleanup:
+        description: '02 成功後自行觸發 03（新版 01 交接）'
+        type: boolean
+        default: false
+      crawl_after_recovery:
+        description: '03 完成後啟動新爬蟲'
+        type: boolean
+        default: false
+      promote_release:
+        description: '保留相容參數'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: write
+  pages: write
+  id-token: write
+concurrency:
+  group: foodradar-pages-deployment
+  cancel-in-progress: false
+jobs:
+  deploy_data:
+    if: ${{ inputs.source_run_id != '' }}
+    name: 靜態分片資料發布（discount-data.monsterport.com）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      generation: ${{ steps.verified_data.outputs.generation }}
+      sha256: ${{ steps.verified_data.outputs.sha256 }}
+    steps:
+      - name: 取得網站程式
+        uses: actions/checkout@v4
+      - name: 準備 Python 3.11 與 Node.js 22
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 下載已建置靜態分片（FRT 01 frt-static-shards）
+        uses: actions/download-artifact@v4
+        with:
+          name: frt-static-shards
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: data/cf-shards
+      - name: 組裝純資料站發布目錄（含 CORS 與快取標頭）
+        run: |
+          set -euo pipefail
+          python3 -m pip install 'huggingface_hub>=0.25.0'
+          rm -rf dist-data && mkdir -p dist-data
+          cp -a data/cf-shards/data dist-data/data
+          cat > dist-data/_headers <<'EOF'
+          /*
+            Access-Control-Allow-Origin: *
+          /data/:gen/*
+            Cache-Control: public, max-age=31536000, immutable
+          /data/latest.json
+            Cache-Control: no-store
+          EOF
+      - name: 部署切片至 Cloudflare Pages 資料站（monsterport-discount-data）
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: |
+          npx --yes wrangler@3 pages deploy dist-data --project-name=monsterport-discount-data --branch=main --commit-dirty=true
+      - name: 驗收 CF Pages 資料站最新分片與 CORS
+        id: data_smoke
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+          const expected = JSON.parse(fs.readFileSync('dist-data/data/latest.json', 'utf8'));
+          const base = 'https://discount-data.monsterport.com/';
+          (async () => {
+            let ok = false;
+            for (let i = 0; i < 18; i++) {
+              try {
+                const r = await fetch(base + 'data/latest.json?t=' + Date.now(), {
+                  headers: { 'Cache-Control': 'no-store' },
+                  signal: AbortSignal.timeout(15000),
+                });
+                if (!r.ok) throw Error(`HTTP ${r.status}`);
+                const acao = r.headers.get('access-control-allow-origin') || '';
+                const latest = await r.json();
+                if (
+                  latest.generation === expected.generation &&
+                  latest.sha256 === expected.sha256 &&
+                  acao === '*'
+                ) {
+                  console.log('FRT_DATA_SITE_VERIFIED=' + JSON.stringify({ generation: latest.generation, batch: latest.batch, acao }));
+                  ok = true;
+                  break;
+                }
+              } catch (e) {
+                console.log('Data site check retry:', e.message);
+              }
+              await new Promise(res => setTimeout(res, 5000));
+            }
+            if (!ok) throw Error(`Data site verification failed (expected ${expected.generation})`);
+          })().catch(e => { console.error(e); process.exit(1); });
+          JS
+      - name: 資料站驗收通過後提交 HF State/current 指標
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python3 frt/cf-static/commit_live_state.py --state data/cf-shards/release-state.json --latest dist-data/data/latest.json
+      - name: 記錄已驗證資料版本
+        id: verified_data
+        run: |
+          python3 - <<'PY'
+          import json, os
+          latest = json.load(open('dist-data/data/latest.json'))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('generation=' + latest['generation'] + '\nsha256=' + latest['sha256'] + '\n')
+          PY
+
+  deploy_web:
+    if: ${{ inputs.source_run_id == '' || inputs.deploy_web == true }}
+    name: 純前端雙站部署（CF Pages + GitHub Pages，不含切片）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 取得網站程式
+        uses: actions/checkout@v4
+      - name: 準備 Python 3.11 與 Node.js 22
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 建置純前端靜態 UI（不含資料分片）
+        run: |
+          set -euo pipefail
+          python3 -m pip install 'Pillow==11.3.0'
+          python3 frt/prepare_web.py
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          with Image.open("web/monster-share-v1.png") as im:
+              assert im.format == "PNG" and im.size == (512, 512)
+              im.verify()
+          html = Path("web/index.html").read_text(encoding="utf-8")
+          assert html.count('property="og:image"') == 1
+          assert 'content="index, follow, max-image-preview:large"' in html
+          assert 'href="https://discount.monsterport.com/"' in html
+          assert Path("web/robots.txt").exists() and Path("web/sitemap.xml").exists()
+          PY
+          npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0
+          node frt/build_static_ui.mjs web
+          rm -rf dist-cf dist-gh && mkdir -p dist-cf
+          cp -a web/. dist-cf/
+          python3 frt/cf-static/finalize_site.py --dist dist-cf
+          cp -al dist-cf dist-gh
+          python3 - <<'PY'
+          from pathlib import Path
+          gh = Path("dist-gh")
+          for name in ("robots.txt", "sitemap.xml", "_headers"):
+              (gh / name).unlink(missing_ok=True)
+          for page in ("index.html", "about.html"):
+              p = gh / page
+              text = p.read_text(encoding="utf-8").replace(
+                  'content="index, follow, max-image-preview:large"',
+                  'content="noindex, follow"',
+              )
+              p.unlink()
+              p.write_text(text, encoding="utf-8")
+          PY
+      - name: 部署純前端至 Cloudflare Pages（discount.monsterport.com）
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: |
+          npx --yes wrangler@3 pages deploy dist-cf --project-name=monsterport-discount-static --branch=main --commit-dirty=true
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: 上傳純前端至 GitHub Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-gh
+      - name: 部署純前端至 GitHub Pages（fafagoback.github.io/FoodRadar-TW/）
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: 驗收 CF Pages 與 GitHub Pages 前端版本
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+          const expected = JSON.parse(fs.readFileSync('dist-cf/version.json', 'utf8'));
+          (async () => {
+            for (const [name, base] of [
+              ['CF Pages', 'https://discount.monsterport.com/'],
+              ['GitHub Pages', 'https://fafagoback.github.io/FoodRadar-TW/'],
+            ]) {
+              let ok = false;
+              for (let i = 0; i < 18; i++) {
+                try {
+                  const r = await fetch(base + 'version.json?t=' + Date.now(), {
+                    headers: { 'Cache-Control': 'no-store' },
+                    signal: AbortSignal.timeout(15000),
+                  });
+                  if (!r.ok) throw Error(`HTTP ${r.status}`);
+                  const ver = await r.json();
+                  if (ver.version === expected.version && ver.asset_hash === expected.asset_hash) {
+                    console.log(`FRT_WEB_VERIFIED [${name}]=` + JSON.stringify(ver));
+                    ok = true;
+                    break;
+                  }
+                } catch (e) {
+                  console.log(`${name} check retry:`, e.message);
+                }
+                await new Promise(res => setTimeout(res, 5000));
+              }
+              if (!ok) throw Error(`${name} web version mismatch (expected ${expected.version})`);
+            }
+          })().catch(e => { console.error(e); process.exit(1); });
+          JS
+
+  handoff_cleanup:
+    name: 啟動 03 儲存空間清理
+    needs: deploy_data
+    if: ${{ needs.deploy_data.result == 'success' && github.ref == 'refs/heads/main' && inputs.source_run_id != '' && (inputs.handoff_id == '' || inputs.chain_cleanup == true) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 啟動 03 儲存空間清理
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          PAGE_HANDOFF_ID: ${{ inputs.handoff_id }}
+          PAGE_HANDOFF_LABEL: ${{ inputs.handoff_label }}
+          CRAWL_AFTER_RECOVERY: ${{ inputs.crawl_after_recovery || false }}
+        run: python3 frt/pipeline_handoff.py cleanup

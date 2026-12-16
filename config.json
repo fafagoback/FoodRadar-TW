@@ -1,0 +1,20 @@
+{
+  "fr_core_sha": "d0acf0e703c6371742dd28ddc68d9b2ac5932f77",
+  "scan_points_csv": "data/seeds/taiwan_scan_points_3km_land_only.csv",
+  "hf_repo_id": "hub-google/Foodradar-TW",
+  "hf_folder": "Raw",
+  "hf_raw_retention_days": 60,
+  "hf_raw_archive_retention_days": 180,
+  "fr_web_sha": "07cc71eac6af49ec8b143b665ab1bb6c39e1ab79",
+  "project": "frt",
+  "catalog_grouping": false,
+  "fr_reader_sha": "8a6c432c852d6a8496dec57d5813e321b8eb915d",
+  "crawl_rate": {
+    "initial_req_s": 8,
+    "fallback_req_s": 6,
+    "floor_req_s": 4.17,
+    "cooldown_seconds": 0,
+    "start_at_legacy": false,
+    "restart_on_rate_drop": true
+  }
+}

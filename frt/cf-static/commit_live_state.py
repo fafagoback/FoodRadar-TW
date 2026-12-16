@@ -1,0 +1,49 @@
+"""Commit HF State/current/receipt.json only after live static shards are verified on CF Pages & GitHub Pages."""
+import argparse, json, os, sys
+from pathlib import Path
+from huggingface_hub import HfApi
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "frt/sql-serving"))
+from state_recovery import CFG, STATE, PENDING, head, write, canonical_receipt, commit_computed
+
+
+def commit_live(state_file: Path, latest_file: Path) -> dict:
+    payload = json.loads(state_file.read_text(encoding="utf-8"))
+    latest = json.loads(latest_file.read_text(encoding="utf-8"))
+    receipt = canonical_receipt(payload["receipt"])
+    db = receipt.get("db") or {}
+    if (
+        db.get("backend") != "cf-static"
+        or db.get("generation") != latest.get("generation")
+        or db.get("sha256") != latest.get("sha256")
+        or db.get("batch") != latest.get("batch")
+    ):
+        raise ValueError("Live static shards do not match release state receipt")
+
+    api = HfApi(token=os.environ["HF_TOKEN"])
+    repo = CFG["hf_repo_id"]
+    commit_computed(api, repo, receipt, payload.get("history_prior"), allow_older=True)
+    rev = head(api, repo)
+    write(
+        api,
+        repo,
+        STATE,
+        receipt,
+        rev,
+        clear_pending=api.file_exists(repo, PENDING, repo_type="dataset", revision=rev),
+    )
+    print("FRT_LIVE_STATE_COMMITTED=" + json.dumps({"batch": db["batch"], "generation": db["generation"]}, ensure_ascii=False), flush=True)
+    return receipt
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--state", type=Path, required=True)
+    p.add_argument("--latest", type=Path, required=True)
+    a = p.parse_args()
+    commit_live(a.state, a.latest)
+
+
+if __name__ == "__main__":
+    main()
