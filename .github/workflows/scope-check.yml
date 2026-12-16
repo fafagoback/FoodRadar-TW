@@ -1,0 +1,27 @@
+name: FRT offline scope check
+on:
+  push:
+    branches: [feat/frt-three-batches]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python frt/bootstrap.py
+          python -m pip install -q -r requirements.txt pyyaml
+          python -m compileall -q src
+          python frt/tests/test_workload.py
+      - name: Verify existing pool, discovery and Raw without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49746110437 -n fr-runner-pool-crawl-a1-w0-seed -D audit-results
+          gh run download 49746110437 -n foodradar-shared-feed-a3b08673d02d92bc -D audit-results/discovery
+          gh run download 49746110437 -n fr-current-raw-metadata -D audit-results/metadata
+          python frt/tests/replay_scope.py audit-results 2026-12-16
+      - run: python -m unittest discover -s frt/tests -p 'test_*.py'

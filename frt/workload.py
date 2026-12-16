@@ -1,0 +1,222 @@
+"""FRT-only workload ledger and daily roster. No HTTP response bodies are read."""
+import csv
+import hashlib
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import zstandard as zstd
+
+TW = timezone(timedelta(hours=8))
+INDEX = "Workload/stores-v1.json.zst"
+SLOTS = ("morning", "noon", "evening")
+
+
+def pack(value):
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    return zstd.ZstdCompressor(level=4).compress(raw)
+
+
+def unpack(data):
+    return json.loads(zstd.ZstdDecompressor().decompress(data))
+
+
+def summary(message):
+    print(message, flush=True)
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as f:
+            print(message, file=f)
+
+
+def slot(config, now):
+    requested = os.getenv("FRT_SLOT", "auto")
+    if requested == "auto":
+        requested = min(SLOTS, key=lambda s: abs(now.hour - config["crawl_hours_tw"][s]))
+    if requested not in SLOTS:
+        raise ValueError("Unknown crawl slot")
+    return {"day": now.date().isoformat(), "slot": requested, "started_at": now.isoformat()}
+
+
+def status(s):
+    if s.get("success") is not True:
+        return "failed"
+    return "complete" if s.get("catalog_complete") is True and not s.get("catalog_partial") else "partial"
+
+
+def observe(rows, stores, batch, threshold):
+    from distributed_crawl import workload_weight
+    counts = dict(complete=0, partial=0, failed=0, promoted=0, demoted=0, added=0, retained=0)
+    fallback = datetime.strptime(batch, "%Y%m%d%H%M%S").replace(tzinfo=TW).isoformat(timespec="microseconds")
+    for s in stores:
+        sid = s["store_uuid"]
+        state = status(s)
+        counts[state] += 1
+        ts = datetime.fromisoformat(s.get("captured_at") or fallback).astimezone(TW).isoformat(timespec="microseconds")
+        row = rows.setdefault(sid, {})
+        if (ts, batch) <= (row.get("last_attempt_at", ""), row.get("attempt_batch", "")):
+            continue
+        row.update(last_attempt_at=ts, attempt_batch=batch, capture_status=state)
+        if state == "failed":
+            counts["retained"] += 1
+            continue
+        row["last_observation_at"] = ts
+        for key in ("store_url", "crawl_elapsed_ms", "crawl_api_requests", "catalog_section_count"):
+            if s.get(key) is not None:
+                row[key] = s[key]
+        row["product_count"] = s.get("catalog_unique_skus")
+        row["catalog_page_count"] = len(s.get("catalog_responses") or [])
+        if state != "complete" or not any(s.get(k) for k in (
+                "crawl_elapsed_ms", "crawl_api_requests", "catalog_responses", "catalog_section_count")):
+            counts["retained"] += 1
+            continue
+        old = row.get("workload_weight")
+        weight = workload_weight(s)
+        counts["added"] += old is None
+        counts["promoted"] += (old or 400) < threshold <= weight
+        counts["demoted"] += weight < threshold <= (old or 400)
+        row.update(workload_weight=weight, last_success_at=ts, source_batch=batch,
+                   is_large_store=weight >= threshold)
+    return counts
+
+
+def seen(rows, stores, started_at):
+    for s in stores:
+        row = rows.setdefault(s["store_uuid"], {})
+        if started_at > row.get("last_seen_at", ""):
+            row["last_seen_at"] = started_at
+            for key in ("name", "store_url", "store_lat", "store_lon"):
+                if s.get(key) not in (None, ""):
+                    row[key] = s[key]
+
+
+def freeze(rows, day, threshold):
+    return dict(day=day, threshold=threshold, large=sorted(
+        sid for sid, row in rows.items() if row.get("workload_weight", 400) >= threshold))
+
+
+def select(discovered, snapshot, plan):
+    if snapshot["day"] != plan["day"] or plan["slot"] not in SLOTS:
+        raise ValueError("Wrong daily workload snapshot")
+    large = set(snapshot["large"])
+    found = set(discovered)
+    selected = found & large if plan["slot"] == "noon" else found - large
+    if not selected:
+        raise ValueError("No scheduled tasks. Keep current release")
+    return dict(**plan, threshold=snapshot["threshold"], snapshot=hashlib.sha256(pack(snapshot)).hexdigest(),
+                large_total=len(large), large_found=len(found & large), discovered=len(found),
+                excluded=sorted(found - selected))
+
+
+def export(rows, output, threshold):
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    fields = ["store_uuid", "name", "store_url", "store_lat", "store_lon", "workload_weight",
+              "is_large_store", "product_count", "catalog_section_count", "catalog_page_count",
+              "crawl_api_requests", "crawl_elapsed_ms", "capture_status", "source_batch",
+              "last_seen_at", "last_success_at", "last_observation_at", "attempt_batch"]
+    ordered = sorted(rows, key=lambda sid: (-rows[sid].get("workload_weight", 400), sid))
+    for label in ("all", "large"):
+        with (output / (label + ".csv")).open("w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(f, fields, extrasaction="ignore")
+            writer.writeheader()
+            for sid in ordered:
+                r = rows[sid]
+                large = r.get("workload_weight", 400) >= threshold
+                if label == "large" and not large:
+                    continue
+                name = r.get("name", "")
+                writer.writerow(dict(r, store_uuid=sid, is_large_store=large,
+                                     name=("'" + name if name.lstrip().startswith(("=", "+", "-", "@")) else name)))
+    weights = [r.get("workload_weight", 400) for r in rows.values()]
+    with (output / "thresholds.csv").open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f)
+        writer.writerow(["threshold", "stores", "store_fraction", "weight_fraction"])
+        for n in sorted({5000, 10000, threshold, 30000, 50000}):
+            group = [w for w in weights if w >= n]
+            writer.writerow([n, len(group), len(group)/len(rows), sum(group)/sum(weights)])
+
+
+class Ledger:
+    def __init__(self, config):
+        from huggingface_hub import HfApi
+        self.api = HfApi(token=os.environ["HF_TOKEN"])
+        self.repo = config["hf_repo_id"]
+        self.threshold = config["large_store_weight_threshold"]
+        self.refresh()
+
+    def refresh(self):
+        self.rev = self.api.repo_info(self.repo, repo_type="dataset").sha
+
+    def read(self, path):
+        from huggingface_hub.errors import EntryNotFoundError
+        try:
+            return Path(self.api.hf_hub_download(self.repo, path, repo_type="dataset", revision=self.rev))
+        except EntryNotFoundError:
+            return None
+
+    def commit(self, changes):
+        from huggingface_hub import CommitOperationAdd
+        self.api.create_commit(repo_id=self.repo, repo_type="dataset", parent_commit=self.rev,
+                               commit_message="Update FRT workload observations",
+                               operations=[CommitOperationAdd(path_in_repo=k, path_or_fileobj=pack(v))
+                                           for k, v in changes.items()])
+
+    def load(self):
+        existing = self.read(INDEX)
+        if existing:
+            rows = unpack(existing.read_bytes())
+            if not rows:
+                raise ValueError("Empty workload index")
+            return rows
+        rows = {}
+        for pointer in ("Raw/latest.json", "Raw/latest-partial.json"):
+            path = self.read(pointer)
+            if path:
+                raw = json.loads(path.read_bytes())
+                if raw.get("crawl_scope"):
+                    raise ValueError("Missing workload history after split")
+                observe(rows, raw["stores"], raw["batch_id"], self.threshold)
+                del raw
+        if not any("workload_weight" in r for r in rows.values()):
+            raise ValueError("No valid workload history")
+        return rows
+
+    def prepare(self, plan, stores):
+        key = "Workload/large_stores/" + plan["day"] + ".json.zst"
+        rows = self.load()
+        path = self.read(key)
+        if path:
+            snapshot = unpack(path.read_bytes())
+        else:
+            snapshot = freeze(rows, plan["day"], self.threshold)
+            self.commit({key: snapshot, INDEX: rows})
+        schedule = select(stores, snapshot, plan)
+        summary(f"### {plan['day']} {plan['slot']}\n探索 {len(stores):,} 家，大型清單 {len(snapshot['large']):,} 家，"
+                f"本輪大型 {schedule['large_found']:,} 家，一般 {len(stores)-schedule['large_found']:,} 家，"
+                f"排除 {len(schedule['excluded']):,} 家，應爬 {len(stores)-len(schedule['excluded']):,} 家。")
+        return schedule, {sid: rows.get(sid, {}).get("workload_weight", 400) for sid in stores}
+
+    def finish(self, schedule, discovered, stores, batch):
+        if not schedule:
+            return
+        from discovery_evidence import scheduled_ids
+        if set(scheduled_ids(sorted(discovered), schedule)) != {s["store_uuid"] for s in stores}:
+            raise ValueError("Capture roster mismatch")
+        key = "Workload/runs/" + batch + ".json.zst"
+        self.refresh()
+        rows = self.load()
+        previous = self.read(key)
+        if previous:
+            report = unpack(previous.read_bytes())
+            if report["schedule"] != schedule:
+                raise ValueError("Batch already recorded with different schedule")
+        else:
+            seen(rows, discovered.values(), schedule["started_at"])
+            counts = observe(rows, stores, batch, self.threshold)
+            report = dict(schedule=schedule, counts=counts, finished_at=datetime.now(TW).isoformat(),
+                          results={s["store_uuid"]: status(s) for s in stores})
+            self.commit({INDEX: rows, key: report})
+        summary("### 工作量更新\n" + json.dumps(report["counts"]))
+        export(rows, "data/workload", self.threshold)
+

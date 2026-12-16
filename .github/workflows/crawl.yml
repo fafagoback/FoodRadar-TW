@@ -4,6 +4,11 @@ run-name: "FRT 01｜${{ inputs.mode == 'resume' && '接續資料庫與彙整' ||
 on:
   workflow_dispatch:
     inputs:
+      slot:
+        description: 台灣時間自動選擇批次，接續沿用原名冊
+        type: choice
+        options: [auto, morning, noon, evening]
+        default: auto
       mode:
         description: 'crawl=爬蟲與分片；resume=接續第16台；replay=既有 HF Raw 重算；rebuild_db=State 重建；resume_db16=接續已完成 DB 工作池成果'
         type: choice
@@ -91,6 +96,8 @@ jobs:
           print("FRT_HF_TARGET_VERIFIED="+cfg['hf_repo_id']+'/'+cfg['hf_folder'])
           PY
       - name: 產生全台掃描點及15台分工
+        env:
+          FRT_SLOT: ${{ inputs.slot || 'auto' }}
         run: python src/national_discovery.py plan
       - name: 保存本階段成果
         uses: actions/upload-artifact@v4
@@ -662,6 +669,15 @@ jobs:
           fi
           df -h
 
+      - name: 保存店家工作量與分類統計
+        if: ${{ steps.original_raw.outputs.found != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-workload
+          path: data/workload/
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: warn
       - name: 彙整完整失敗店家清單（含重試成功）
         if: ${{ !cancelled() && steps.original_raw.outputs.found != 'true' }}
         continue-on-error: true

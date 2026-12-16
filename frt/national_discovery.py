@@ -66,6 +66,9 @@ def expected_points(config):
 def plan(config, root=ROOT):
     points = expected_points(config)
     data = {**identity(), "scope": "custom", "points": points, "workers": WORKERS}
+    if os.getenv("FRT_SLOT"):
+        from frt_workload import slot, TW, datetime
+        data["batch"] = slot(config, datetime.now(TW))
     write(root / "data/national-plan.json", data)
     print(f"【掃描計畫】全台 {len(points):,} 個掃描點，分配給 {WORKERS} 台工作機。", flush=True)
     print(f"FRT_ORIGINAL_UE_COORDINATES={len(points)}", flush=True)
@@ -235,7 +238,11 @@ def merge(config, root=ROOT):
         if set(evidence.sources)!=set(bodies):
             raise ValueError("FRT Feed Raw inventory changed during merge")
     section_weights = {}
-    estimates = latest_raw_workload_weights(config, section_weights)
+    if master.get("batch"):
+        from frt_workload import Ledger
+        schedule, estimates = Ledger(config).prepare(master["batch"], stores)
+    else:
+        estimates = latest_raw_workload_weights(config, section_weights)
     feed = {
         "ownership": None,
         "owner_count": WORKERS,
@@ -257,6 +264,8 @@ def merge(config, root=ROOT):
     }
     if os.getenv("FR_QUEUE_BACKEND") in ("sb","runner"):
         feed["roster_source"]="sb"
+    if master.get("batch"):
+        feed["crawl_scope"] = schedule
     location = folder / "discovery.json"
     # The shared manifest is downloaded by all 15 crawl workers; compact
     # JSON keeps its identical content/contract with fewer transferred bytes.

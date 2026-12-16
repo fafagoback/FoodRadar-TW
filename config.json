@@ -1,5 +1,5 @@
 {
-  "fr_core_sha": "d0acf0e703c6371742dd28ddc68d9b2ac5932f77",
+  "fr_core_sha": "5b4396e7bf10cf93b54cb7b68e5acc00f34f3d24",
   "scan_points_csv": "data/seeds/taiwan_scan_points_3km_land_only.csv",
   "hf_repo_id": "hub-google/Foodradar-TW",
   "hf_folder": "Raw",
@@ -7,6 +7,8 @@
   "hf_raw_archive_retention_days": 180,
   "fr_web_sha": "07cc71eac6af49ec8b143b665ab1bb6c39e1ab79",
   "project": "frt",
+  "large_store_weight_threshold": 20000,
+  "crawl_hours_tw": {"morning": 6, "noon": 12, "evening": 18},
   "catalog_grouping": false,
   "fr_reader_sha": "8a6c432c852d6a8496dec57d5813e321b8eb915d",
   "crawl_rate": {
@@ -15,6 +17,6 @@
     "floor_req_s": 4.17,
     "cooldown_seconds": 0,
     "start_at_legacy": false,
-    "restart_on_rate_drop": true
+    "restart_on_rate_drop": false
   }
 }

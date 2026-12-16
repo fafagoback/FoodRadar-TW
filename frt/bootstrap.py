@@ -131,6 +131,10 @@ def main():
             else:
                 shutil.copy2(source, destination)
         shutil.copy2(ROOT / "frt/national_discovery.py", ROOT / "src/national_discovery.py")
+        shutil.copy2(ROOT / "frt/workload.py", ROOT / "src/frt_workload.py")
+        replace_file("src/stream_ingest.py", [
+            ('    mf=stage/"manifest.json"', '    if shared.get("crawl_scope"):\n        from frt_workload import Ledger\n        Ledger(config).finish(shared["crawl_scope"], discovered, [s for group in by_worker.values() for s in group], batch)\n    mf=stage/"manifest.json"'),
+        ])
         # Catalog capture, retry, lifecycle and diagnostic logic are inherited from FR.
         replace_file("src/stream_ingest.py", [
             ('        ids = state["tasks"]\n        failed = finished_matrix_failures(state)',
@@ -358,6 +362,8 @@ def main():
         frconfig = json.loads((old / "config.json").read_text(encoding="utf-8"))
         frconfig.update(
             project=settings["project"],
+            crawl_hours_tw=settings["crawl_hours_tw"],
+            large_store_weight_threshold=settings["large_store_weight_threshold"],
             fr_reader_sha=settings.get("fr_reader_sha",sha),
             catalog_grouping=settings.get("catalog_grouping",False),
             crawl_rate=settings.get("crawl_rate"),
