@@ -1,0 +1,44 @@
+name: Google geocoder browser experiment
+on:
+  push:
+    branches: [experiment/google-geocoder-browser-20261211]
+    paths: ['.github/workflows/google-geocoder-browser-experiment.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: npm install --no-save playwright-core
+      - name: Test normal map interaction and supported messaging
+        run: |
+          node <<'NODE'
+          const {chromium}=require('playwright-core');
+          const http=require('http');
+          (async()=>{
+            const child=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<button onclick="parent.postMessage({lat:25.03,lng:121.56},\'http://127.0.0.1:8765\')">Select mock point</button>');});
+            const host=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<input id="lat"><input id="lng"><iframe id="map" width="650" height="450"></iframe><script>window.events=[];addEventListener("message",e=>{if(e.source!==document.querySelector("iframe").contentWindow)return;events.push({origin:e.origin,type:typeof e.data});if(e.origin==="http://127.0.0.1:8766"&&Number.isFinite(e.data?.lat)&&Number.isFinite(e.data?.lng)){document.querySelector("#lat").value=e.data.lat;document.querySelector("#lng").value=e.data.lng;}});</script>');});
+            await Promise.all([new Promise(r=>host.listen(8765,'127.0.0.1',r)),new Promise(r=>child.listen(8766,'127.0.0.1',r))]);
+            const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
+            try{
+              const p=await browser.newPage({viewport:{width:900,height:700}});
+              await p.goto('http://127.0.0.1:8765');
+              await p.locator('#map').evaluate(f=>f.src='http://127.0.0.1:8766');
+              await p.frameLocator('#map').getByRole('button').click();
+              console.log('CONTROL',JSON.stringify(await p.evaluate(()=>({events:window.events,lat:document.querySelector('#lat').value,lng:document.querySelector('#lng').value}))));
+              await p.evaluate(()=>{window.events=[];document.querySelector('#lat').value='';document.querySelector('#lng').value='';});
+              const url='https://www.google.com/maps?q='+encodeURIComponent('台北市信義區信義路五段7號')+'&output=embed';
+              await p.locator('#map').evaluate((f,url)=>f.src=url,url);
+              await p.waitForTimeout(10000);
+              const before=await p.evaluate(()=>window.events.slice());
+              const rect=await p.locator('#map').boundingBox();
+              await p.mouse.click(rect.x+rect.width/2,rect.y+rect.height/2);
+              await p.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
+              await p.mouse.wheel(0,-200);
+              await p.waitForTimeout(5000);
+              console.log('GOOGLE',JSON.stringify({before,...await p.evaluate(()=>({events:window.events,lat:document.querySelector('#lat').value,lng:document.querySelector('#lng').value}))}));
+              console.log('FRAME_URL',p.frames().map(f=>f.url().split('?')[0]));
+            }finally{await browser.close();host.close();child.close();}
+          })().catch(e=>{console.error(e);process.exit(1);});
+          NODE
