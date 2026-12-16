@@ -12,6 +12,23 @@ from release import run_projection, build_from_native
 
 
 class StaticParity(unittest.TestCase):
+    def test_prior_only_store(self):
+        from db_worker import compute_task
+        from db_store_result import compute_store
+        from test_direct_db16 import document, PID, IDS, NOW
+        from datetime import datetime
+        from types import SimpleNamespace
+        import copy
+        sid = IDS[0]
+        shop = compute_store(sid,[(BATCHES[0],document(sid,[PID]),False)])["shop"]
+        inputs = SimpleNamespace(plan={"staged":{BATCHES[1]:{"scoped":True}}},
+                                 history=lambda key:copy.deepcopy(shop))
+        result = compute_task(sid,[BATCHES[1]],{BATCHES[1]:{}},{},inputs=inputs,
+                              retention_at=datetime.fromisoformat(NOW))
+        self.assertEqual(result["shop"][0],shop[0])
+        self.assertEqual(result["shop"][2],shop[2])
+        self.assertEqual(result["counts"],{BATCHES[1]:{}})
+
     def test_geo_and_history(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

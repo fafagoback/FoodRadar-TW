@@ -21,7 +21,7 @@ jobs:
           node-version: '22'
       - run: |
           cd frt/tests
-          python -m unittest test_static_scope test_workload test_national_discovery_io test_entity_retention test_db_failure_policy test_db16_row_cache
+          PYTHONPATH=../.. python -m unittest test_static_scope test_workload test_national_discovery_io test_entity_retention test_db_failure_policy test_db16_row_cache
       - name: Verify existing pool, discovery and Raw without publishing
         env:
           GH_TOKEN: ${{ github.token }}

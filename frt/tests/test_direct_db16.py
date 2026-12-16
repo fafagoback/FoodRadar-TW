@@ -48,6 +48,7 @@ def fixture(root,ids=IDS,preprocessed=False):
         snapshots=[]
         for j,batch in enumerate(BATCHES):
             doc=document(sid,[PID])
+            doc["geo"] = {"latitude":25.04, "longitude":121.52}
             item=doc["hasMenu"]["hasMenuSection"][0]["hasMenuItem"][0]
             price=100 if j==0 else 70
             item["offers"]["price"]=price
