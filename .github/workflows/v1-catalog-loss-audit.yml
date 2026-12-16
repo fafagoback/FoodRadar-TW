@@ -1,0 +1,127 @@
+name: FRT historical V1 catalog loss audit
+on:
+  push:
+    branches: [experiment/v1-catalog-loss-audit-20261214]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python frt/bootstrap.py
+      - run: python -m pip install -r requirements.txt
+      - name: Compare original captured product UUIDs, read only
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python -u - <<'PY'
+          import os,sys,json,hashlib,re,collections
+          from pathlib import Path
+          from huggingface_hub import hf_hub_download
+          sys.path.insert(0,'src')
+          from raw_capture import open_seekable_raw_archive
+          from catalog_complete import _catalog_entries
+          from raw_io import digest_file
+          cfg=json.loads(Path('config.json').read_text())
+          def download(name):
+              return Path(hf_hub_download(cfg['hf_repo_id'],name,repo_type='dataset',token=os.environ['HF_TOKEN']))
+          m=json.loads(download('Raw/latest.json').read_text())
+          print('BATCH',m['batch_id'],'complete',m.get('complete'),'stores',len(m['stores']),flush=True)
+          archive=download(m['archive_path'])
+          index=download(m['index_path']) if m.get('index_path') else None
+          assert digest_file(archive)==m['archive_sha256']
+          if index: assert digest_file(index)==m['index_sha256']
+          counts=collections.Counter()
+          buckets=collections.defaultdict(collections.Counter)
+          examples=[]
+          def items(groups):
+              if not isinstance(groups,list): return []
+              return [item for group in groups if isinstance(group,dict) for item in (((group.get('payload') or {}).get('standardItemsPayload') or {}).get('catalogItems') or []) if isinstance(item,dict)]
+          def ids(items):
+              result=set()
+              for item in items:
+                  uid=item.get('uuid') or item.get('itemUuid') or item.get('id')
+                  if not isinstance(uid,str) or not uid.strip(): raise ValueError('missing native product ID')
+                  result.add(uid.strip())
+              return result
+          def v1_ids(native):
+              return ids([i for g in (native.get('catalogSectionsMap') or {}).values() for i in items(g)])
+          def v2_ids(body):
+              data,groups=_catalog_entries(body)
+              return ids(items(groups))
+          with open_seekable_raw_archive(archive,index) as raw:
+              members={x.name:x for x in raw.getmembers() if x.isfile()}
+              assert set(members)==set(m['responses'])
+              probes=collections.defaultdict(list)
+              for name in members:
+                  match=re.search(r'catalog/([^/]+)/store-attempt-(\d+)-section-000-None-sub-none-page-0000-offset-001000-attempt-\d+-status-200\.body$',name)
+                  if match: probes[(match[1],int(match[2]))].append(name)
+              def read(name):
+                  data=raw.extractfile(members[name]).read()
+                  assert hashlib.sha256(data).hexdigest()==m['responses'][name]
+                  return json.loads(data)
+              for s in m['stores']:
+                  counts['stores_total']+=1
+                  if s.get('success') is not True or s.get('inactive') or s.get('catalog_complete') is not True:
+                      counts['excluded_noncomplete_or_inactive']+=1
+                      continue
+                  try:
+                      native=read(s['response_path'])['data']
+                      if native.get('aisles') or (native.get('catalogSectionPagingInfo') or {}).get('hasMore') is True: continue
+                      counts['eligible_offset']+=1
+                      section_count=len(native.get('sections') or [])
+                      v1=v1_ids(native)
+                      rows=s.get('catalog_responses') or []
+                      baseline=set(v1); no_probe=set(v1)
+                      for row in rows:
+                          sku=v2_ids(read(row['path']))
+                          baseline.update(sku)
+                          if not (row.get('offset')==1000 and row.get('section_uuid') is None and row.get('subsection_uuid') is None):
+                              no_probe.update(sku)
+                      attempt_match=re.search(r'-attempt-(\d+)-',s['response_path'])
+                      probe_names=probes.get((s['store_uuid'],int(attempt_match[1])),[]) if attempt_match else []
+                      valid_probes=[]
+                      for name in probe_names:
+                          body=read(name)
+                          try: valid_probes.append(v2_ids(body))
+                          except ValueError: continue
+                      b=buckets[str(section_count) if section_count<=5 else '6+']
+                      for c in [counts,b]:
+                          c['eligible_stores']+=1
+                          c['baseline_products']+=len(baseline)
+                          c['v1_products']+=len(v1)
+                          c['v1_missing_products']+=len(baseline-v1)
+                          c['v1_missing_stores']+=bool(baseline-v1)
+                          c['offset_removed_missing_products']+=len(baseline-no_probe)
+                          c['offset_removed_missing_stores']+=bool(baseline-no_probe)
+                          c['probe_unknown']+=not valid_probes
+                          c['probe_nonempty']+=any(valid_probes)
+                          c['probe_empty_confirmed']+=bool(valid_probes) and not any(valid_probes)
+                          c['offset_safe_one_request']+=bool(valid_probes) and not any(valid_probes) and all(int(r.get('offset',0))<1000 for r in rows) and bool(rows)
+                          c['v1_only_eligible_stores']+=section_count<=1
+                          c['v1_only_missing_products']+=len(baseline-v1) if section_count<=1 else 0
+                          c['v1_only_missing_stores']+=bool(baseline-v1) and section_count<=1
+                          c['v1_only_safe_stores']+=section_count<=1 and baseline==v1 and bool(v1)
+                      if (baseline-v1 or any(valid_probes)) and len(examples)<30:
+                          examples.append({'section_count':section_count,'baseline':len(baseline),'v1':len(v1),'missing':len(baseline-v1),'nonempty_probe':any(valid_probes)})
+                  except (ValueError,TypeError,KeyError,AttributeError) as e:
+                      counts['unverifiable']+=1
+                      if counts['unverifiable']<=5: print('UNVERIFIABLE',type(e).__name__,str(e)[:120])
+                  if counts['stores_total']%10000==0: print('PROGRESS',dict(counts),flush=True)
+          result={'batch':m['batch_id'],'complete':m.get('complete'),'counts':dict(counts),'by_section_count':{k:dict(v) for k,v in buckets.items()},'examples':examples}
+          Path('catalog-audit.json').write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2),flush=True)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('## Historical V1 audit\n\n```json\n'+json.dumps(result,indent=2)+'\n```\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog-audit
+          path: catalog-audit.json
+          retention-days: 7
