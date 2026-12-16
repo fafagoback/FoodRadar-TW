@@ -1,0 +1,60 @@
+name: FRT｜CF Pages 靜態分片直接部署（wrangler）
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: '01 爬蟲 Run ID（含 frt-sql-staging artifact）'
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  deploy:
+    name: 建置地理分片並 Direct Upload 至 Cloudflare Pages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 下載 frt-sql-staging Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frt-sql-staging
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: data/cf-staging
+      - name: 建置靜態 UI 與地理分片
+        run: |
+          set -euo pipefail
+          python3 -m pip install 'Pillow==11.3.0'
+          FRT_DEPLOY_MODE=cf-static python3 frt/prepare_web.py
+          npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0
+          node frt/build_static_ui.mjs web
+          rm -rf dist-cf && mkdir -p dist-cf
+          cp -a web/. dist-cf/
+          python3 frt/cf-static/build_shards.py --spool data/cf-staging/spool --out dist-cf
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          latest = json.loads(Path("dist-cf/data/latest.json").read_text(encoding="utf-8"))
+          Path("dist-cf/version.json").write_text(json.dumps({
+              "version": latest["batch"] + "-cf-static-" + os.environ["GITHUB_SHA"][:12],
+              "batch": latest["batch"],
+              "commit": os.environ["GITHUB_SHA"],
+              "db_sha256": latest["sha256"],
+              "generation": latest["generation"],
+              "storage": "cf-static-shards-v1",
+          }, ensure_ascii=False), encoding="utf-8")
+          PY
+      - name: 使用 wrangler Direct Upload 部署至 Cloudflare Pages
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: |
+          npx --yes wrangler@3 pages deploy dist-cf --project-name=monsterport-discount-static --branch=main --commit-dirty=true

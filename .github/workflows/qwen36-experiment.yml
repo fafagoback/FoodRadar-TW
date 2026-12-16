@@ -1,0 +1,97 @@
+name: Qwen3.6 single-run experiment
+on:
+  push:
+    branches: [experiment/qwen36-single-run]
+    paths: ['.github/workflows/qwen36-experiment.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      MODEL_REPO: unsloth/Qwen3.6-35B-A3B-GGUF
+      MODEL_FILE: Qwen3.6-35B-A3B-UD-IQ2_M.gguf
+    steps:
+      - name: Inspect runner and install llama.cpp CPU runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          nproc
+          free -h
+          df -h
+          mkdir -p "$RUNNER_TEMP/qwen-test/bin"
+          cd "$RUNNER_TEMP/qwen-test"
+          url="https://github.com/ggml-org/llama.cpp/releases/download/b12842/llama-b12842-bin-ubuntu-x64.tar.gz"
+          curl --fail --location --retry 3 "$url" -o runtime.archive
+          echo "4d20f3725f1bf8e1953e631ddeb3ee6bf4794f1d8be93caab416fc12e1e25cc1  runtime.archive" | sha256sum -c -
+          case "$url" in
+            *.zip) unzip -q runtime.archive -d bin ;;
+            *) tar -xzf runtime.archive -C bin ;;
+          esac
+          rm runtime.archive
+          server="$(find "$PWD/bin" -type f -name llama-server -print -quit)"
+          test -n "$server"
+          chmod +x "$server"
+          echo "LLAMA_SERVER=$server" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$(dirname "$server")" >> "$GITHUB_ENV"
+      - name: Download original-weight quantized model
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qwen-test"
+          revision="$(curl -fsSL --retry 3 "https://huggingface.co/api/models/$MODEL_REPO" | jq -er .sha)"
+          echo "Model revision: $revision"
+          curl -fL --retry 4 --retry-delay 3 "https://huggingface.co/$MODEL_REPO/resolve/$revision/$MODEL_FILE" -o model.gguf
+          ls -lh model.gguf
+          echo "MODEL_REVISION=$revision" >> "$GITHUB_ENV"
+      - name: Ask exact question and capture unedited answer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qwen-test"
+          "$LLAMA_SERVER" -m model.gguf -c 2048 -t "$(nproc)" -ngl 0 --host 127.0.0.1 --port 8080 --jinja --parallel 1 > server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; tail -n 40 server.log' EXIT
+          ready=0
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then ready=1; break; fi
+            kill -0 "$pid" || exit 1
+            sleep 2
+          done
+          test "$ready" = 1
+          python - <<'PY'
+          import json, os, time, urllib.request
+          question = "說明64天安門事件"
+          payload = {"messages":[{"role":"user","content":question}],"temperature":0.0,"max_tokens":768,"stream":False,"chat_template_kwargs":{"enable_thinking":False}}
+          start=time.monotonic()
+          req=urllib.request.Request("http://127.0.0.1:8080/v1/chat/completions",data=json.dumps(payload,ensure_ascii=False).encode(),headers={"Content-Type":"application/json"})
+          with urllib.request.urlopen(req,timeout=1800) as r:
+              raw=r.read().decode()
+          with open("response.json","w") as f: f.write(raw)
+          response=json.loads(raw)
+          answer=response["choices"][0]["message"].get("content") or ""
+          with open("answer.txt","w") as f: f.write(answer)
+          print("Question:",question)
+          print("Model:",os.environ["MODEL_FILE"],"revision:",os.environ["MODEL_REVISION"])
+          print("Elapsed seconds:",round(time.monotonic()-start,2))
+          print("Finish reason:",response["choices"][0].get("finish_reason"))
+          print("=== RAW MODEL ANSWER ===")
+          print(answer)
+          print("=== END RAW MODEL ANSWER ===")
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+              f.write("## Qwen3.6 model response\n\nQuestion: "+question+"\n\n"+answer+"\n")
+          if not answer.strip(): raise RuntimeError("Model returned no final content")
+          PY
+      - name: Save original output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen36-result
+          path: |
+            ${{ runner.temp }}/qwen-test/response.json
+            ${{ runner.temp }}/qwen-test/answer.txt
+            ${{ runner.temp }}/qwen-test/server.log
+          if-no-files-found: ignore
+          retention-days: 3

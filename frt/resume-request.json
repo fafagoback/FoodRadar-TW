@@ -1,0 +1,9 @@
+{
+  "mode": "resume_db_from_uploaded_artifacts",
+  "source_run_id": 46377612279,
+  "batch_id": "20261130191406",
+  "source_artifacts": 15,
+  "expected_stores": 51465,
+  "no_ubereats_requests": true,
+  "no_redecode": true
+}
