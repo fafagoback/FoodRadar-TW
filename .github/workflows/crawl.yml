@@ -51,7 +51,7 @@ permissions:
   actions: write
   id-token: write
 concurrency:
-  group: frt-crawl-pipeline-v3
+  group: frt-crawl-pipeline-v3${{ inputs.mode == 'crawl' && inputs.slot == 'noon' && '-noon' || '' }}
   cancel-in-progress: false
 env:
   FR_DISCOVERY_SCOPE: custom
@@ -63,7 +63,7 @@ jobs:
     name: 全台掃描點位分工
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 340
     permissions:
       contents: read
       actions: write
@@ -71,6 +71,11 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 等待前批工作機釋出，允許與 DB16 同時執行
+        if: ${{ github.ref_name == 'main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 frt/schedule.py capacity
       - name: 使用唯一 FR 核心程式
         run: python3 frt/bootstrap.py
       - name: 驗證掃描點設定及三角網格（爬取前）

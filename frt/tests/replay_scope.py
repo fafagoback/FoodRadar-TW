@@ -8,7 +8,7 @@ import sys
 root = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(root/"src"), str(root/"frt")]
 from discovery_evidence import read_manifest, write_worker_roster, compact_bytes
-from dynamic_crawl import shared_identity
+from dynamic_crawl import shared_identity, runtime_queue, initial_state
 from workload import freeze, select, observe, seen, export, SLOTS
 from fr_db.delivery_projection import project_verified_discovery
 
@@ -35,6 +35,13 @@ for name in SLOTS:
     _,digest,ids = shared_identity(path)
     _,epoch,worker_ids = shared_identity(worker)
     assert digest[:16]==epoch and ids==worker_ids
+    db = base / (name+".sqlite")
+    assert not db.exists()
+    os.environ.update(FR_QUEUE_BACKEND="runner",FR_RUNNER_POOL_FILE=str(db),FR_RUNNER_POOL_CREATE="1")
+    queue = runtime_queue()
+    queue.initialize(initial_state(feed["run_id"],epoch,feed["source_sha"],ids,weights=seed))
+    actual = dict(sqlite3.connect(db).execute("SELECT sid,priority FROM tasks"))
+    assert actual == {sid:seed[sid] for sid in ids}
     sets[name] = set(ids)
     print(name,len(ids),len(scope["excluded"]),flush=True)
     path.unlink()

@@ -37,7 +37,7 @@ def history_rows(store, products, quotes, indices):
                       for fields, mask in sorted(variants.items())]
             for ordinal, variants in sorted(groups.items())}
 
-def prepare_shop(shop, latest, raw_sha):
+def prepare_shop(shop, latest, raw_sha, *, scoped=False):
     store, products, quotes = shop
     products = sorted(products, key=lambda p: p["product_uuid"])
     products = [{**p, "catalog_web": json.loads(p.get("catalog_web") or "{}")
@@ -47,7 +47,7 @@ def prepare_shop(shop, latest, raw_sha):
     tokens = {field: sorted({p[field] for p in products if isinstance(p.get(field), str)})
               for field in FIELDS}
     counts = {"stores": 1, "products": len(products), "observations": len(quotes)}
-    logical = SimpleNamespace(parts=[SimpleNamespace(d=tokens)], shops=lambda: iter([(store, products, quotes)]),
+    logical = SimpleNamespace(scoped=scoped, parts=[SimpleNamespace(d=tokens)], shops=lambda: iter([(store, products, quotes)]),
                               stats=lambda: counts, batch_rows=lambda: [(None, latest)])
     projection = project_overlay_inventory(logical, include_definitions=True)
     raw_id = binary_uuid(sid)

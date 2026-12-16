@@ -13,10 +13,10 @@ def load(filename):
 
 
 class WorkflowContractTests(unittest.TestCase):
-    def test_four_workflows_only(self):
+    def test_project_workflows(self):
         self.assertEqual(
             sorted(f.name for f in WORKFLOWS.glob("*.yml")),
-            ["04_keepalive.yml", "crawl.yml", "fr-retention.yml", "pages.yml"],
+            ["04_keepalive.yml", "crawl.yml", "fr-retention.yml", "holiday-deploy.yml", "pages.yml"],
         )
         self.assertNotIn("push", load("04_keepalive.yml")["on"])
 
@@ -50,7 +50,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("frt/cf-static/commit_live_state.py", text)
         self.assertNotIn("frt-sql-staging", text)
         smoke_idx = next(i for i, s in enumerate(data_steps) if s.get("id") == "data_smoke")
-        commit_idx = next(i for i, s in enumerate(data_steps) if "commit_live_state.py" in s.get("run", ""))
+        preflight = next(i for i, s in enumerate(data_steps) if "--check-only" in s.get("run", ""))
+        deploy = next(i for i, s in enumerate(data_steps) if "wrangler@3 pages deploy" in s.get("run", ""))
+        self.assertLess(preflight,deploy)
+        commit_idx = next(i for i, s in enumerate(data_steps) if "commit_live_state.py" in s.get("run", "") and "--check-only" not in s["run"])
         self.assertLess(smoke_idx, commit_idx, "HF State/current must only be committed after live data-site verification")
         self.assertGreater(len(web_steps), 5)
 

@@ -199,7 +199,7 @@ def main():
             ("                result[\"frame\"]=[len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]",
              "                result[\"frame\"]=[len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]\n"
              "                if latest is not None:\n"
-             "                    prepared=encode_prepared(prepare_shop(shop,latest,result['frame'][1]))\n"
+             "                    prepared=encode_prepared(prepare_shop(shop,latest,result['frame'][1], scoped=plan.get('staged',{}).get(plan['batch_id'],{}).get('scoped',False)))\n"
              "                    (folder/'serving.frame.zst').write_bytes(prepared)\n"
              "                    result['serving']=[len(prepared),hashlib.sha256(prepared).hexdigest()]"),
             ('(target/"state.frames.zst").open("wb") as frames:',
@@ -220,6 +220,8 @@ def main():
         ])
         # Inventory projection accepts the pre-parsed catalog object from the FRT serving cache.
         replace_file("src/relational_overlay_v9.py", [
+            ('store.get("last_seen") == latest and item.get("last_seen") == latest',
+             'item.get("last_seen") == store.get("last_seen") and (store.get("last_seen") == latest or (getattr(collection, "scoped", False) and store.get("last_seen") and store["last_seen"] < latest and not store.get("missing_streak")))'),
             ('stock = json.loads(item.get("catalog_web") or "{}")',
              'stock = item.get("catalog_web") or {}\n            if isinstance(stock, str): stock = json.loads(stock)'),
         ])

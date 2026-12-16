@@ -201,7 +201,8 @@ function buildProductCard(m, st, cell, it, outside, dist) {
   const av = (bf >> 6) & 3, so = (bf >> 8) & 3;
   const isAvail = av === 1 ? true : av === 2 ? false : undefined;
   const isSoldOut = so === 1 ? true : so === 2 ? false : undefined;
-  const cur = Boolean(storeLast === latest && last0 === latest && smActive === 1 && ((bf >> 1) & 1) === 1 && native);
+  const retained = Boolean((flags & 8) && storeLast && storeLast === last0 && last0 < latest);
+  const cur = Boolean((retained || (storeLast === latest && last0 === latest)) && smActive === 1 && ((bf >> 1) & 1) === 1 && native);
   const present = Boolean(cur && ((bf >> 2) & 1) === 1 && isSoldOut !== true && isAvail !== false && (price0 || 0) > 0);
   const refprice = sdRef || 0;
   const pct = cur ? (sdPct || 0) : 0;
@@ -231,7 +232,7 @@ function buildProductCard(m, st, cell, it, outside, dist) {
     order_action_url: uOv || st[23],
     rating_value: st[7], review_count: st[8], locality: st[4], street_address: st[22], city: st[3],
     latitude: st[5], longitude: st[6],
-    crawled_time: last0 || latest, first_seen: first0, listing_started_at: first0,
+    crawled_time: last0 || storeLast || null, first_seen: first0, listing_started_at: first0,
     store_first_seen: storeFirst,
     original_price: drop0 ? refprice : effective,
     reference_price: ref0 > 0 ? ref0 : null,
@@ -270,7 +271,7 @@ function buildDealCard(m, st, cell, it, outside, dist) {
     store_name: st[2], product_name: cell.names[nameIdx] || "", category_name: m.categories[catId] || "",
     city: st[3], locality: st[4], street_address: st[22], latitude: st[5], longitude: st[6],
     original_price: dealInfo[1], current_price: dealInfo[2], price: dealInfo[3],
-    order_action_url: dealInfo[4] || st[23], crawled_time: dealInfo[5] || m._latestTime,
+    order_action_url: dealInfo[4] || st[23], crawled_time: dealInfo[5] || tok(m, "ts", it[21]) || null,
     quantity: dealInfo[6] || 1,
     first_seen: tok(m, "ts", firstId) || "",
     discount_pct: discPct, savings_amount: savAmt,

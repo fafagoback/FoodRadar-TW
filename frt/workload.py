@@ -217,13 +217,20 @@ class Ledger:
         else:
             seen(rows, discovered.values(), schedule["started_at"])
             counts = observe(rows, stores, batch, self.threshold)
+            counts["catalog_partial"] = sum(s.get("catalog_partial") is True for s in stores)
             counts["requests"] = sum(s.get("crawl_api_requests") or 0 for s in stores)
             counts["observed_products"] = sum(s.get("catalog_unique_skus") or 0 for s in stores)
             counts["unknown_product_counts"] = sum(s.get("catalog_unique_skus") is None for s in stores)
             report = dict(schedule=schedule, counts=counts, finished_at=datetime.now(TW).isoformat(),
                           results={s["store_uuid"]: status(s) for s in stores})
             self.commit({INDEX: rows, key: report})
-        summary("### 工作量更新\n" + json.dumps(report["counts"]))
-        (Path("data")/"workload-report.json").write_bytes(json.dumps(report).encode())
+        counts = report["counts"]
+        summary("### 工作量更新\n" + "、".join(f"{title} {counts[key]:,}" for key,title in [
+            ("complete","完整"),("partial","不完整"),("failed","失敗"),("added","首次有效權重"),
+            ("promoted","升級"),("demoted","降級"),("retained","保留分類"),
+            ("requests","店家 API 請求"),("observed_products","已知不重複商品合計"),
+            ("unknown_product_counts","商品數未知店家")]))
+        n = report["counts"]["catalog_partial"]
+        summary(f"商品部分成功 {n:,} 家，占全台探索 {n/schedule['discovered']:.2%}，占當批 {n/len(stores):.2%}。")
         export(rows, "data/workload", self.threshold)
 

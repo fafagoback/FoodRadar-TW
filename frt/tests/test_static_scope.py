@@ -26,7 +26,17 @@ class StaticParity(unittest.TestCase):
         result = compute_task(sid,[BATCHES[1]],{BATCHES[1]:{}},{},inputs=inputs,
                               retention_at=datetime.fromisoformat(NOW))
         self.assertEqual(result["shop"][0],shop[0])
-        self.assertEqual(result["shop"][2],shop[2])
+        self.assertEqual(result["shop"][1:],shop[1:])
+        from frt_serving_preprocess import prepare_shop
+        store,products,quotes = copy.deepcopy(shop)
+        product = products[0]
+        product.update(price_evidence_status="VERIFIED_MENU",menu_quote_effective_price=70,
+                       price=70,seven_day_reference_price=100,seven_day_discount_pct=30,
+                       seven_day_is_price_deal=1,is_open=1,delivery_available=1,catalog_web="{}")
+        store["is_open"]=1
+        data=prepare_shop((store,products,quotes),NOW,"a"*64,scoped=True)
+        self.assertTrue(data["quick"][11][0][4] & 2)
+        self.assertEqual(data["quick"][10],shop[0]["last_seen"])
         self.assertEqual(result["counts"],{BATCHES[1]:{}})
 
     def test_geo_and_history(self):

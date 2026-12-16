@@ -84,6 +84,10 @@ jobs:
           /data/latest.json
             Cache-Control: no-store
           EOF
+      - name: 部署前核對批次及現行版本
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python3 frt/cf-static/commit_live_state.py --check-only --state data/cf-shards/release-state.json --latest dist-data/data/latest.json
       - name: 部署切片至 Cloudflare Pages 資料站（monsterport-discount-data）
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}

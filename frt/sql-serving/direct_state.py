@@ -25,6 +25,7 @@ from frt_serving_preprocess import (history_rows, prepare_shop, decode_prepared,
 
 class StateCollection:
     def __init__(self, directory, plan):
+        self.scoped = plan.get("staged", {}).get(plan["batch_id"], {}).get("scoped", False)
         self.directory = Path(directory)
         self.pack = self.directory/"stores.pack.zst"
         self.index = read_index((self.directory/"stores.index.json.zst").read_bytes())
@@ -88,7 +89,7 @@ class StateCollection:
 
     def prepared(self, sid, shop):
         if sid not in self.prepared_index:
-            return prepare_shop(shop, self.latest, self.index[sid][2])
+            return prepare_shop(shop, self.latest, self.index[sid][2], scoped=self.scoped)
         data = self._read_prepared_frame(sid)
         if data["counts"]["products"] != len(shop[1]) or data["counts"]["observations"] != len(shop[2]):
             raise ValueError("Worker serving counts differ from State")
@@ -279,7 +280,7 @@ def load_serving_source(collection,*,reuse_parsed=True):
     keys = m["batch_keys"]
     cache=ServingCache(collection,sc,pc,keys) if reuse_parsed else None
     if cache is not None:collection._serving_caches.append(cache)
-    logical = SimpleNamespace(parts=[SimpleNamespace(d=m["tokens"])], meta=collection.meta,
+    logical = SimpleNamespace(scoped=collection.scoped, parts=[SimpleNamespace(d=m["tokens"])], meta=collection.meta,
                               shops=cache.shops if cache is not None else collection.shops, stats=collection.stats,
                               batch_rows=collection.batch_rows)
     if cache is not None and collection.prepared_index:

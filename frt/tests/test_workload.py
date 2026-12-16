@@ -14,6 +14,25 @@ T = CFG["large_store_weight_threshold"]
 
 
 class WorkloadTests(unittest.TestCase):
+    def test_backup(self):
+        from schedule import due
+        hours = CFG["crawl_hours_tw"]
+        for name, hour in hours.items():
+            now = datetime(2026,12,16,hour,25,tzinfo=TW)
+            self.assertEqual(due(now,hours,[]),name)
+            run = {"display_title":"FRT 01｜資料爬取與更新", "created_at":now.replace(minute=1).isoformat()}
+            self.assertIsNone(due(now,hours,[run]))
+            self.assertIsNone(due(now.replace(hour=hour+3),hours,[]))
+
+    def test_budgets(self):
+        from release_policy import check_scope_budget
+        scope = dict(discovered=1000, excluded=list(range(900)))
+        check_scope_budget(scope,100,5,50)
+        with self.assertRaises(ValueError):
+            check_scope_budget(scope,100,6,0)
+        with self.assertRaises(ValueError):
+            check_scope_budget(scope,100,0,51)
+
     def test_schedule(self):
         rows = {"a":{"workload_weight":T}, "b":{"workload_weight":T-1}}
         day = "2026-12-16"

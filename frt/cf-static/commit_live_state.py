@@ -5,10 +5,10 @@ from huggingface_hub import HfApi
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "frt/sql-serving"))
-from state_recovery import CFG, STATE, PENDING, head, write, canonical_receipt, commit_computed
+from state_recovery import CFG, STATE, PENDING, head, write, canonical_receipt, commit_computed, read, history_identity
 
 
-def commit_live(state_file: Path, latest_file: Path) -> dict:
+def commit_live(state_file: Path, latest_file: Path, *, check_only=False) -> dict:
     payload = json.loads(state_file.read_text(encoding="utf-8"))
     latest = json.loads(latest_file.read_text(encoding="utf-8"))
     receipt = canonical_receipt(payload["receipt"])
@@ -23,6 +23,12 @@ def commit_live(state_file: Path, latest_file: Path) -> dict:
 
     api = HfApi(token=os.environ["HF_TOKEN"])
     repo = CFG["hf_repo_id"]
+    current = read(api, repo, STATE, head(api, repo))
+    if current and (current["batch_id"] > receipt["batch_id"] or (
+            current["batch_id"] == receipt["batch_id"] and history_identity(current) != history_identity(receipt))):
+        raise ValueError("Refusing stale or conflicting static deployment")
+    if check_only:
+        return receipt
     commit_computed(api, repo, receipt, payload.get("history_prior"), allow_older=True)
     rev = head(api, repo)
     write(
@@ -41,8 +47,9 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--state", type=Path, required=True)
     p.add_argument("--latest", type=Path, required=True)
+    p.add_argument("--check-only",action="store_true")
     a = p.parse_args()
-    commit_live(a.state, a.latest)
+    commit_live(a.state, a.latest, check_only=a.check_only)
 
 
 if __name__ == "__main__":
