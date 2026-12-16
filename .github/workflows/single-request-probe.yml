@@ -1,0 +1,41 @@
+name: FRT single-request gateway probe (test branch only)
+on:
+  push:
+    branches: [frt-single-copy]
+    paths: ['.github/workflows/single-request-probe.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/frt-single-copy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe HTTP Content-Length without sending data or performing writes
+        run: |
+          python - <<'PY'
+          import socket, ssl
+          host = 'fanffwnhkxpfhttylntw.supabase.co'
+          path = '/rest/v1/rpc/frt_catalog_publish_rpc'
+          for size in (1_000_000, 6_000_000, 50_000_000, 100_000_000, 310_888_380, 500_000_000):
+              # Header-only Expect handshake. Never transmit a body or a
+              # workflow token. A 413 is definitive gateway rejection;
+              # 100, 401 or timeout cannot establish large-body support.
+              try:
+                  with socket.create_connection((host,443),timeout=8) as raw:
+                      with ssl.create_default_context().wrap_socket(raw,server_hostname=host) as s:
+                          s.settimeout(5)
+                          request = (
+                              f'POST {path} HTTP/1.1\r\nHost: {host}\r\n'
+                              'Content-Type: application/json\r\n'
+                              f'Content-Length: {size}\r\n'
+                              'Expect: 100-continue\r\nConnection: close\r\n\r\n'
+                          )
+                          s.sendall(request.encode('ascii'))
+                          reply=s.recv(4096).decode('iso-8859-1','replace')
+                          print(f'PROBE bytes={size} response={reply.splitlines()[0] if reply else "closed"}',flush=True)
+              except (OSError,TimeoutError) as e:
+                  print(f'PROBE bytes={size} inconclusive={type(e).__name__}',flush=True)
+          PY

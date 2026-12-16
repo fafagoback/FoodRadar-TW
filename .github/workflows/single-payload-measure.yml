@@ -1,0 +1,47 @@
+name: FRT single-request payload measurement (test branch only)
+on:
+  push:
+    branches: [frt-single-copy]
+    paths: ['.github/workflows/single-payload-measure.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/frt-single-copy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-sql-staging
+          run-id: '49255450191'
+          github-token: ${{ github.token }}
+          path: staging
+      - name: Measure original raw JSON and actual whole-request bytes
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json, hashlib
+          p=Path('staging')
+          manifest=json.loads((p/'manifest.json').read_text())
+          files=list((p/'spool').glob('*/*.json'))
+          raw=sum(f.stat().st_size for f in files)
+          # All rows as one JSON object of arrays by table, no escaping
+          # overhead from nested rows_json strings. Count exact UTF-8 bytes
+          # without allocating the huge payload or sending any data to SB.
+          tables=manifest['tables']
+          exact=len(b'{"tables":{')+2
+          for i,(table,spec) in enumerate(tables.items()):
+              exact+=bool(i)+len(json.dumps(table).encode())+3
+              first=True
+              for k in range(spec['chunks']):
+                  f=p/'spool'/table/f'{k:05}.json'
+                  d=f.read_bytes()
+                  assert hashlib.sha256(d).hexdigest()==spec['sha256'][k]
+                  assert d[:1]==b'[' and d[-1:]==b']'
+                  if len(d)>2:
+                      exact+=len(d)-2+int(not first)
+                      first=False
+          print(json.dumps({'chunks':len(files),'raw_chunk_bytes':raw,'one_json_tables_bytes':exact,'source_bytes':manifest['source_bytes'],'stores':manifest['stores'],'products':manifest['products']}),flush=True)
+          PY
