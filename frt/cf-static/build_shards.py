@@ -5,7 +5,8 @@ Produces immutable, gzip-compressed geo cells and lossless price history buckets
 ready for Cloudflare Pages (`wrangler pages deploy`) and GitHub Pages.
 """
 import argparse, base64, gzip, hashlib, json, math, sys, urllib.parse
-from collections import defaultdict
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import msgpack
 
@@ -129,6 +130,11 @@ def write_gz_json(path, obj):
 
 
 def build_from_native(native_dir, proj_dir, out_dir):
+    with ThreadPoolExecutor(max_workers=4) as writers:
+        return _build(native_dir, proj_dir, out_dir, writers)
+
+
+def _build(native_dir, proj_dir, out_dir, writers):
     native_dir = Path(native_dir)
     proj_dir = Path(proj_dir)
     out_dir = Path(out_dir)
@@ -272,9 +278,14 @@ def build_from_native(native_dir, proj_dir, out_dir):
     cells_dir = data_root / "cells"
     hist_dir = data_root / "hist"
     cells_meta = {}
-    total_cell_bytes = 0
     total_active_stores = 0
     total_active_products = 0
+
+    pending_cells = deque()
+
+    def finish_cell():
+        key, job = pending_cells.popleft()
+        cells_meta[key]["bytes"] = job.result()
 
     for ck, entries in sorted(cells_stores.items()):
         local_names = []
@@ -434,16 +445,23 @@ def build_from_native(native_dir, proj_dir, out_dir):
             cell_items[str(sid)] = items_out
             store_price_cents_by_ord[sid] = price_cents_arr
 
-        nbytes = write_gz_json(cells_dir / f"{ck}.json.gz", {
+        # Keep a bounded number of immutable cell payloads while gzip runs.
+        if len(pending_cells) >= 4:
+            finish_cell()
+        job = writers.submit(write_gz_json, cells_dir / f"{ck}.json.gz", {
             "names": local_names,
             "descs": local_descs,
             "stores": cell_store_arr,
             "items": cell_items,
         })
-        total_cell_bytes += nbytes
+        pending_cells.append((ck, job))
         total_active_stores += len(cell_store_arr)
         total_active_products += cell_products
-        cells_meta[ck] = {"stores": len(cell_store_arr), "products": cell_products, "bytes": nbytes}
+        cells_meta[ck] = {"stores": len(cell_store_arr), "products": cell_products}
+
+    while pending_cells:
+        finish_cell()
+    total_cell_bytes = sum(cell["bytes"] for cell in cells_meta.values())
 
     del shop_chunks_decoded
 
@@ -512,9 +530,11 @@ def build_from_native(native_dir, proj_dir, out_dir):
         if store_hist:
             buckets[sid % HIST_BUCKETS][sid_str] = store_hist
 
-    total_hist_bytes = 0
-    for bi, bdata in enumerate(buckets):
-        total_hist_bytes += write_gz_json(hist_dir / f"{bi:03d}.json.gz", bdata)
+    def write_history(pair):
+        bi, bdata = pair
+        return write_gz_json(hist_dir / f"{bi:03d}.json.gz", bdata)
+
+    total_hist_bytes = sum(writers.map(write_history, enumerate(buckets)))
 
     manifest_out = {
         "format": "cf-static-shards-v1",

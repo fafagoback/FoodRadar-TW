@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from contextlib import nullcontext
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -31,7 +31,7 @@ FIELDS = ("product_name", "category", "description")
 TW = timezone(timedelta(hours=8))
 DOWNLOAD_WORKERS = 15
 # Large-shop JSON parsing is CPU/RAM-bound; don't run fifteen decoders on four cores.
-VALIDATION_WORKERS = min(15, max(1, os.cpu_count() or 1))
+VALIDATION_WORKERS = min(4, max(1, os.cpu_count() or 1))
 # Keep comfortable disk headroom while writing optional local row-cache for release.py.
 ROW_CACHE_RESERVE = 4 * 1024**3
 ROW_CACHE_FORMAT = "frt-db16-row-cache-v1"
@@ -221,14 +221,16 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
     row_cache_dir = sd / "row-cache"
     row_cache_dir.mkdir()
 
-    def scan(name):
-        return scan_artifact(directory / name, groups[name], cutoff, selected, row_cache_dir=row_cache_dir)
-
     names = sorted(groups)
-    # Keep at most one wave of results in memory; raw JSON is released per store.
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    # Independent worker files can decode Python records on different cores.
+    # Consume results in artifact order to keep offsets and dictionary IDs stable.
+    executor = ProcessPoolExecutor if workers > 1 and len(names) > 1 else ThreadPoolExecutor
+    with executor(max_workers=workers) as pool:
         for start in range(0, len(names), workers):
-            for source, frames, local, batch_counts, s_cols, p_cols, ts, ks, prepared, rc_entries in pool.map(scan, names[start:start+workers]):
+            pending = [pool.submit(scan_artifact, directory/name, groups[name], cutoff, selected,
+                                   row_cache_dir=row_cache_dir) for name in names[start:start+workers]]
+            for future in pending:
+                source, frames, local, batch_counts, s_cols, p_cols, ts, ks, prepared, rc_entries = future.result()
                 if (sc and s_cols and sc != s_cols) or (pc and p_cols and pc != p_cols):
                     raise ValueError("Cross-worker schema mismatch")
                 sc.update(s_cols)
