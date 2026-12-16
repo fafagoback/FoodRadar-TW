@@ -1,0 +1,47 @@
+name: Holiday - Cloudflare Pages
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/holiday-deploy.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: holiday-direct-upload
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: lab-google/Holiday
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare Holiday static assets
+        run: python3 .github/build-pages.py
+      - name: Wrangler Direct Upload
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: |
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          npx --yes wrangler@3 pages deploy dist-holiday --project-name=monsterport-holiday --branch=main --commit-dirty=true
+      - name: Confirm live website
+        run: |
+          for host in monsterport-holiday.pages.dev holiday.monsterport.com; do
+            for attempt in $(seq 1 24); do
+              if curl -fsSL --max-time 20 "https://$host/2026christmas/?run=${{ github.run_id }}" -o /tmp/live.html && cmp -s /tmp/live.html dist-holiday/2026christmas/index.html; then break; fi
+              test "$attempt" -lt 24 || exit 1
+              sleep 5
+            done
+            for i in 0 1 2 3 4; do
+              curl -fsSL --max-time 30 "https://$host/2026christmas/voice/chapter-$i.mp3?run=${{ github.run_id }}" -o /tmp/live.mp3
+              cmp /tmp/live.mp3 "dist-holiday/2026christmas/voice/chapter-$i.mp3"
+            done
+          done
