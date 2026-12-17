@@ -261,14 +261,6 @@ def main():
              ''),
         ])
 
-        # A successful final upload is acknowledged by the existing worker
-        # protocol before this local status receipt is written. It is not a
-        # second Artifact or a new task/publish gate.
-        replace_file("src/live_crawl_worker.py", [
-            ("        if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':queue._rpc_client.complete_worker()\n        return report",
-             "        if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':\n            queue._rpc_client.complete_worker()\n            # Only publish the receipt after execute() committed every local result.\n            if os.getenv(\"RUNNER_TEMP\"):\n                (Path(os.environ[\"RUNNER_TEMP\"])/\"frt-crawl-slot-result\").write_text((\"uploaded\" if report[\"committed\"] > 0 else \"no_work\")+\"\\n\",encoding=\"utf-8\")\n        return report"),
-        ])
-
         # FRT runner startup: allow delayed GitHub Artifact indexing and UDP
         # handshakes, without changing direct-only routing or lease semantics.
         replace_file("src/runner_pool/replacement.py", [
@@ -366,6 +358,68 @@ def main():
             if (ROOT / path).read_bytes() != (old / path).read_bytes():
                 raise RuntimeError(f"FRT catalog core diverged from pinned FR: {path}")
         print("FRT_SHARED_CATALOG_CORE=PASS", flush=True)
+
+        # A successful final upload is acknowledged by the existing worker
+        # protocol before this local status receipt is written. It is not a
+        # second Artifact or a new task/publish gate.
+        replace_file("src/live_crawl_worker.py", [
+            ("        if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':queue._rpc_client.complete_worker()\n        return report",
+             "        if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':\n            queue._rpc_client.complete_worker()\n            # Only publish the receipt after execute() committed every local result.\n            if os.getenv(\"RUNNER_TEMP\"):\n                (Path(os.environ[\"RUNNER_TEMP\"])/\"frt-crawl-slot-result\").write_text((\"uploaded\" if report[\"committed\"] > 0 else \"no_work\")+\"\\n\",encoding=\"utf-8\")\n        return report"),
+        ])
+
+        # Storage-only adapter after the shared crawler and capture checks.
+        shutil.copy2(ROOT / "frt/raw_backup.py", ROOT / "src/frt_raw_backup.py")
+        replace_file("src/stream_ingest.py", [
+            ("from raw_archive import FramedRawWriter",
+             "from raw_archive import FramedRawWriter\nfrom frt_raw_backup import response_digest, split_capture, verify_backup"),
+            ('        if (existing["batch_id"] != batch or existing["responses"] != response_checks\n',
+             '        backup = existing.get("backup")\n'
+             '        inventory_matches = (backup["source_response_sha256"] == response_digest(response_checks)\n'
+             '                             if backup else existing["responses"] == response_checks)\n'
+             '        if (existing["batch_id"] != batch or not inventory_matches\n'),
+            ('            if indexed!=response_checks:',
+             '            if indexed != existing["responses"]:'),
+            ('    verified=merge_shards(config, parts, count=15,',
+             '    if existing is None or existing.get("backup"):\n'
+             '        prior_backup = existing["backup"] if existing is not None else None\n'
+             '        if prior_backup is not None:\n'
+             '            verify_backup(api, config["hf_repo_id"], batch, prior_backup)\n'
+             '        packed = split_capture(archive_path, index_path,\n'
+             '                               [s for group in by_worker.values() for s in group],\n'
+             '                               response_checks, batch, prior_backup)\n'
+             '        if packed is not None:\n'
+             '            if existing is not None and packed[2] != existing["responses"]:\n'
+             '                raise ValueError("Original operational Raw inventory changed")\n'
+             '            config["_frt_raw_backup"] = packed\n'
+             '            archive_bytes = archive_path.stat().st_size\n'
+             '    verified=merge_shards(config, parts, count=15,'),
+        ])
+        replace_file("src/raw_capture.py", [
+            ('    if not names:\n        raise RuntimeError("No actual response bodies to archive")',
+             '    backup = config.get("_frt_raw_backup")\n'
+             '    if backup is not None:\n'
+             '        from frt_raw_backup import response_digest\n'
+             '        backup_file, backup_receipt, active = backup\n'
+             '        if response_digest(responses) != backup_receipt["source_response_sha256"]:\n'
+             '            raise ValueError("Raw backup does not match verified worker responses")\n'
+             '        responses = active\n'
+             '        names = list(active)\n'
+             '    if not names:\n        raise RuntimeError("No actual response bodies to archive")'),
+            ('    payload = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()\n',
+             '    if backup is not None:\n'
+             '        record["backup"] = backup_receipt\n'
+             '    payload = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()\n'),
+            ('    if complete:\n        operations.append(CommitOperationAdd(',
+             '    if backup is not None:\n'
+             '        operations.append(CommitOperationAdd(path_in_repo=backup_receipt["path"],\n'
+             '                                             path_or_fileobj=str(backup_file)))\n'
+             '    if complete:\n        operations.append(CommitOperationAdd('),
+            ('    # The streaming writer already checked every original member.',
+             '    if backup is not None:\n'
+             '        from frt_raw_backup import verify_backup\n'
+             '        verify_backup(api, config["hf_repo_id"], batch, backup_receipt)\n'
+             '    # The streaming writer already checked every original member.'),
+        ])
 
         # FR native configuration is the authoritative structure; only FRT
         # scanning coordinates and storage identity are overlaid.
