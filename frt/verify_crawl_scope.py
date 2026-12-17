@@ -8,7 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "frt")]
-from workload import Ledger, select, unpack, pack, summary
+from workload import Ledger, select, unpack, summary
+from discovery_evidence import read_manifest
 
 
 def audit(scope, discovered, snapshot, actual, threshold, requested="auto"):
@@ -41,7 +42,10 @@ def audit(scope, discovered, snapshot, actual, threshold, requested="auto"):
 
 def main():
     config = json.loads((ROOT / "config.json").read_bytes())
-    doc = json.loads((ROOT / "data/discovery/discovery.json").read_bytes())
+    # Pool initialization compacts discovery.json and removes the embedded roster.
+    # Use the same canonical reader as dynamic_crawl.shared_identity to reconstruct
+    # all discovered stores from immutable Feed evidence, including excluded stores.
+    doc = read_manifest(ROOT / "data/discovery/discovery.json")
     scope = doc.get("crawl_scope")
     if not scope:
         raise ValueError("Missing FRT crawl scope; refuse to crawl the entire roster")

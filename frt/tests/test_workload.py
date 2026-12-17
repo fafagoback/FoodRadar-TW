@@ -26,6 +26,35 @@ class WorkloadTests(unittest.TestCase):
             self.assertIsNone(due(now,hours,[run]))
             self.assertIsNone(due(now.replace(hour=hour+3),hours,[]))
 
+    def test_scope_audit_compacted_manifest(self):
+        import verify_crawl_scope as verifier
+        from unittest.mock import MagicMock
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data/discovery").mkdir(parents=True)
+            (root / "data/worker-roster").mkdir()
+            (root / "config.json").write_text(json.dumps(CFG))
+            snapshot = freeze({"a":{"workload_weight":T}}, "2026-12-16", T)
+            plan = dict(day=snapshot["day"], slot="noon", started_at="2026-12-16T12:00:00+08:00")
+            scope = select(["a","b"], snapshot, plan)
+            manifest = root / "data/discovery/discovery.json"
+            manifest.write_text(json.dumps({"crawl_scope":scope,"roster_source":"sb"}))
+            snap = root / "snapshot.zst"
+            snap.write_bytes(pack(snapshot))
+            with sqlite3.connect(root / "data/pool.sqlite") as db:
+                db.execute("CREATE TABLE tasks (sid TEXT)")
+                db.execute("INSERT INTO tasks VALUES ('a')")
+            (root / "data/worker-roster/worker-roster.json.zst").write_bytes(pack({"stores":[{"store_uuid":"a"}]}))
+            ledger = MagicMock()
+            ledger.read.return_value = snap
+            with patch.object(verifier, "ROOT", root), patch.object(verifier, "Ledger", return_value=ledger), patch.object(verifier, "read_manifest", return_value={"crawl_scope":scope,"stores":[{"store_uuid":"a"},{"store_uuid":"b"}]}) as reader, patch.dict(os.environ, {"FRT_SLOT":"noon"}):
+                verifier.main()
+                reader.assert_called_once_with(manifest)
+            report = json.loads((root / "data/crawl-scope-audit.json").read_text())
+            self.assertEqual(report["scheduled_large"], 1)
+            self.assertEqual(report["scheduled_regular"], 0)
+
     def test_scope_audit(self):
         from verify_crawl_scope import audit
         snapshot = freeze({"a": {"workload_weight": T}, "b": {"workload_weight": T-1}}, "2026-12-16", T)
