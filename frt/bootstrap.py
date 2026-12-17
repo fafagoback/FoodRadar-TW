@@ -261,6 +261,13 @@ def main():
              ''),
         ])
 
+        # Native Job status ignores handled intermediate failures, but the central
+        # coordinator must still observe them before any replacement decision.
+        replace_file("src/runner_pool/service.py", [
+            ("any(.steps[]?; .conclusion == \\\"failure\\\")",
+             "any(.steps[]?; .conclusion == \\\"failure\\\" or (.name == \\\"FR_INTERNAL_ATTEMPT_FAILED\\\" and (.status == \\\"in_progress\\\" or (.status == \\\"completed\\\" and .conclusion != \\\"skipped\\\"))))"),
+        ])
+
         # FRT runner startup: allow delayed GitHub Artifact indexing and UDP
         # handshakes, without changing direct-only routing or lease semantics.
         replace_file("src/runner_pool/replacement.py", [
