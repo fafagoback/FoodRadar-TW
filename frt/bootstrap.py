@@ -261,11 +261,12 @@ def main():
              ''),
         ])
 
-        # Native Job status ignores handled intermediate failures, but the central
-        # coordinator must still observe them before any replacement decision.
-        replace_file("src/runner_pool/service.py", [
-            ("any(.steps[]?; .conclusion == \\\"failure\\\")",
-             "any(.steps[]?; .conclusion == \\\"failure\\\" or (.name == \\\"FR_INTERNAL_ATTEMPT_FAILED\\\" and (.status == \\\"in_progress\\\" or (.status == \\\"completed\\\" and .conclusion != \\\"skipped\\\"))))"),
+        # A successful final upload is acknowledged by the existing worker
+        # protocol before this local status receipt is written. It is not a
+        # second Artifact or a new task/publish gate.
+        replace_file("src/live_crawl_worker.py", [
+            ("        if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':queue._rpc_client.complete_worker()\n        return report",
+             "        if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':\n            queue._rpc_client.complete_worker()\n            # Only publish the receipt after execute() committed every local result.\n            if os.getenv(\"RUNNER_TEMP\"):\n                (Path(os.environ[\"RUNNER_TEMP\"])/\"frt-crawl-slot-result\").write_text((\"uploaded\" if report[\"committed\"] > 0 else \"no_work\")+\"\\n\",encoding=\"utf-8\")\n        return report"),
         ])
 
         # FRT runner startup: allow delayed GitHub Artifact indexing and UDP
