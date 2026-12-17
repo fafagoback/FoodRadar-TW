@@ -1,0 +1,178 @@
+name: FRT Raw compression benchmark 397
+on:
+  push:
+    branches: [experiment/raw-compression-397]
+    paths: ['.github/workflows/raw-compression-benchmark.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  benchmark:
+    name: ${{ matrix.codec }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        codec: [zstd19-long, zstd22-long, xz9e]
+    steps:
+      - name: Download exact completed run 397 inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p input results
+          gh run download 49916450134 --repo "$GITHUB_REPOSITORY" --name fr-current-raw --dir input/raw
+          gh run download 49916450134 --repo "$GITHUB_REPOSITORY" --name fr-current-raw-metadata --dir input/meta
+          python -m pip install --quiet zstandard ijson
+          zstd --version
+          xz --version
+          df -h .
+      - name: Benchmark lossless shared archive and verify every body
+        env:
+          CODEC: ${{ matrix.codec }}
+        run: |
+          python -u - <<'PY'
+          import hashlib, io, json, os, re, struct, subprocess, time
+          from pathlib import Path
+          import ijson, zstandard as zstd
+
+          root=Path("input")
+          def locate(n):
+              matches=list(root.rglob(n))
+              if len(matches)!=1: raise ValueError((n,matches))
+              return matches[0]
+          frames=locate("capture.frames.zst")
+          idx=locate("capture.index.json.zst")
+          manifest=locate("manifest.json")
+          receipt=locate("raw-receipt.json")
+          rec=json.loads(receipt.read_bytes())
+          def file_sha(p):
+              with p.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
+          assert file_sha(frames)==rec["frames_sha256"]
+          assert file_sha(idx)==rec["index_sha256"]
+          assert file_sha(manifest)==rec["manifest_sha256"]
+          original=sum(p.stat().st_size for p in (frames,idx,manifest))
+          print("BASELINE",json.dumps({"batch":rec["batch_id"],"frames":frames.stat().st_size,"index":idx.stat().st_size,"manifest":manifest.stat().st_size,"total":original}),flush=True)
+
+          # Sort related store names close together; preserve every original byte.
+          labels={}
+          with manifest.open("rb") as f:
+              for store in ijson.items(f,"stores.item"):
+                  sid=store["store_uuid"]
+                  name=str(store.get("name") or store.get("store_name") or "")
+                  labels[sid]=re.sub(r"[^\w\u3400-\u9fff]+","",name.casefold())[:24]
+          with idx.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f) as rd:
+              index=json.load(io.TextIOWrapper(rd,encoding="utf-8"))
+          assert index["batch_id"]==rec["batch_id"]
+          stores=index["stores"]
+          assert set(stores)==set(labels)
+          order=sorted(stores,key=lambda s:(labels[s],s))
+          groups=[stores[s] for s in order]+[index["non_db_responses"]]
+          def entries():
+              for group in groups:
+                  for name,e in sorted(group.items(),key=lambda kv:(kv[1][0],kv[1][2],kv[0])):
+                      yield name,e
+
+          codec=os.environ["CODEC"]
+          enc,dec={
+              "zstd19-long":(["zstd","-q","-19","--long=27","-T1","-c"],["zstd","-q","-d","-c","--long=27"]),
+              "zstd22-long":(["zstd","-q","--ultra","-22","--long=28","-T1","-c"],["zstd","-q","-d","-c","--long=28"]),
+              "xz9e":(["xz","-9e","--threads=1","--stdout"],["xz","-d","-c"]),
+          }[codec]
+          target=Path("candidate.bin")
+          def metadata_streams():
+              with manifest.open("rb") as f:
+                  yield f
+              with idx.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f) as rd:
+                  yield rd
+          # Metadata separated by length and hashes; bodies ordered by name and original offsets.
+          # Repeated bodies are represented implicitly by their existing SHA/length in the index.
+          def chunk_iter(f):
+              while True:
+                  b=f.read(1024*1024)
+                  if not b: break
+                  yield b
+          def exact(f,n):
+              chunks=[]
+              while n:
+                  b=f.read(n)
+                  if not b: raise EOFError("truncated candidate")
+                  chunks.append(b); n-=len(b)
+              return b"".join(chunks)
+
+          meta_sizes=[]; meta_digests=[]
+          for f in metadata_streams():
+              h=hashlib.sha256(); n=0
+              for b in chunk_iter(f): h.update(b); n+=len(b)
+              meta_sizes.append(n); meta_digests.append(h.hexdigest())
+          header=json.dumps({"format":"frt-raw-benchmark-v1","batch":rec["batch_id"],"metadata_sizes":meta_sizes,"metadata_sha256":meta_digests,"store_order":order,"dedup":"sha256-first-occurrence"},separators=(",",":")).encode()
+          nbody=unique=raw_bytes=unique_bytes=0; seen={}
+          t=time.monotonic()
+          with target.open("wb") as out:
+              p=subprocess.Popen(enc,stdin=subprocess.PIPE,stdout=out)
+              try:
+                  with p.stdin as dst:
+                      dst.write(struct.pack(">Q",len(header))); dst.write(header)
+                      for f in metadata_streams():
+                          for b in chunk_iter(f): dst.write(b)
+                      key=None; raw=b""; d=zstd.ZstdDecompressor()
+                      with frames.open("rb") as src:
+                          for name,(off,size,inner,length,sha) in entries():
+                              if key!=(off,size):
+                                  src.seek(off); raw=d.decompress(exact(src,size)); key=(off,size)
+                              body=raw[inner:inner+length]
+                              digest=hashlib.sha256(body).hexdigest()
+                              if len(body)!=length or digest!=sha: raise ValueError(name)
+                              nbody+=1; raw_bytes+=length
+                              if sha not in seen:
+                                  seen[sha]=length; dst.write(body); unique+=1; unique_bytes+=length
+                              elif seen[sha]!=length: raise ValueError("hash length conflict")
+                              if nbody%100000==0: print("PROGRESS",codec,nbody,unique,raw_bytes,flush=True)
+                  if p.wait()!=0: raise RuntimeError("compressor failed")
+              except BaseException:
+                  p.kill(); p.wait(); raise
+          compress_seconds=time.monotonic()-t
+          print("COMPRESSED",codec,target.stat().st_size,compress_seconds,flush=True)
+          # Verify complete logical restoration against original index + manifest.
+          t=time.monotonic(); seen.clear(); verified=0
+          with target.open("rb") as src:
+              p=subprocess.Popen(dec,stdin=src,stdout=subprocess.PIPE)
+              try:
+                  with p.stdout as inp:
+                      assert exact(inp,struct.unpack(">Q",exact(inp,8))[0])==header
+                      for length,digest in zip(meta_sizes,meta_digests):
+                          h=hashlib.sha256()
+                          while length:
+                              b=exact(inp,min(length,1024*1024)); h.update(b); length-=len(b)
+                          assert h.hexdigest()==digest
+                      for name,(_,_,_,length,sha) in entries():
+                          if sha not in seen:
+                              h=hashlib.sha256(); remain=length
+                              while remain:
+                                  b=exact(inp,min(remain,1024*1024)); h.update(b); remain-=len(b)
+                              if h.hexdigest()!=sha: raise ValueError(name)
+                              seen[sha]=length
+                          elif seen[sha]!=length: raise ValueError(name)
+                          verified+=1
+                      assert inp.read(1)==b""
+                  if p.wait()!=0: raise RuntimeError("decoder failed")
+              except BaseException:
+                  p.kill(); p.wait(); raise
+          assert verified==nbody and len(seen)==unique
+          result={"codec":codec,"source_run":49916450134,"batch":rec["batch_id"],"original_hf_batch_bytes":original,"candidate_bytes":target.stat().st_size,"reduction_percent":100*(1-target.stat().st_size/original),"raw_body_bytes":raw_bytes,"unique_body_bytes":unique_bytes,"body_count":nbody,"unique_body_count":unique,"compress_seconds":compress_seconds,"verify_seconds":time.monotonic()-t,"all_bodies_and_metadata_sha256_verified":True}
+          Path("results/result.json").write_text(json.dumps(result,indent=2))
+          print("RESULT",json.dumps(result),flush=True)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+              f.write("## Verified benchmark\n\n```json\n"+json.dumps(result,indent=2)+"\n```\n")
+          target.unlink()
+          PY
+      - name: Save benchmark metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-compression-${{ matrix.codec }}
+          path: results/result.json
+          if-no-files-found: error
+          retention-days: 7
