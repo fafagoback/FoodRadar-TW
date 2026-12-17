@@ -1,0 +1,138 @@
+name: FRT Raw data profile 397
+on:
+  push:
+    branches: [experiment/raw-compression-397]
+    paths: ['.github/workflows/raw-data-profile.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Get verified exact batch 397 data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p input results
+          gh run download 49916450134 --repo "$GITHUB_REPOSITORY" --name fr-current-raw --dir input/raw
+          gh run download 49916450134 --repo "$GITHUB_REPOSITORY" --name fr-current-raw-metadata --dir input/meta
+          python -m pip install --quiet zstandard ijson
+      - name: Profile whole index and stratified response structure
+        run: |
+          python -u - <<'PY'
+          import hashlib, io, json, random, re, statistics, time
+          from collections import Counter, defaultdict
+          from pathlib import Path
+          import ijson, zstandard as zstd
+          root=Path("input")
+          def locate(name):
+              items=list(root.rglob(name))
+              if len(items)!=1: raise ValueError((name,items))
+              return items[0]
+          frames,idx,manifest,receipt=map(locate,("capture.frames.zst","capture.index.json.zst","manifest.json","raw-receipt.json"))
+          rec=json.loads(receipt.read_bytes())
+          for p,k in ((frames,"frames_sha256"),(idx,"index_sha256"),(manifest,"manifest_sha256")):
+              with p.open("rb") as f: assert hashlib.file_digest(f,"sha256").hexdigest()==rec[k]
+          sizes={p.name:p.stat().st_size for p in (frames,idx,manifest)}
+          print("EXACT_HF_FILE_SIZES",json.dumps(sizes),flush=True)
+          names={}; types={}
+          with manifest.open("rb") as f:
+              for store in ijson.items(f,"stores.item"):
+                  sid=store["store_uuid"]
+                  names[sid]=str(store.get("name") or store.get("store_name") or "")
+                  for row in store.get("catalog_responses") or []:
+                      if isinstance(row,dict) and row.get("path"):types[row["path"]]="catalog"
+                  promo=store.get("promo_recheck") or {}
+                  for p in promo.get("second_catalog_response_paths") or []:
+                      if isinstance(p,str):types[p]="catalog_recheck"
+          with idx.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f) as rd:
+              ix=json.load(io.TextIOWrapper(rd,encoding="utf-8"))
+          assert ix["batch_id"]==rec["batch_id"]
+          stores=ix["stores"]
+          assert set(stores)==set(names)
+          def kind(name):
+              if name in types:return types[name]
+              if name.startswith(("feed/","feed-packs/")):return "feed"
+              if "catalog" in name.lower():return "catalog_other"
+              if re.search(r"-status-(?!200)[0-9]+",name):return "non_200"
+              if name.startswith("stores/"):return "store_metadata_or_other"
+              return "other"
+          stats=defaultdict(Counter); seen={}; frame_types=defaultdict(set); weights={}
+          for sid,group in list(stores.items())+[(None,ix["non_db_responses"])]:
+              weight=0
+              for name,(off,fs,ioff,n,sha) in group.items():
+                  k=kind(name); s=stats[k]; s["responses"]+=1;s["raw_bytes"]+=n
+                  frame_types[(off,fs)].add(k);weight+=n
+                  if sha not in seen:
+                      seen[sha]=n;s["first_unique_bytes"]+=n;s["first_unique_responses"]+=1
+                  elif seen[sha]!=n:raise ValueError("digest length mismatch")
+                  else:s["duplicate_bytes_global"]+=n
+              if sid is not None: weights[sid]=weight
+          compressed=Counter()
+          for (_,n),ks in frame_types.items():compressed[next(iter(ks)) if len(ks)==1 else "mixed"]+=n
+          assert sum(compressed.values())==sizes[frames.name]
+          all_raw=sum(s["raw_bytes"] for s in stats.values())
+          overview={"batch":rec["batch_id"],"file_bytes":sizes,"stores":len(stores),"responses":sum(s["responses"] for s in stats.values()),"raw_bytes":all_raw,"unique_body_bytes":sum(seen.values()),"unique_bodies":len(seen),"exact_body_duplicate_bytes":all_raw-sum(seen.values()),"response_categories":{k:dict(v) for k,v in stats.items()},"compressed_frame_bytes_by_category":dict(compressed)}
+          print("WHOLE_BATCH_PROFILE",json.dumps(overview),flush=True)
+          del seen,frame_types
+          # Deterministic sample: each size decile, plus largest stores, plus feed.
+          # Cap bytes per stratum to keep exact-token dictionaries bounded.
+          rng=random.Random(397); ranked=sorted(weights,key=lambda s:(weights[s],s)); sample=[]
+          for i in range(10):
+              group=ranked[len(ranked)*i//10:len(ranked)*(i+1)//10]
+              sample.extend(rng.sample(group,min(40,len(group))))
+          sample=list(dict.fromkeys(sample+ranked[-20:]))
+          token=re.compile(rb'"(?:[^"\\]|\\.)*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?|true|false|null')
+          keyafter=re.compile(rb'\s*:')
+          uuid=re.compile(rb'"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"')
+          categories=defaultdict(Counter); freq=defaultdict(Counter); within=defaultdict(set); store_signatures=defaultdict(list)
+          bytes_cap=48*1024*1024
+          with frames.open("rb") as f:
+              dec=zstd.ZstdDecompressor(); prev=None; block=b""
+              for sid,group in [(s,stores[s]) for s in sample]+[(None,ix["non_db_responses"])]:
+                  signature=set()
+                  for name,(off,fs,ioff,n,sha) in sorted(group.items(),key=lambda kv:(kv[1][0],kv[1][2])):
+                      k=kind(name); c=categories[k]
+                      if c["sample_bytes"]+n>bytes_cap:continue
+                      if (off,fs)!=prev:
+                          f.seek(off);block=dec.decompress(f.read(fs));prev=(off,fs)
+                      body=block[ioff:ioff+n]
+                      assert len(body)==n and hashlib.sha256(body).hexdigest()==sha
+                      c["sample_bytes"]+=n;c["sample_responses"]+=1
+                      if body.lstrip()[:1] not in (b"{",b"["):continue
+                      c["json_like_bytes"]+=n
+                      for m in token.finditer(body):
+                          v=m.group(); h=hashlib.blake2b(v,digest_size=16).digest()
+                          field="key" if v[:1]==b'"' and keyafter.match(body,m.end()) else "uuid" if uuid.fullmatch(v) else "string" if v[:1]==b'"' else "scalar"
+                          c[field+"_bytes"]+=len(v);c[field+"_count"]+=1
+                          if (field,h) not in within[k]:
+                              within[k].add((field,h));c[field+"_unique_bytes"]+=len(v);c[field+"_unique_count"]+=1
+                          if field=="string" and len(v)>=8 and not uuid.fullmatch(v):signature.add(h)
+                  if sid is not None and signature:
+                      label=re.sub(r"[^\w]+","",names[sid].casefold())
+                      store_signatures[label[:4]].append((sid,signature))
+          pairs=[];random_pairs=[]
+          for group in store_signatures.values():
+              if len(group)<2:continue
+              for (_,a),(_,b) in zip(group,group[1:]):
+                  pairs.append(len(a&b)/len(a|b))
+          signatures=[v for group in store_signatures.values() for _,v in group]
+          for i in range(min(300,len(signatures)//2)):
+              a,b=rng.sample(signatures,2);random_pairs.append(len(a&b)/len(a|b))
+          def summary(x):return {"pairs":len(x),"median":statistics.median(x) if x else None,"mean":statistics.mean(x) if x else None}
+          result={**overview,"sample":{"method":"seeded 40 stores per byte-size decile plus 20 largest; 48 MiB per category cap, not population estimates","selected_stores":len(sample),"categories":{k:dict(v) for k,v in categories.items()},"same_name_prefix_string_jaccard":summary(pairs),"random_string_jaccard":summary(random_pairs)}}
+          Path("results/profile.json").write_text(json.dumps(result,indent=2,ensure_ascii=False))
+          print("RAW_PROFILE_RESULT",json.dumps(result,ensure_ascii=False),flush=True)
+          with open(__import__("os").environ["GITHUB_STEP_SUMMARY"],"a") as f:f.write("## Raw profile\n\n```json\n"+json.dumps(result,indent=2,ensure_ascii=False)+"\n```\n")
+          PY
+      - name: Save aggregate metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-data-profile-397
+          path: results/profile.json
+          if-no-files-found: error
+          retention-days: 7
