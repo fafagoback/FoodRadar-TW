@@ -19,14 +19,22 @@ def recent():
     return api("workflows/crawl.yml/runs?branch=main&per_page=30")["workflow_runs"]
 
 
-def due(now, hours, runs):
+def due(now, hours, runs, preferred=None):
+    labels = {"morning": "早上一般店家", "noon": "中午大型店家", "evening": "晚間一般店家"}
     for slot, hour in hours.items():
+        if preferred and slot != preferred:
+            continue
         when = now.replace(hour=hour, minute=0, second=0, microsecond=0)
-        if not timedelta(minutes=20) <= now-when < timedelta(hours=3):
+        if not timedelta(0) <= now-when < timedelta(hours=3):
             continue
         for run in runs:
-            created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
-            if created >= when-timedelta(minutes=25) and "資料爬取與更新" in run["display_title"]:
+            created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(TW)
+            title = run["display_title"]
+            if not when-timedelta(minutes=25) <= created <= now or "資料爬取與更新" not in title:
+                continue
+            named = next((s for s, label in labels.items() if "｜"+label+"｜" in title), None)
+            inferred = min(hours, key=lambda s: abs(created.hour*60+created.minute-hours[s]*60))
+            if (named or inferred) == slot:
                 return None
         return slot
     return None
@@ -34,11 +42,12 @@ def due(now, hours, runs):
 
 def backup():
     hours = json.loads(Path("config.json").read_bytes())["crawl_hours_tw"]
-    slot = due(datetime.now(TW), hours, recent())
+    preferred = os.getenv("FRT_DISPATCH_SLOT") or None
+    slot = due(datetime.now(TW), hours, recent(), preferred)
     if slot:
         subprocess.run(["gh", "workflow", "run", "crawl.yml", "--ref", "main",
                         "-f", "mode=crawl", "-f", "slot="+slot], check=True)
-    print("Fallback dispatch:", slot or "not required")
+    print("Scheduled dispatch:", slot or "not required")
 
 
 def tail_only(run_id):

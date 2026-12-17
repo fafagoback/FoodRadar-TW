@@ -26,6 +26,32 @@ class WorkloadTests(unittest.TestCase):
             self.assertIsNone(due(now,hours,[run]))
             self.assertIsNone(due(now.replace(hour=hour+3),hours,[]))
 
+    def test_scope_audit(self):
+        from verify_crawl_scope import audit
+        snapshot = freeze({"a": {"workload_weight": T}, "b": {"workload_weight": T-1}}, "2026-12-16", T)
+        for name, expected in (("morning", ["b", "c"]), ("noon", ["a"]), ("evening", ["b", "c"])):
+            plan = dict(day=snapshot["day"], slot=name, started_at="2026-12-16T06:00:00+08:00")
+            scope = select(["a", "b", "c"], snapshot, plan)
+            report = audit(scope, ["a", "b", "c"], snapshot, expected, T, name)
+            self.assertEqual(report["scheduled"], len(expected))
+            self.assertEqual(report["scheduled_large"], 1 if name == "noon" else 0)
+            self.assertEqual(report["scheduled_regular"], 0 if name == "noon" else 2)
+            with self.assertRaises(ValueError):
+                audit(scope, ["a", "b", "c"], snapshot, ["a", "b", "c"], T, name)
+            with self.assertRaises(ValueError):
+                audit(dict(scope, excluded=[]), ["a", "b", "c"], snapshot, expected, T, name)
+
+    def test_dispatch_time_and_primary(self):
+        from schedule import due
+        now = datetime(2026,12,16,16,0,tzinfo=TW)
+        with patch.dict(os.environ, {"FRT_SLOT":"auto","FRT_DISPATCHED_AT":"2026-12-16T04:00:00Z"}):
+            self.assertEqual(slot(CFG, now)["slot"], "noon")
+        now = datetime(2026,12,16,12,0,tzinfo=TW)
+        self.assertEqual(due(now, CFG["crawl_hours_tw"], [], "noon"), "noon")
+        previous = {"display_title":"FRT 01｜資料爬取與更新｜中午大型店家｜#100",
+                    "created_at":now.isoformat()}
+        self.assertIsNone(due(now.replace(minute=25), CFG["crawl_hours_tw"], [previous]))
+
     def test_budgets(self):
         from release_policy import check_scope_budget
         scope = dict(discovered=1000, excluded=list(range(900)))

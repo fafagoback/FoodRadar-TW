@@ -1,6 +1,6 @@
 # 01 爬蟲＋DB16 靜態分片；02 雙站部署；03 清理。
 name: FRT 01｜資料爬取與更新
-run-name: "FRT 01｜${{ inputs.mode == 'resume' && '接續資料庫與彙整' || inputs.mode == 'replay' && '歷史資料重算' || inputs.mode == 'rebuild_db' && '資料庫重建' || inputs.mode == 'resume_db16' && '接續 DB16 靜態分片發布' || '資料爬取與更新' }}｜#${{ github.run_number }}${{ inputs.handoff_from && format('｜承接 {0}', inputs.handoff_from) || inputs.source_run_number && format('｜承接 01 #{0}', inputs.source_run_number) || inputs.source_run_id && '｜承接 01（來源編號未提供）' || '' }}"
+run-name: "FRT 01｜${{ inputs.mode == 'resume' && '接續資料庫與彙整' || inputs.mode == 'replay' && '歷史資料重算' || inputs.mode == 'rebuild_db' && '資料庫重建' || inputs.mode == 'resume_db16' && '接續 DB16 靜態分片發布' || '資料爬取與更新' }}${{ inputs.mode == 'crawl' && (inputs.slot == 'morning' && '｜早上一般店家' || inputs.slot == 'noon' && '｜中午大型店家' || inputs.slot == 'evening' && '｜晚間一般店家' || '') || '' }}｜#${{ github.run_number }}${{ inputs.handoff_from && format('｜承接 {0}', inputs.handoff_from) || inputs.source_run_number && format('｜承接 01 #{0}', inputs.source_run_number) || inputs.source_run_id && '｜承接 01（來源編號未提供）' || '' }}"
 on:
   workflow_dispatch:
     inputs:
@@ -103,7 +103,10 @@ jobs:
       - name: 產生全台掃描點及15台分工
         env:
           FRT_SLOT: ${{ inputs.slot || 'auto' }}
-        run: python src/national_discovery.py plan
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export FRT_DISPATCHED_AT="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+          python src/national_discovery.py plan
       - name: 保存本階段成果
         uses: actions/upload-artifact@v4
         with:
@@ -214,6 +217,19 @@ jobs:
       - name: 產生精簡工作機請求清單
         if: ${{ steps.existing.outputs.found != 'true' }}
         run: python src/discovery_evidence.py data/discovery/discovery.json --roster-output data/worker-roster/worker-roster.json.zst
+      - name: 核對時段、大型店家名單及實際 SQLite 任務池（錯誤即停止）
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FRT_SLOT: ${{ inputs.slot || 'auto' }}
+        run: python frt/verify_crawl_scope.py
+      - name: 保存本次實際爬取範圍核對證據
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-crawl-scope-audit
+          overwrite: true
+          path: data/crawl-scope-audit.json
+          if-no-files-found: error
+          retention-days: 7
       - name: 啟動固定 15 台工作機（固定 8 執行緒）
         id: plan
         env:

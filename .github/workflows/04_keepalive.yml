@@ -5,6 +5,10 @@ on:
   schedule:
     # 每週一 12:17（台灣時間），各 REPO 必須有自己的排程入口。
     - cron: '17 4 * * 1'
+    # 台灣每日 06:00／12:00／18:00 主排程，25 分備援。
+    - cron: '0 22 * * *'
+    - cron: '0 4 * * *'
+    - cron: '0 10 * * *'
     - cron: '25 22,4,10 * * *'
   workflow_dispatch:
     inputs:
@@ -18,7 +22,10 @@ permissions:
 
 jobs:
   crawl_backup:
-    if: ${{ github.event.schedule == '25 22,4,10 * * *' }}
+    if: ${{ github.event_name == 'schedule' && github.event.schedule != '17 4 * * 1' }}
+    concurrency:
+      group: frt-crawl-scheduler
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -28,10 +35,11 @@ jobs:
       - uses: actions/checkout@v4
       - env:
           GH_TOKEN: ${{ github.token }}
+          FRT_DISPATCH_SLOT: ${{ github.event.schedule == '0 22 * * *' && 'morning' || github.event.schedule == '0 4 * * *' && 'noon' || github.event.schedule == '0 10 * * *' && 'evening' || '' }}
         run: python3 frt/schedule.py backup
 
   keepalive:
-    if: ${{ github.event.schedule != '25 22,4,10 * * *' }}
+    if: ${{ github.event_name != 'schedule' || github.event.schedule == '17 4 * * 1' }}
     name: 04｜檢查專案活躍狀態
     # 唯一實作在 FR；使用 FRT 自己的 GitHub token 與 repository context。
     uses: fafagoback/FoodRadar/.github/workflows/04_keepalive.yml@main

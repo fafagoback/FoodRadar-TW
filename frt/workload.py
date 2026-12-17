@@ -33,11 +33,13 @@ def summary(message):
 
 def slot(config, now):
     requested = os.getenv("FRT_SLOT", "auto")
+    raw_dispatch = os.getenv("FRT_DISPATCHED_AT")
+    dispatched = datetime.fromisoformat(raw_dispatch.replace("Z", "+00:00")).astimezone(TW) if raw_dispatch else now
     if requested == "auto":
-        requested = min(SLOTS, key=lambda s: abs(now.hour - config["crawl_hours_tw"][s]))
+        requested = min(SLOTS, key=lambda s: abs(dispatched.hour*60 + dispatched.minute - config["crawl_hours_tw"][s]*60))
     if requested not in SLOTS:
         raise ValueError("Unknown crawl slot")
-    return {"day": now.date().isoformat(), "slot": requested, "started_at": now.isoformat()}
+    return {"day": dispatched.date().isoformat(), "slot": requested, "started_at": now.isoformat()}
 
 
 def status(s):
