@@ -261,12 +261,17 @@ def main():
              ''),
         ])
 
-        # A successful final upload is acknowledged by the existing worker
-        # protocol before this local status receipt is written. It is not a
-        # second Artifact or a new task/publish gate.
-        replace_file("src/live_crawl_worker.py", [
-            ("        if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':queue._rpc_client.complete_worker()\n        return report",
-             "        if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':\n            queue._rpc_client.complete_worker()\n            # Only publish the receipt after execute() committed every local result.\n            if os.getenv(\"RUNNER_TEMP\"):\n                (Path(os.environ[\"RUNNER_TEMP\"])/\"frt-crawl-slot-result\").write_text((\"uploaded\" if report[\"committed\"] > 0 else \"no_work\")+\"\\n\",encoding=\"utf-8\")\n        return report"),
+        # Record only the returned, durably committed result at the CLI boundary.
+        # The shared crawler stays byte-for-byte identical to the pinned FR.
+        replace_file("src/batch_crawl.py", [
+            ('        run(json.loads((ROOT/"config.json").read_text()),a.index,a.discovery_file)',
+             '        receipt = None\n'
+             '        if os.getenv("FR_RUNNER_POOL_REPLACEMENT") == "1" and os.getenv("RUNNER_TEMP"):\n'
+             '            receipt = Path(os.environ["RUNNER_TEMP"])/"frt-crawl-slot-result"\n'
+             '            receipt.unlink(missing_ok=True)\n'
+             '        report = run(json.loads((ROOT/"config.json").read_text()),a.index,a.discovery_file)\n'
+             '        if receipt is not None:\n'
+             '            receipt.write_text(("uploaded" if report["committed"] > 0 else "no_work")+"\\n",encoding="utf-8")'),
         ])
 
         # FRT runner startup: allow delayed GitHub Artifact indexing and UDP
