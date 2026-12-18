@@ -1,0 +1,37 @@
+name: FRT｜12/18 早上批次一次性補發
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/repair-morning-20261218.yml']
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: frt-crawl-scheduler
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: 驗證完整初始化與工作機結案規則
+        run: |
+          python3 frt/bootstrap.py
+          python3 -m py_compile src/batch_crawl.py src/live_crawl_worker.py
+          PYTHONPATH=src:frt python3 -m unittest discover -s frt/tests -p test_worker_status.py -v
+      - name: 僅補發今日尚未成功或執行中的早上批次
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$(TZ=Asia/Taipei date +%F)" != "2026-12-18" ] || [ "$(TZ=Asia/Taipei date +%H)" -ge 12 ]; then
+            echo "One-time morning repair expired"
+            exit 0
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/actions/workflows/crawl.yml/runs?branch=main&per_page=30" --jq '.workflow_runs[] | select(.created_at >= "2026-12-17T22:00:00Z" and (.display_title | contains("中午大型店家") | not) and (.status != "completed" or .conclusion == "success")) | .id' | grep -q .; then
+            echo "Morning run already exists"
+          else
+            gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl -f slot=morning
+            echo "FRT_MORNING_DISPATCH_ACCEPTED"
+          fi
