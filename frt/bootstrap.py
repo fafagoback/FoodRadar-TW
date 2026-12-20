@@ -220,8 +220,14 @@ def main():
         ])
         # Inventory projection accepts the pre-parsed catalog object from the FRT serving cache.
         replace_file("src/relational_overlay_v9.py", [
+            ('def is_old_store_new_item(',
+             'SCOPED_RETENTION = timedelta(hours=24)\n\n'
+             'def _scoped_recent(store, latest):\n'
+             '    seen, end = observed_time(store.get("last_seen")), observed_time(latest)\n'
+             '    return bool(seen and end and end - SCOPED_RETENTION <= seen < end and not store.get("missing_streak"))\n\n'
+             'def is_old_store_new_item('),
             ('store.get("last_seen") == latest and item.get("last_seen") == latest',
-             'item.get("last_seen") == store.get("last_seen") and (store.get("last_seen") == latest or (getattr(collection, "scoped", False) and store.get("last_seen") and store["last_seen"] < latest and not store.get("missing_streak")))'),
+             'item.get("last_seen") == store.get("last_seen") and (store.get("last_seen") == latest or (getattr(collection, "scoped", False) and _scoped_recent(store, latest)))'),
             ('stock = json.loads(item.get("catalog_web") or "{}")',
              'stock = item.get("catalog_web") or {}\n            if isinstance(stock, str): stock = json.loads(stock)'),
         ])

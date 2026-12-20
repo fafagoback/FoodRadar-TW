@@ -251,6 +251,13 @@ def _build(native_dir, proj_dir, out_dir, writers):
     # Shop chunks (native-indexed-v2 binary)
     shop_chunks_decoded = {cid: native_decode(raw) for cid, raw in read_bin_table(native_dir, "shop_chunks", manifest_src)}
 
+    # Optional per-item Uber Eats deep-link metadata (item_b64, section_uuid, subsection_uuid)
+    item_links_by_store = {}
+    links_path = native_dir / "item-links.jsonl"
+    if links_path.is_file():
+        for sid, uuids, entries in jsonlines(links_path):
+            item_links_by_store[sid] = {ord0: (item_b64, uuids[si], uuids[sbi]) for ord0, item_b64, si, sbi in entries}
+
     # Group active stores into geo-grid cells
     cells_stores = defaultdict(list)
     store_cell = {}
@@ -292,6 +299,8 @@ def _build(native_dir, proj_dir, out_dir, writers):
         local_name_map = {}
         local_descs = []
         local_desc_map = {}
+        local_uuids = []
+        local_uuid_map = {}
 
         def intern_name(text):
             if text is None:
@@ -313,6 +322,14 @@ def _build(native_dir, proj_dir, out_dir, writers):
                 idx = len(local_descs)
                 local_desc_map[text] = idx
                 local_descs.append(text)
+            return idx
+
+        def intern_uuid(u):
+            idx = local_uuid_map.get(u)
+            if idx is None:
+                idx = len(local_uuids)
+                local_uuid_map[u] = idx
+                local_uuids.append(u)
             return idx
 
         cell_store_arr = []
@@ -375,6 +392,7 @@ def _build(native_dir, proj_dir, out_dir, writers):
                 c_disp_orig = c_npromo = c_avail = c_clabel = [-1] * n
 
             s_deals = deals_by_store.get(sid, {})
+            s_links = item_links_by_store.get(sid, {})
             store_url = h[5] or ""
             items_out = []
             price_cents_arr = []
@@ -420,6 +438,9 @@ def _build(native_dir, proj_dir, out_dir, writers):
                         d_card[4] or "", d_card[5] or "", int(d_card[6]) if d_card[6] else 1,
                     ]
 
+                raw_link = s_links.get(ord0)
+                link_info = [raw_link[0], intern_uuid(raw_link[1]), intern_uuid(raw_link[2])] if raw_link else None
+
                 items_out.append([
                     ord0,
                     intern_name(prod_names.get(name_ids[ord0], "")),
@@ -440,6 +461,7 @@ def _build(native_dir, proj_dir, out_dir, writers):
                     c_npromo[ord0], c_avail[ord0], c_clabel[ord0],
                     sm[0], sm[1], sm[2],
                     deal_info,
+                    link_info,
                 ])
             cell_products += len(items_out)
             cell_items[str(sid)] = items_out
@@ -451,6 +473,7 @@ def _build(native_dir, proj_dir, out_dir, writers):
         job = writers.submit(write_gz_json, cells_dir / f"{ck}.json.gz", {
             "names": local_names,
             "descs": local_descs,
+            "uuids": local_uuids,
             "stores": cell_store_arr,
             "items": cell_items,
         })

@@ -4,7 +4,7 @@ Use the same pinned FR packing primitives and verified per-store worker state.
 Search projection MessagePack and native SQL details use binary sidecars without ZSTD or hex.
 Detail/history/UUID chunks use the final SQL codec immediately; dictionaries keep plain text.
 """
-import hashlib,json,sys
+import base64,hashlib,json,sys,uuid
 from contextlib import nullcontext
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
@@ -251,6 +251,76 @@ def static_column(values, *, allow_split_ex=False):
     return [0, values]
 
 
+def _uuid_bytes(value):
+    if isinstance(value, (bytes, bytearray, memoryview)) and len(value) == 16:
+        return bytes(value)
+    if isinstance(value, str):
+        try:
+            return uuid.UUID(value).bytes
+        except ValueError:
+            return None
+    return None
+
+
+def _uuid_str(value):
+    raw = _uuid_bytes(value)
+    return str(uuid.UUID(bytes=raw)) if raw is not None else None
+
+
+def _uuid_b64(value):
+    raw = _uuid_bytes(value)
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") if raw is not None else None
+
+
+def _first_uuid(values):
+    if not isinstance(values, list):
+        return None
+    for v in values:
+        u = _uuid_str(v)
+        if u is not None:
+            return u
+    return None
+
+
+def _write_item_links(path, source, active):
+    with path.open("wb") as out:
+        for _, _, _, s, rows in active:
+            if not rows:
+                continue
+            sid = int(s[0])
+            raw_id = source.store_rows[sid]
+            _, prows = source.raw_stores[raw_id]
+            uuids = []
+            umap = {}
+            entries = []
+            for ord0, p in enumerate(rows):
+                r = prows[int(p[0])]
+                item_b64 = _uuid_b64(source.get_p(r, "product_uuid"))
+                if not item_b64:
+                    continue
+                cw = source.get_p(r, "catalog_web") or {}
+                if isinstance(cw, str):
+                    try:
+                        cw = json.loads(cw)
+                    except ValueError:
+                        cw = {}
+                if not isinstance(cw, dict):
+                    continue
+                sec = _first_uuid(cw.get("section_uuids"))
+                sub = _first_uuid(cw.get("subsection_uuids"))
+                if not sec or not sub:
+                    continue
+                si = umap.get(sec)
+                if si is None:
+                    si = len(uuids); umap[sec] = si; uuids.append(sec)
+                sbi = umap.get(sub)
+                if sbi is None:
+                    sbi = len(uuids); umap[sub] = sbi; uuids.append(sub)
+                entries.append([ord0, item_b64, si, sbi])
+            if entries:
+                out.write((json.dumps([sid, uuids, entries], ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+
+
 def build_native(collection,directory,roster,*,legacy_compressed=False,static=False):
     if static and legacy_compressed:
         raise ValueError("Static projection requires the direct codec")
@@ -263,6 +333,7 @@ def build_native(collection,directory,roster,*,legacy_compressed=False,static=Fa
         indexes,searchable=build_frontend_blocks(source,pools,active,sc,hc,enc,roster,roster["source"])
     else:
         directory=Path(directory);directory.mkdir(parents=True,exist_ok=False)
+        _write_item_links(directory/'item-links.jsonl', source, active)
         search_writer=SqlStoreWriter(directory/'search.jsonl')
         try:
             indexes,searchable=build_frontend_blocks(source,pools,active,sc,hc,enc,roster,roster["source"],

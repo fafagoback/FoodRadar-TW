@@ -36,8 +36,54 @@ class StaticParity(unittest.TestCase):
         store["is_open"]=1
         data=prepare_shop((store,products,quotes),NOW,"a"*64,scoped=True)
         self.assertTrue(data["quick"][11][0][4] & 2)
+        self.assertTrue(data["quick"][11][0][4] & 8)
         self.assertEqual(data["quick"][10],shop[0]["last_seen"])
+        # Exactly 1 second past the 24-hour window must drop out of current deals.
+        expired_now = "2026-11-25T13:32:20+08:00"
+        stale = prepare_shop((store,products,quotes),expired_now,"a"*64,scoped=True)
+        self.assertFalse(stale["quick"][11][0][4] & 2)
+        self.assertFalse(stale["quick"][11][0][4] & 8)
+        # Multi-day stale snapshot (e.g. 3 days old) must also be excluded.
+        three_days_later = "2026-11-27T17:35:00+08:00"
+        very_stale = prepare_shop((store,products,quotes),three_days_later,"a"*64,scoped=True)
+        self.assertFalse(very_stale["quick"][11][0][4] & 2)
+        self.assertFalse(very_stale["quick"][11][0][4] & 8)
         self.assertEqual(result["counts"],{BATCHES[1]:{}})
+
+    def test_item_deep_link(self):
+        import base64
+        import subprocess
+        from test_direct_db16 import ROOT, IDS, PID
+        sec_uuid = "11111111-1111-4111-8111-111111111111"
+        sub_uuid = "22222222-2222-4222-8222-222222222222"
+        item_b64 = base64.urlsafe_b64encode(uuid.UUID(PID).bytes).decode("ascii").rstrip("=")
+        store_url = "https://www.ubereats.com/tw/store/watsons-test/abc123"
+        script = f"""
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const src = fs.readFileSync({json.dumps(str(ROOT / "frt/cf-static/static-catalog-client.js"))}, 'utf8');
+const fn = new Function(
+  src.replace(/^export\\s+/gm, '') + '\\nreturn {{ b64ToUuid, buildItemOrderUrl }};'
+);
+const {{ b64ToUuid, buildItemOrderUrl }} = fn();
+assert.equal(b64ToUuid({json.dumps(item_b64)}), {json.dumps(PID)});
+const cell = {{ uuids: [{json.dumps(sec_uuid)}, {json.dumps(sub_uuid)}] }};
+const url = buildItemOrderUrl({json.dumps(store_url)}, {json.dumps(IDS[0])}, cell, [{json.dumps(item_b64)}, 0, 1]);
+const parsed = new URL(url);
+assert.equal(parsed.searchParams.get('mod'), 'quickView');
+assert.equal(parsed.searchParams.get('ps'), '1');
+const ctx = JSON.parse(parsed.searchParams.get('modctx'));
+assert.deepEqual(ctx, {{
+  storeUuid: {json.dumps(IDS[0])},
+  sectionUuid: {json.dumps(sec_uuid)},
+  subsectionUuid: {json.dumps(sub_uuid)},
+  itemUuid: {json.dumps(PID)},
+  showSeeDetailsCTA: true,
+}});
+assert.equal(buildItemOrderUrl({json.dumps(store_url)}, {json.dumps(IDS[0])}, cell, null), {json.dumps(store_url)});
+assert.equal(buildItemOrderUrl('https://example.com/shop', {json.dumps(IDS[0])}, cell, [{json.dumps(item_b64)}, 0, 1]), 'https://example.com/shop');
+"""
+        subprocess.run(["node", "--input-type=module", "-e", script], check=True)
 
     def test_geo_and_history(self):
         with tempfile.TemporaryDirectory() as tmp:
