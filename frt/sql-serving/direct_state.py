@@ -20,12 +20,12 @@ from fr_db.compact_web_adapter import DecodedSource
 from relational_overlay_v9 import project_overlay_inventory
 from state_pack import read_index, load_shop
 from frt_serving_preprocess import (history_rows, prepare_shop, decode_prepared,
-                                    remap_history, merge_projection)
+                                    remap_history, merge_projection, scoped_for_plan)
 
 
 class StateCollection:
     def __init__(self, directory, plan):
-        self.scoped = plan.get("staged", {}).get(plan["batch_id"], {}).get("scoped", False)
+        self.scoped = scoped_for_plan(plan)
         self.directory = Path(directory)
         self.pack = self.directory/"stores.pack.zst"
         self.index = read_index((self.directory/"stores.index.json.zst").read_bytes())
@@ -85,7 +85,7 @@ class StateCollection:
         fp.seek(offset);frame = fp.read(size)
         if len(frame) != size or hashlib.sha256(frame).hexdigest() != digest:
             raise ValueError("Corrupted verified serving frame")
-        return decode_prepared(frame, sid, self.index[sid][2], self.latest)
+        return decode_prepared(frame, sid, self.index[sid][2], self.latest, scoped=self.scoped)
 
     def prepared(self, sid, shop):
         if sid not in self.prepared_index:

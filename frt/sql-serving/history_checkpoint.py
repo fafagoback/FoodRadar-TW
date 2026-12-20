@@ -45,7 +45,13 @@ def persist(verified,plan,api=None):
            "source_batches":plan["selected_batches"]})
     current=latest_history(api,REPO)
     # An idempotent retry may reuse files already committed under a different immutable run path.
-    if history_identity(current)==history_identity(draft):
+    # A rebuild_db run has no new raw batches and rebuilds serving outputs from the committed State.
+    if history_identity(current)==history_identity(draft) or (
+        not plan.get("selected_batches")
+        and current is not None
+        and current["batch_id"]==batch
+        and history_identity(current)==history_identity(plan.get("previous"))
+    ):
         draft=canonical_receipt({k:v for k,v in current.items() if k!="db"})
     else:
         for key,f in (("pack",pack),("index",index)):

@@ -194,12 +194,12 @@ def main():
                         + " or _collect_token_candidates(src))\n\n" + token_source[end:])
         token_path.write_text(token_source, encoding="utf-8")
         replace_file("src/fr_db/live_db_worker.py", [
-            ("from state_pack import encode_shop", "from state_pack import encode_shop\nfrom frt_serving_preprocess import latest_for_plan, prepare_shop, encode_prepared"),
+            ("from state_pack import encode_shop", "from state_pack import encode_shop\nfrom frt_serving_preprocess import latest_for_plan, scoped_for_plan, prepare_shop, encode_prepared"),
             ("    prior=plan.get(\"previous\");retention=", "    latest=latest_for_plan(plan) if plan.get('batch_id') else None\n    prior=plan.get(\"previous\");retention="),
             ("                result[\"frame\"]=[len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]",
              "                result[\"frame\"]=[len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]\n"
              "                if latest is not None:\n"
-             "                    prepared=encode_prepared(prepare_shop(shop,latest,result['frame'][1], scoped=plan.get('staged',{}).get(plan['batch_id'],{}).get('scoped',False)))\n"
+             "                    prepared=encode_prepared(prepare_shop(shop,latest,result['frame'][1], scoped=scoped_for_plan(plan)))\n"
              "                    (folder/'serving.frame.zst').write_bytes(prepared)\n"
              "                    result['serving']=[len(prepared),hashlib.sha256(prepared).hexdigest()]"),
             ('(target/"state.frames.zst").open("wb") as frames:',
