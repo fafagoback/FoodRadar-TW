@@ -178,12 +178,48 @@ function tok(m, kind, id) {
   return arr && id < arr.length ? arr[id] : null;
 }
 
+function b64ToUuid(b64) {
+  if (typeof b64 !== "string" || !b64) return null;
+  try {
+    const std = b64.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(std + "=".repeat((4 - (std.length % 4)) % 4));
+    if (bin.length !== 16) return null;
+    let hex = "";
+    for (let i = 0; i < 16; i++) hex += bin.charCodeAt(i).toString(16).padStart(2, "0");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  } catch {
+    return null;
+  }
+}
+
+function buildItemOrderUrl(baseUrl, storeUuid, cell, linkInfo) {
+  if (!baseUrl || !storeUuid || !Array.isArray(linkInfo) || linkInfo.length < 3) return baseUrl || "";
+  if (!/^https:\/\/(?:www\.)?ubereats\.com\/(?:[^/]+\/)?store\//i.test(baseUrl) || /[?&]mod=quickView(?:&|$)/i.test(baseUrl)) {
+    return baseUrl;
+  }
+  const uuids = cell?.uuids;
+  if (!Array.isArray(uuids)) return baseUrl;
+  const itemUuid = b64ToUuid(linkInfo[0]);
+  const sectionUuid = uuids[linkInfo[1]];
+  const subsectionUuid = uuids[linkInfo[2]];
+  if (!itemUuid || !sectionUuid || !subsectionUuid) return baseUrl;
+  const modctx = JSON.stringify({
+    storeUuid,
+    sectionUuid,
+    subsectionUuid,
+    itemUuid,
+    showSeeDetailsCTA: true,
+  });
+  const sep = baseUrl.includes("?") ? "&" : "?";
+  return `${baseUrl}${sep}mod=quickView&modctx=${encodeURIComponent(modctx)}&ps=1`;
+}
+
 function buildProductCard(m, st, cell, it, outside, dist) {
   const [
     ord0, nameIdx, catId, priceId, flags, discPct, savAmt, _verPct, seenId, firstId, descIdx,
     price0, mqPrice, mqEff, eff, qty, mqQty, ptype, mqPtype, uOv, firstTsId, lastTsId,
     bf, evId, ref0, sdRef, sdPct, sdAmt, vdPctRaw, dispOrigCents, npromoId, availId, clabelId,
-    smFirst, smLast, smActive, dealInfo
+    smFirst, smLast, smActive, dealInfo, linkInfo
   ] = it;
 
   const sid = st[0], suid = st[1];
@@ -229,7 +265,7 @@ function buildProductCard(m, st, cell, it, outside, dist) {
     eff_price: verified || null, effective_price: verified || null,
     verified_discount_pct: native ? (vdPct || 0) : 0,
     price_evidence_status: ev,
-    order_action_url: uOv || st[23],
+    order_action_url: buildItemOrderUrl(uOv || st[23], suid, cell, linkInfo),
     rating_value: st[7], review_count: st[8], locality: st[4], street_address: st[22], city: st[3],
     latitude: st[5], longitude: st[6],
     crawled_time: last0 || storeLast || null, first_seen: first0, listing_started_at: first0,
@@ -271,7 +307,7 @@ function buildDealCard(m, st, cell, it, outside, dist) {
     store_name: st[2], product_name: cell.names[nameIdx] || "", category_name: m.categories[catId] || "",
     city: st[3], locality: st[4], street_address: st[22], latitude: st[5], longitude: st[6],
     original_price: dealInfo[1], current_price: dealInfo[2], price: dealInfo[3],
-    order_action_url: dealInfo[4] || st[23], crawled_time: dealInfo[5] || tok(m, "ts", it[21]) || null,
+    order_action_url: buildItemOrderUrl(dealInfo[4] || st[23], suid, cell, it[37]), crawled_time: dealInfo[5] || tok(m, "ts", it[21]) || null,
     quantity: dealInfo[6] || 1,
     first_seen: tok(m, "ts", firstId) || "",
     discount_pct: discPct, savings_amount: savAmt,
