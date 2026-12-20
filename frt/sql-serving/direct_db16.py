@@ -290,6 +290,11 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
         metadata["discovery_started_at"]=plan["discovery_started_at"]
     elif plan.get("selected_batches"):
         metadata.pop("discovery_started_at",None)
+    if plan.get("selected_batches"):
+        if plan.get("staged", {}).get(plan["batch_id"], {}).get("scoped", False):
+            metadata["scoped"] = "1"
+        else:
+            metadata.pop("scoped", None)
     metadata.update(latest_batch=plan["batch_id"], raw_source="Raw/",
                     raw_snapshot_count=str(len(batches)), history_retention_days="60",
                     price_history_cutoff=cutoff, price_history_retention_days="60")

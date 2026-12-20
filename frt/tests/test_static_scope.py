@@ -48,6 +48,15 @@ class StaticParity(unittest.TestCase):
         very_stale = prepare_shop((store,products,quotes),three_days_later,"a"*64,scoped=True)
         self.assertFalse(very_stale["quick"][11][0][4] & 2)
         self.assertFalse(very_stale["quick"][11][0][4] & 8)
+        from frt_serving_preprocess import scoped_for_plan, encode_prepared, decode_prepared
+        self.assertTrue(scoped_for_plan({"batch_id": BATCHES[1], "selected_batches": [BATCHES[1]], "staged": {BATCHES[1]: {"scoped": True}}}))
+        self.assertFalse(scoped_for_plan({"batch_id": BATCHES[1], "selected_batches": [BATCHES[1]], "staged": {BATCHES[1]: {"scoped": False}}}))
+        self.assertTrue(scoped_for_plan({"batch_id": BATCHES[1], "selected_batches": [], "staged": {}, "previous": {"metadata": {"scoped": "1"}, "batches": []}}))
+        self.assertTrue(scoped_for_plan({"batch_id": BATCHES[1], "selected_batches": [], "staged": {}, "stores": 100, "previous": {"metadata": {}, "batches": [[BATCHES[1], NOW, 40, 1000, 0, 0]]}}))
+        frame = encode_prepared(data)
+        self.assertEqual(decode_prepared(frame, sid, "a"*64, NOW, scoped=True)["scoped"], True)
+        with self.assertRaises(ValueError):
+            decode_prepared(frame, sid, "a"*64, NOW, scoped=False)
         self.assertEqual(result["counts"],{BATCHES[1]:{}})
 
     def test_item_deep_link(self):

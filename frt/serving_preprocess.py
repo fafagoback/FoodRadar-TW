@@ -23,6 +23,20 @@ def latest_for_plan(plan):
         raise ValueError("Missing verified source date")
     return max(times)
 
+def scoped_for_plan(plan):
+    staged = (plan.get("staged") or {}).get(plan.get("batch_id")) or {}
+    if "scoped" in staged:
+        return bool(staged["scoped"])
+    meta = (plan.get("previous") or {}).get("metadata") or {}
+    if "scoped" in meta:
+        return str(meta["scoped"]).lower() in ("1", "true", "yes")
+    if not plan.get("selected_batches") and plan.get("previous"):
+        batches = plan["previous"].get("batches") or []
+        stores = int(plan.get("stores") or len(plan.get("weights") or {}))
+        if batches and stores and int(batches[-1][2] or 0) < stores:
+            return True
+    return False
+
 def history_rows(store, products, quotes, indices):
     ids = {p["product_uuid"]: i for i, p in enumerate(products)}
     groups = defaultdict(lambda: defaultdict(int))
@@ -58,7 +72,7 @@ def prepare_shop(shop, latest, raw_sha, *, scoped=False):
     *candidates, freq = _collect_token_candidates(source)
     keys = sorted({(q[0], q[3]) for q in quotes}, key=lambda k: (k[1], k[0]))
     history = history_rows(store, products, quotes, {key:i for i,key in enumerate(keys)})
-    return {"format": FORMAT, "sid": sid, "raw_sha": raw_sha, "latest": latest,
+    return {"format": FORMAT, "sid": sid, "raw_sha": raw_sha, "latest": latest, "scoped": bool(scoped),
             "counts": counts, "tokens": tokens, "defs": [list(row[1:]) for row in projection["def_rows"]],
             "store": list(projection["store_full_rows"][0]), "quick": projection["fast_shops"][0],
             "prices": list(projection["price_by_id"].items()), "candidates": [sorted(s) for s in candidates],
@@ -67,10 +81,11 @@ def prepare_shop(shop, latest, raw_sha, *, scoped=False):
 def encode_prepared(data):
     return zstd.ZstdCompressor(level=3).compress(msgpack.packb(data, use_bin_type=True))
 
-def decode_prepared(frame, sid, raw_sha, latest):
+def decode_prepared(frame, sid, raw_sha, latest, *, scoped=False):
     data = msgpack.unpackb(zstd.ZstdDecompressor().decompress(frame), raw=False, strict_map_key=False)
     if (data.get("format") != FORMAT or data.get("sid") != sid or data.get("raw_sha") != raw_sha
-            or data.get("latest") != latest or data["counts"]["stores"] != 1
+            or data.get("latest") != latest or bool(data.get("scoped", False)) != bool(scoped)
+            or data["counts"]["stores"] != 1
             or data["store"][1] != binary_uuid(sid)):
         raise ValueError("Worker serving preparation identity mismatch")
     return data
