@@ -300,6 +300,35 @@ function bindSortControl(prefix, filter, reload) {''')
 """)
 
 
+def apply_responsive_dashboard(web):
+    overlay = ROOT / "frt"
+    path = web / "index.html"
+    html = path.read_text(encoding="utf-8")
+    html = html.replace('<span class="hidden sm:inline">更新資料</span>', '''<svg id="frt-refresh-check" class="frt-inline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>
+              <span class="hidden sm:inline">更新資料</span>''',1)
+    html = html.replace('<button id="btn-refresh"', '<span id="frt-refresh-announcement" class="frt-visually-hidden" role="status"></span>\n        <button id="btn-refresh"',1)
+    html = html.replace('<div class="flex items-center space-x-2 sm:space-x-3">','<div class="frt-header-actions flex items-center space-x-2 sm:space-x-3">',1)
+    start = html.index('        <!-- 批次時間標籤 -->')
+    end = html.index('        <button type="button" id="btn-global-search"',start)
+    time = html[start:end].replace('class="hidden md:flex','class="frt-header-time hidden md:flex',1)
+    html = html[:start] + html[end:]
+    pos = html.index('      <div class="frt-header-actions')
+    html = html[:pos] + time + html[pos:]
+    html = html.replace('<form id="frt-location-form"', '<h2 class="frt-location-title">搜尋位置</h2>\n      <form id="frt-location-form"',1)
+    marker = '      <!-- 特價卡片展示區 -->'
+    html = html.replace(marker,'''      <div class="frt-compact-sort">
+            <label for="frt-compact-field">排序依據</label>
+            <select id="frt-compact-field"></select>
+            <button type="button" id="frt-compact-direction">↓ 降冪</button>
+          </div>
+    '''+marker,1)
+    html = html.replace('<span id="frt-location-status"', '<p id="frt-location-label" hidden></p>\n        <span id="frt-location-status"', 1)
+    html = html.replace('</body>', '  <script src="responsive-dashboard.js"></script>\n</body>', 1)
+    path.write_text(html, encoding="utf-8")
+    shutil.copy2(overlay / "responsive-dashboard.js", web / "responsive-dashboard.js")
+    with (web / "style.css").open("a", encoding="utf-8") as style:
+        style.write("\n" + (overlay / "responsive-dashboard.css").read_text(encoding="utf-8"))
+
 def main():
     if not re.fullmatch(r"[a-f0-9]{40}", SHA):
         raise ValueError("FR web revision must be immutable")
@@ -986,15 +1015,20 @@ html{--frt-deal-stripe:#f3f3ef;--frt-deal-divider:#a5aaa4}
   html #frt-location-panel{scroll-margin-top:12px;scroll-margin-bottom:max(16px,env(safe-area-inset-bottom))}
 }
 """)
-    # FRT address-first entry: coordinates are internal only; preserve shared IDs.
+    # Retain the shared location controls and replace the manual panel with address search.
     source = html.read_text(encoding="utf-8")
-    source, toggles = re.subn(r'<button type="button" id="frt-manual-toggle"[^>]*>.*?</button>', '', source, count=1, flags=re.S)
-    source, panels = re.subn(r'<div id="frt-manual" hidden>.*?</div>', '''<div id="frt-manual" class="frt-address-entry">
-          <label for="frt-address" class="frt-address-label">或直接輸入地址</label>
+    source, toggles = re.subn(
+        r'<button type="button" id="frt-manual-toggle"[^>]*>.*?</button>',
+        '<button id="frt-manual-toggle" type="button" aria-controls="frt-manual" aria-expanded="false">自行輸入地址</button>',
+        source, count=1, flags=re.S,
+    )
+    manual_toggle = '<button id="frt-manual-toggle" type="button" aria-controls="frt-manual" aria-expanded="false">自行輸入地址</button>'
+    source = source.replace(manual_toggle, "", 1).replace('<p class="location-hint">', manual_toggle + '\n        <p class="location-hint">', 1)
+    source, panels = re.subn(r'<div id="frt-manual" hidden>.*?</div>', '''<div id="frt-manual" class="frt-address-entry" hidden>
+          <label for="frt-address" class="frt-address-label">搜尋地址</label>
           <div class="frt-address-row"><input id="frt-address" type="search" autocomplete="off" enterkeyhint="search" placeholder="輸入縣市、道路及門牌" aria-describedby="frt-location-status"><button type="submit" id="frt-search-location">搜尋</button></div>
           <div id="frt-address-candidates" aria-label="地址搜尋結果"></div>
           <input id="frt-lat" type="hidden"><input id="frt-lon" type="hidden">
-          <p id="frt-location-label" hidden></p>
           <a class="frt-address-source" href="https://lab-google.github.io/Address/" target="_blank" rel="noopener">地址資料來源</a>
         </div>''', source, count=1, flags=re.S)
     if toggles != 1 or panels != 1:
@@ -1017,6 +1051,7 @@ html #frt-manual #frt-search-location{flex:0 0 auto;width:auto;min-width:64px;wh
 .frt-address-source{font-size:12px;text-align:center;color:var(--swiss-muted);text-decoration:underline}
 html #frt-location-panel .location-settings{grid-template-columns:repeat(2,minmax(0,1fr))}
 """)
+    apply_responsive_dashboard(web)
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":

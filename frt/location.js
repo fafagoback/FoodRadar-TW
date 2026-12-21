@@ -46,8 +46,17 @@ function frtShowDataNotice(kind,error){
 }
 // FRT adds location controls and elapsed time to the shared loading lifecycle.
 let frtLoading=null;
+let frtRefreshSuccessTimer;
+function frtClearRefreshSuccess(button){
+  clearTimeout(frtRefreshSuccessTimer);
+  button?.classList.remove('frt-refresh-success');
+  const announcement=document.getElementById('frt-refresh-announcement');
+  if(announcement)announcement.textContent='';
+}
+
 function frtBeginLoading(){
   const button=document.getElementById('btn-refresh');
+  frtClearRefreshSuccess(button);
   const status=document.getElementById('frt-load-status');
   const seconds=document.getElementById('frt-load-seconds');
   const label=button?.querySelector('span');
@@ -76,10 +85,15 @@ function frtEndLoading(state,ok){
   if(button){button.disabled=false;button.classList.remove('frt-refresh-running');button.removeAttribute('aria-busy');}
   for(const [el,disabled] of controls)el.disabled=['frt-geolocate','frt-search-location'].includes(el.id)?el.getAttribute('aria-busy')==='true':disabled;
   if(label)label.textContent='更新資料';
+  if(button&&success){
+    button.classList.add('frt-refresh-success');
+    document.getElementById('frt-refresh-announcement').textContent='讀取完成';
+    frtRefreshSuccessTimer=setTimeout(()=>frtClearRefreshSuccess(button),5000);
+  }
   if(status){
     status.classList.remove('frt-loading-text');
     const noStores=success&&Number(APP_STATE.stats?.total_monitored_stores)===0;
-    status.textContent=success?(noStores?'搜尋完成：此範圍內沒有收錄店家，請確認搜尋位置或調整搜尋半徑（最多 5 公里）。':'讀取完成'):'讀取失敗，請重試';
+    status.textContent=success?(noStores?'搜尋完成：此範圍內沒有收錄店家，請確認搜尋位置或調整搜尋半徑（最多 5 公里）。':''):'讀取失敗，請重試';
   }
   if(seconds)seconds.textContent='';
 }
@@ -112,7 +126,15 @@ function initFRTLocation(){
   const locationLabel=document.getElementById('frt-location-label');
   let activeAddress='',addressSeq=0,addressTimer=null,addressModule=null;
   const getAddressModule=()=>addressModule||(addressModule=import('./frt-address-search-v1.mjs').catch(e=>{addressModule=null;throw e;}));
-  function setManual(){manual.hidden=false;}
+  const manualToggle=document.getElementById('frt-manual-toggle');
+  function setManual(open){
+    manual.hidden=!open;
+    manualToggle.setAttribute('aria-expanded',String(open));
+  }
+  manualToggle.addEventListener('click',()=>{
+    setManual(manual.hidden);
+    if(!manual.hidden)address.focus();
+  });
   function cancelAddress(){addressSeq++;clearTimeout(addressTimer);candidates.replaceChildren();search.removeAttribute('aria-busy');search.disabled=Boolean(frtLoading);}
   function showCandidates(items,choose){candidates.replaceChildren();for(const item of items){const b=document.createElement('button');b.type='button';b.textContent=item.address;b.addEventListener('click',()=>choose(item));candidates.append(b);}}
   address.addEventListener('input',()=>{
@@ -140,7 +162,7 @@ function initFRTLocation(){
     lon.value=f.enabled?f.longitude:'';
     radius.value=f.enabled?f.radiusKm:3;
     address.value=activeAddress;
-    locationLabel.textContent=f.enabled?'目前搜尋位置：'+(activeAddress||'已設定的位置'):'';
+    locationLabel.textContent=f.enabled?'目前搜尋位置：緯度 '+f.latitude.toFixed(6)+'，經度 '+f.longitude.toFixed(6):'';
     locationLabel.hidden=!f.enabled;
     candidates.replaceChildren();
     document.documentElement.classList.toggle('frt-location-ready',frtHasLocation()&&!window.FRT_DATA_PENDING);
@@ -294,8 +316,8 @@ function initFRTLocation(){
     if(!canLocateWithRadius())return;
     cancelAddress();
     function showFailure(code){
-      if(inApp){showExternalBrowser();return;}
       setManual(true);
+      if(inApp){showExternalBrowser();return;}
       const permissionHint=appleMobile
         ?'請確認 iPhone 設定 → 隱私權與安全性 → 定位服務已開啟，Safari 網站允許定位，並於 Safari 網頁設定將位置設為「詢問」或「允許」。'
         :'請在瀏覽器網站設定允許位置存取，並確認裝置定位服務已開啟。';
@@ -330,7 +352,7 @@ function initFRTLocation(){
       }
       const r=frtParseDecimal(radius.value);
       if(!frtValidRadius(r)){
-        finishGeolocate(request);setManual(true);canLocateWithRadius();return;
+        finishGeolocate(request);canLocateWithRadius();return;
       }
       if(!finishGeolocate(request))return;
       apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
@@ -350,7 +372,6 @@ function initFRTLocation(){
         clearTimeout(request.timer);
         request.timer=setTimeout(()=>{
           if(!finishGeolocate(request))return;
-          setManual(true);
           feedback('已取得位置，但資料仍在讀取。請稍後重新定位。');
         },45000);
         searchWhenReady(a,b);
