@@ -153,7 +153,7 @@ def apply_discount_header_sort(web):
         raise RuntimeError("Expected exactly one discount toolbar sort control")
     html.write_text(source, encoding="utf-8")
     columns = (("店家", "store_name"), ("商品", "product_name"),
-               ("價格變化", "price"), ("特價時間", "discount_started"),
+               ("價格變化", "price"), ("特價偵測日", "discount_started"),
                ("降幅", "discount"), ("現省", "savings"))
     old_cols = (("店家", "store_name"), ("商品", "product_name"),
                 ("價格變化", "price"), ("降幅", "discount"), ("現省", "savings"))
@@ -839,6 +839,9 @@ function renderSingleDiscountCard(item) {''')
         with (web/"style.css").open("a",encoding="utf-8") as style:
             style.write("\n.swiss-deals-table .frt-grouped-deal :is(.deal-store,.deal-actions){vertical-align:top}.frt-group-list{width:100%;min-width:0}.frt-group-member{display:flex;align-items:center;min-width:0;box-sizing:content-box;padding:6px 0;overflow-wrap:anywhere}.frt-group-member+.frt-group-member,.frt-group-tail .frt-group-member:first-child{border-top:1px solid var(--swiss-line)}.frt-member-content{width:100%;min-width:0}.frt-member-actions{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:0}.frt-group-extra{cursor:pointer;font-size:13px;font-weight:600;padding:5px 0;margin-top:4px;color:var(--swiss-ink);text-decoration:underline}.frt-group-tail[hidden]{display:none!important}.frt-group-status{font-size:12px;color:var(--swiss-muted)}\n@media(max-width:900px){html #tab-discounts .swiss-deals-table .frt-grouped-deal .deal-store{grid-column:1;grid-row:1;align-self:start}html #tab-discounts .swiss-deals-table .frt-grouped-deal .deal-actions{grid-column:2;grid-row:1;display:block!important;align-self:start;min-width:0}html #tab-discounts .frt-grouped-deal .frt-member-actions :is(button,a){min-height:44px;white-space:nowrap}html #tab-discounts .frt-group-extra{min-height:44px}}\n")
 
+    edit(web/"app.js",
+         '${currentDate ? ` <span class="deal-date-after">(${currentDate})</span>` : \'\'}',
+         '')
     edit(web/"app.js",
          '<td class="deal-discount">−${discount}%</td>',
          '<td class="deal-time">${currentDate ? escapeHtml(currentDate) : \'—\'}</td>\n      <td class="deal-discount">−${discount}%</td>')
