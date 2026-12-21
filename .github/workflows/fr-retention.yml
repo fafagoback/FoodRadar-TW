@@ -1,8 +1,6 @@
 name: FRT 03｜儲存空間清理
 run-name: "FRT 03｜儲存空間清理｜#${{ github.run_number }}${{ inputs.handoff_label && startsWith(inputs.handoff_label, '01 #') && format('｜承接 02 #{0}｜原始 {1}', inputs.source_run_number, inputs.handoff_label) || inputs.handoff_label && format('｜承接 {0}', inputs.handoff_label) || inputs.source_run_number && format('｜承接 02 #{0}', inputs.source_run_number) || inputs.source_run_id && '｜承接 02（來源編號未提供）' || '' }}"
 on:
-  schedule:
-    - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
       source_run_number:
@@ -81,25 +79,12 @@ jobs:
         run: |
           python3 - <<'PY'
           import os,sys
-          from datetime import datetime,timezone,timedelta
           sys.path.insert(0,"scripts")
-          from cleanup_artifacts import active_crawl,active_deploy,api,jobs_for
+          from cleanup_artifacts import active_crawl,active_deploy
           dry=os.environ["FRT_DRY_RUN"]=="true"
           db_only=os.environ['FRT_DB_ONLY']=='true'
           busy=not dry and (active_deploy() or (not db_only and active_crawl()))
-          recent=False
-          if not dry and not busy and os.environ["GITHUB_EVENT_NAME"]=="schedule":
-              cutoff=datetime.now(timezone.utc)-timedelta(hours=12)
-              runs=api("/actions/workflows/fr-retention.yml/runs?branch=main&status=success&per_page=5")
-              for run in (runs or {}).get("workflow_runs",[]):
-                  if str(run["id"])==os.environ["GITHUB_RUN_ID"]: continue
-                  for job in jobs_for(run["id"]):
-                      for step in job.get("steps",[]):
-                          if step.get("name")=="確認本次清理確實完成" and step.get("conclusion")=="success":
-                              stamp=step.get("completed_at")
-                              if stamp and datetime.fromisoformat(stamp.replace("Z","+00:00"))>=cutoff:
-                                  recent=True
-          allowed=not busy and not recent
+          allowed=not busy
           with open(os.environ["GITHUB_OUTPUT"],"a") as f:
               f.write("allowed="+str(allowed).lower()+"\n")
           if busy and (db_only or os.environ["REQUIRED_CLEANUP"]=="true"):
