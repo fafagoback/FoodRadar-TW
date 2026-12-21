@@ -21,4 +21,21 @@ async function shard(d,key){if(!d.meta.buckets.includes(key))return [];const id=
 
 export function valid(p){return Number.isFinite(p?.latitude)&&Number.isFinite(p?.longitude)&&p.latitude>=20&&p.latitude<=27&&p.longitude>=117&&p.longitude<=123}
 export async function suggest(raw){const q=norm(raw);if(q.length<2||/\d+號(?:之\d+)?(?:\d+樓)?$/.test(q))return [];const d=await load(),t=q.replace(/\d+(?:之\d+)?$/,'');if(t.length<2)return [];return d.roadList.filter(r=>r.key.includes(t)).sort((a,b)=>Number(b.key.startsWith(t))-Number(a.key.startsWith(t))||a.key.length-b.key.length||a.address.localeCompare(b.address,'zh-TW')).slice(0,8)}
-export async function lookup(raw){const d=await load(),p=d.engine.prepare(raw,d.meta),keys=d.engine.queryBuckets(p,d.meta);const rows=new Map(await Promise.all(keys.map(async k=>[k,await shard(d,k)])));const result=d.engine.reviewCoordinate(d.engine.matchWithAliases(p,k=>rows.get(k)||[],d.meta),d.meta.reviewPoints);return {...result,candidates:(result.candidates||[]).map(c=>d.engine.reviewCoordinate(c,d.meta.reviewPoints)).filter(c=>c.status!=='coordinate_review'&&valid(c))}}
+export async function lookup(raw,opts={}){
+ const d=await load(),p=d.engine.prepare(raw,d.meta),keys=d.engine.queryBuckets(p,d.meta);
+ const rows=new Map(await Promise.all(keys.map(async k=>[k,await shard(d,k)])));
+ const result=d.engine.reviewCoordinate(d.engine.matchWithAliases(p,k=>rows.get(k)||[],d.meta),d.meta.reviewPoints);
+ const mapped={...result,candidates:(result.candidates||[]).map(c=>d.engine.reviewCoordinate(c,d.meta.reviewPoints)).filter(c=>c.status!=='coordinate_review'&&valid(c))};
+ if((['matched','inferred'].includes(mapped.status)&&valid(mapped))||mapped.candidates.length||p.adminConflict)return mapped;
+ const canFallback=['not_found','normalized_only','data_unavailable'].includes(mapped.status)||(mapped.status==='invalid'&&p.textStructure?.kind==='missing_door');
+ if(!canFallback)return mapped;
+ try{
+  const {convertByAction}=await import(d.base+'fallback-batch.mjs');
+  const fb=await convertByAction(raw,{baseUrl:d.base,onStatus:opts.onFallback,signal:opts.signal});
+  if(fb.status==='matched'&&valid(fb))return fb;
+  return {...mapped,warning:fb.warning||mapped.warning};
+ }catch(e){
+  if(e.name==='AbortError')throw e;
+  return {...mapped,fallbackError:e.message||'雲端轉換暫時無法使用'};
+ }
+}

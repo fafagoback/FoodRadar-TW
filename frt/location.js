@@ -124,7 +124,7 @@ function initFRTLocation(){
   const candidates=document.getElementById('frt-address-candidates');
   const search=document.getElementById('frt-search-location');
   const locationLabel=document.getElementById('frt-location-label');
-  let activeAddress='',addressSeq=0,addressTimer=null,addressModule=null;
+  let activeAddress='',addressSeq=0,addressTimer=null,addressModule=null,addressAbort=null;
   const getAddressModule=()=>addressModule||(addressModule=import('./frt-address-search-v1.mjs').catch(e=>{addressModule=null;throw e;}));
   const manualToggle=document.getElementById('frt-manual-toggle');
   function setManual(open){
@@ -135,7 +135,7 @@ function initFRTLocation(){
     setManual(manual.hidden);
     if(!manual.hidden)address.focus();
   });
-  function cancelAddress(){addressSeq++;clearTimeout(addressTimer);candidates.replaceChildren();search.removeAttribute('aria-busy');search.disabled=Boolean(frtLoading);}
+  function cancelAddress(){addressSeq++;clearTimeout(addressTimer);if(addressAbort){addressAbort.abort();addressAbort=null;}candidates.replaceChildren();search.removeAttribute('aria-busy');search.disabled=Boolean(frtLoading);}
   function showCandidates(items,choose){candidates.replaceChildren();for(const item of items){const b=document.createElement('button');b.type='button';b.textContent=item.address;b.addEventListener('click',()=>choose(item));candidates.append(b);}}
   address.addEventListener('input',()=>{
     cancelAddress();
@@ -251,6 +251,7 @@ function initFRTLocation(){
       invalidField(address,'請輸入完整地址，或取得目前位置。');return;
     }
     const seq=addressSeq;
+    const ctrl=new AbortController();addressAbort=ctrl;
     search.disabled=true;search.setAttribute('aria-busy','true');feedback('正在查詢地址…');
     function select(point){
       if(seq!==addressSeq)return;
@@ -260,13 +261,17 @@ function initFRTLocation(){
       apply({latitude:point.latitude,longitude:point.longitude,radiusKm,enabled:true},point.address);
     }
     try{
-      const api=await getAddressModule(),result=await api.lookup(raw);
+      const api=await getAddressModule(),result=await api.lookup(raw,{
+        signal:ctrl.signal,
+        onFallback:msg=>{if(seq===addressSeq)feedback(msg);}
+      });
       if(seq!==addressSeq)return;
       if(['matched','inferred'].includes(result.status)&&api.valid(result)){select(result);return;}
       if(result.candidates.length){feedback('找到多個地址，請選擇正確門牌。');showCandidates(result.candidates,select);return;}
+      if(result.fallbackError){feedback(result.fallbackError);return;}
       feedback(result.status==='coordinate_review'?'此門牌座標待複核，請改用目前位置或其他地址。':'查無可確認的門牌，請輸入完整地址或取得目前位置。');
-    }catch{if(seq===addressSeq)feedback('地址資料暫時無法讀取，請再試一次或取得目前位置。');}
-    finally{if(seq===addressSeq){search.removeAttribute('aria-busy');search.disabled=Boolean(frtLoading);}}
+    }catch(e){if(e?.name!=='AbortError'&&seq===addressSeq)feedback('地址資料暫時無法讀取，請再試一次或取得目前位置。');}
+    finally{if(seq===addressSeq){if(addressAbort===ctrl)addressAbort=null;search.removeAttribute('aria-busy');search.disabled=Boolean(frtLoading);}}
   });
   function invalidField(field,message){
     for(const el of [lat,lon,radius,address])el.removeAttribute('aria-invalid');
