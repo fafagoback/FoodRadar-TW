@@ -298,10 +298,78 @@ def main():
 
         # FRT runner startup: allow delayed GitHub Artifact indexing and UDP
         # handshakes, without changing direct-only routing or lease semantics.
+        # Fail fast when a direct-only coordinator or worker lands behind
+        # Symmetric NAT (public_candidates > 1 across >= 2 STUN servers) so
+        # wave handoff finishes in seconds instead of stalling 15 workers and
+        # exhausting the GitHub Actions API rate limit.
+        replace_file("src/runner_pool/network.py", [
+            ('    print("RUNNER_POOL_STUN="+json.dumps({"public_candidates":len(endpoints),"stun_services":len(servers)}),flush=True)',
+             '    public_count,stun_count=len(endpoints),len(servers)\n'
+             '    print("RUNNER_POOL_STUN="+json.dumps({"public_candidates":public_count,"stun_services":stun_count}),flush=True)'),
+            ('    return sorted(endpoints),sorted(servers)',
+             '    return sorted(endpoints),sorted(servers),public_count,stun_count'),
+            ('        self.endpoints,self.stun_addrs=stun(self.sock)',
+             '        _stun=stun(self.sock)\n'
+             '        if len(_stun)==4:\n'
+             '            self.endpoints,self.stun_addrs,self.public_candidates,self.stun_services=_stun\n'
+             '        else:\n'
+             '            self.endpoints,self.stun_addrs=_stun\n'
+             '            self.public_candidates,self.stun_services=len(self.endpoints),len(self.stun_addrs)'),
+        ])
+        replace_file("src/runner_pool/service.py", [
+            ('        reporter.baseline(pool.status())\n        c.start()',
+             '        reporter.baseline(pool.status())\n'
+             '        _node=getattr(c,"node",None)\n'
+             '        if (getattr(_node,"direct_only",False) is True\n'
+             '                and isinstance(getattr(_node,"stun_services",None),int)\n'
+             '                and isinstance(getattr(_node,"public_candidates",None),int)\n'
+             '                and _node.stun_services>=2 and _node.public_candidates>1):\n'
+             '            mark_wave_stop(prefix,"drain")\n'
+             '            save(pool,prefix,"checkpoint-000001")\n'
+             '            diagnostic("RUNNER_POOL_STARTUP_HANDOFF="+json.dumps({"phase":phase,"reason":"symmetric_nat","public_candidates":_node.public_candidates,"stun_services":_node.stun_services}),\n'
+             '                       "中央伺服器位於對稱式 NAT 後方無法直連，立即保存工作池並交由下一輪接手。")\n'
+             '            handoff_saved=True\n'
+             '            return\n'
+             '        c.start()'),
+            ('if now-last_jobs>=10:', 'if now-last_jobs>=30:'),
+        ])
         replace_file("src/runner_pool/replacement.py", [
+            ("self.stop.wait(3)", "self.stop.wait(6)"),
+            ('        self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))\n        publish_signal(self.prefix,self.physical,self.node.dir)',
+             '        self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))\n'
+             '        if (getattr(self.node,"direct_only",False) is True\n'
+             '                and isinstance(getattr(self.node,"stun_services",None),int)\n'
+             '                and isinstance(getattr(self.node,"public_candidates",None),int)\n'
+             '                and self.node.stun_services>=2 and self.node.public_candidates>1):\n'
+             '            raise RuntimeError(f"Worker behind symmetric NAT ({self.node.public_candidates}/{self.node.stun_services}); requesting replacement")\n'
+             '        publish_signal(self.prefix,self.physical,self.node.dir)'),
             ("(900 if recovery else 60)", "(900 if recovery else 180)"),
+            ('        while time.monotonic()<deadline:\n'
+             '            try:\n'
+             '                if recover_signal(self.prefix,0,self.node.dir):break\n'
+             '            except (OSError,RuntimeError,subprocess.TimeoutExpired):pass\n'
+             '            time.sleep(2)',
+             '        while time.monotonic()<deadline:\n'
+             '            if pool_draining(self.prefix):raise RuntimeError("Wave stopped for whole-pool restart")\n'
+             '            if pool_empty(self.prefix):return False\n'
+             '            try:\n'
+             '                if recover_signal(self.prefix,0,self.node.dir):break\n'
+             '            except (OSError,RuntimeError,subprocess.TimeoutExpired):pass\n'
+             '            time.sleep(5)'),
             ("timeout=20 if i==0 else 6", "timeout=20 if i==0 else 15"),
             ('timeout=8)\n        if a.get("terminal")', 'timeout=30)\n        if a.get("terminal")'),
+        ])
+        replace_file("scripts/load_runner_pool.py", [
+            ('    raw=subprocess.check_output(["gh","api",f"repos/{repo}/actions/runs/{source}/artifacts?per_page=100",\n'
+             '                                  "--paginate","--jq",".artifacts[]"],text=True)',
+             '    for _retry in range(4):\n'
+             '        try:\n'
+             '            raw=subprocess.check_output(["gh","api",f"repos/{repo}/actions/runs/{source}/artifacts?per_page=100",\n'
+             '                                          "--paginate","--jq",".artifacts[]"],text=True)\n'
+             '            break\n'
+             '        except (subprocess.CalledProcessError,subprocess.TimeoutExpired):\n'
+             '            if _retry==3:raise\n'
+             '            time.sleep(5*(2**_retry))'),
         ])
         # A bad or truncated worker input is re-downloaded from the exact
         # original Artifact and checked against the seeded plan before use.
