@@ -66,16 +66,28 @@ def apply_seo(web):
         f'<meta name="twitter:image" content="{image}">',
     ]
     if production:
+        about_url = f"{url}about"
         tags.append(f'<link rel="canonical" href="{url}">')
-        schema = {"@context": "https://schema.org", "@type": "WebSite",
-                  "name": "省錢怪獸", "alternateName": "FoodRadar-TW", "url": url,
-                  "description": description, "inLanguage": "zh-TW"}
+        schema = {
+            "@context": "https://schema.org",
+            "@type": "WebSite",
+            "name": "省錢怪獸",
+            "alternateName": ["Discount Monster", "FoodRadar-TW"],
+            "url": url,
+            "description": description,
+            "inLanguage": "zh-TW",
+            "publisher": {
+                "@type": "Organization",
+                "name": "MonsterPort",
+                "url": "https://monsterport.com/",
+            },
+        }
         tags.append('<script type="application/ld+json">' + json.dumps(schema, ensure_ascii=False) + '</script>')
         (web / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {url}sitemap.xml\n", encoding="utf-8")
         (web / "sitemap.xml").write_text(
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-            f'<url><loc>{url}</loc></url><url><loc>{url}about.html</loc></url></urlset>\n', encoding="utf-8")
+            f'<url><loc>{url}</loc></url><url><loc>{about_url}</loc></url></urlset>\n', encoding="utf-8")
     else:
         # Do not block crawling: crawlers must read the noindex directive.
         for name in ("sitemap.xml", "robots.txt"):
@@ -99,26 +111,63 @@ def apply_seo(web):
 #frt-location-panel .frt-fake-deals svg{width:17px;height:17px;flex:none}
 .frt-footer-links{display:flex;justify-content:center;flex-wrap:wrap;gap:8px 16px;margin:0 0 8px}
 .frt-footer-links a{color:inherit;text-decoration:underline;text-underline-offset:3px}
+.frt-seo-summary{max-width:680px;margin:0 auto 10px;font-size:13px;line-height:1.6}
 @media(max-width:600px){#frt-location-panel .location-intro .frt-fake-deals{gap:6px;margin-top:12px}#frt-location-panel .frt-fake-deals span{padding:5px 8px;font-size:13px}}
 """)
     edit(web / "index.html", "    <p>© 2026 省錢怪獸</p>", """  <!-- FOODRADAR SEO INFO START -->
+    <p class="frt-seo-summary">省錢怪獸（Discount Monster）追蹤全台 Uber Eats 歷史價格與實質單價，幫您過濾假買一送一，找出附近真正值得買的外送優惠。</p>
     <nav class="frt-footer-links" aria-label="網站資訊">
-      <a href="about.html">關於我們</a>
-      <a href="about.html#rules">優惠判定規則</a>
-      <a href="about.html#faq">常見問題</a>
+      <a href="about">關於我們</a>
+      <a href="about#rules">優惠判定規則</a>
+      <a href="about#faq">常見問題</a>
     </nav>
   <!-- FOODRADAR SEO INFO END -->
     <p>© 2026 省錢怪獸</p>""")
-    canonical = f'<link rel="canonical" href="{url}about.html">' if production else ""
+    about_url = f"{url}about" if production else f"{url}about.html"
+    about_title = "關於我們與優惠判定規則｜省錢怪獸"
+    about_desc = "了解省錢怪獸如何比較 Uber Eats 歷史價格及實質單價，辨別假買一送一及常見外送優惠。"
+    about_faq_schema = {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {
+                "@type": "Question",
+                "name": "如何比較買一送一的實質價格？",
+                "acceptedAnswer": {"@type": "Answer", "text": "以實付商品價格除以取得數量，並比較歷史單價。"},
+            },
+            {
+                "@type": "Question",
+                "name": "如何查詢附近外送優惠？",
+                "acceptedAnswer": {"@type": "Answer", "text": "取得目前位置或直接輸入地址後，即可查詢已收錄的附近商品優惠。實際配送範圍以 Uber Eats 為準。"},
+            },
+            {
+                "@type": "Question",
+                "name": "省錢怪獸與 Uber Eats 有關係嗎？",
+                "acceptedAnswer": {"@type": "Answer", "text": "省錢怪獸是獨立價格資訊工具，實際價格、優惠及供應情況以 Uber Eats 顯示為準。"},
+            },
+        ],
+    }
+    about_head_extra = "\n".join([
+        f'<meta property="og:type" content="website">',
+        f'<meta property="og:locale" content="zh_TW">',
+        f'<meta property="og:site_name" content="省錢怪獸">',
+        f'<meta property="og:title" content="{about_title}">',
+        f'<meta property="og:description" content="{about_desc}">',
+        f'<meta property="og:url" content="{about_url}">',
+        f'<meta property="og:image" content="{image}">',
+        f'<meta name="twitter:card" content="summary">',
+        f'<link rel="canonical" href="{about_url}">' if production else "",
+        '<script type="application/ld+json">' + json.dumps(about_faq_schema, ensure_ascii=False) + '</script>' if production else "",
+    ])
     (web / "about.html").write_text("""<!doctype html>
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>關於我們與優惠判定規則｜省錢怪獸</title>
-<meta name="description" content="了解省錢怪獸如何比較 Uber Eats 歷史價格及實質單價，辨別假買一送一及常見外送優惠。">
+<title>__ABOUT_TITLE__</title>
+<meta name="description" content="__ABOUT_DESC__">
 <meta name="robots" content="__ROBOTS__">
-__CANONICAL__
+__ABOUT_HEAD_EXTRA__
 <style>
 :root{color-scheme:only light;--bg:#f8f8f5;--fg:#181818;--muted:#525c60;--line:#d6d6d0;--accent:#047857}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.8 system-ui,sans-serif;border-top:5px solid #ef442d}main{max-width:760px;margin:auto;padding:24px 20px 48px}a{color:var(--accent)}h1{font-size:clamp(26px,5vw,36px);line-height:1.3}h2{font-size:22px;margin:32px 0 8px}h3{font-size:17px;margin-bottom:4px}p{margin:0 0 14px}header,footer{border-bottom:1px solid var(--line);padding:16px 20px}footer{text-align:center;border:0;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
@@ -141,7 +190,7 @@ __CANONICAL__
 <footer>© 2026 省錢怪獸</footer>
 </body>
 </html>
-""".replace("__ROBOTS__", robots).replace("__CANONICAL__", canonical), encoding="utf-8")
+""".replace("__ABOUT_TITLE__", about_title).replace("__ABOUT_DESC__", about_desc).replace("__ROBOTS__", robots).replace("__ABOUT_HEAD_EXTRA__", about_head_extra), encoding="utf-8")
 
 
 
