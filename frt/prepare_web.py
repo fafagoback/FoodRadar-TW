@@ -153,8 +153,11 @@ def apply_discount_header_sort(web):
         raise RuntimeError("Expected exactly one discount toolbar sort control")
     html.write_text(source, encoding="utf-8")
     columns = (("店家", "store_name"), ("商品", "product_name"),
-               ("價格變化", "price"), ("降幅", "discount"), ("現省", "savings"))
-    old = '<thead><tr>' + ''.join(f'<th scope="col">{label}</th>' for label, _ in columns) + '<th scope="col">操作</th></tr></thead>'
+               ("價格變化", "price"), ("特價時間", "discount_started"),
+               ("降幅", "discount"), ("現省", "savings"))
+    old_cols = (("店家", "store_name"), ("商品", "product_name"),
+                ("價格變化", "price"), ("降幅", "discount"), ("現省", "savings"))
+    old = '<thead><tr>' + ''.join(f'<th scope="col">{label}</th>' for label, _ in old_cols) + '<th scope="col">操作</th></tr></thead>'
     headings = []
     for label, key in columns:
         active = key == "discount"
@@ -167,6 +170,9 @@ def apply_discount_header_sort(web):
             '<svg viewBox="0 0 12 12" focusable="false"><path d="M1 3.5h10L6 9z" fill="currentColor"/></svg>'
             '</span></button></th>')
     edit(html, old, '<thead><tr>' + ''.join(headings) + '<th scope="col">操作</th></tr></thead>')
+    edit(html,
+         '<colgroup><col class="col-store"><col class="col-product"><col class="col-prices"><col class="col-discount"><col class="col-saving"><col class="col-actions"></colgroup>',
+         '<colgroup><col class="col-store"><col class="col-product"><col class="col-prices"><col class="col-time"><col class="col-discount"><col class="col-saving"><col class="col-actions"></colgroup>')
     app = web / "app.js"
     edit(app, "function bindSortControl(prefix, filter, reload) {", r'''function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) {
   const buttons=Array.from(root.querySelectorAll('#tab-discounts [data-frt-discount-sort]'));
@@ -753,6 +759,7 @@ function renderDiscountCard(item) {
   if(count<2)return renderSingleDiscountCard(item);
   const money=window.UBER_DATA_CONTRACT.unitMoney;
   const discount=Number(item.discount_pct).toLocaleString('zh-TW',{maximumFractionDigits:1});
+  const dealDate=swissShortDate(item.discount_started_at);
   const groupId=escapeHtml(JSON.stringify([item.store_uuid,item.product_uuid]));
   const names=Array.isArray(item.group_store_names)?item.group_store_names:members.map(m=>m.store_name);
   const list=actions=>members.slice(0,1).map(m=>frtRenderDealMember(item,m,actions)).join('');
@@ -763,6 +770,7 @@ function renderDiscountCard(item) {
     '<div class="frt-group-list">'+list(false)+(count>1?tail(false):'')+'</div>'+button+'</td>'+
     '<td class="deal-product">'+escapeHtml(item.product_name)+'</td>'+
     '<td class="deal-prices"><span class="deal-price-before">'+money(item.original_price)+'</span> <span class="deal-price-arrow">→</span> <span class="deal-price-after">'+money(item.current_price)+'</span></td>'+
+    '<td class="deal-time">'+(dealDate?escapeHtml(dealDate):'—')+'</td>'+
     '<td class="deal-discount">−'+discount+'%</td><td class="deal-saving">'+money(item.savings_amount)+'</td>'+
     '<td class="deal-actions"><div class="frt-group-list">'+list(true)+(count>1?tail(true):'')+'</div></td></tr>';
 }
@@ -831,6 +839,9 @@ function renderSingleDiscountCard(item) {''')
         with (web/"style.css").open("a",encoding="utf-8") as style:
             style.write("\n.swiss-deals-table .frt-grouped-deal :is(.deal-store,.deal-actions){vertical-align:top}.frt-group-list{width:100%;min-width:0}.frt-group-member{display:flex;align-items:center;min-width:0;box-sizing:content-box;padding:6px 0;overflow-wrap:anywhere}.frt-group-member+.frt-group-member,.frt-group-tail .frt-group-member:first-child{border-top:1px solid var(--swiss-line)}.frt-member-content{width:100%;min-width:0}.frt-member-actions{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:0}.frt-group-extra{cursor:pointer;font-size:13px;font-weight:600;padding:5px 0;margin-top:4px;color:var(--swiss-ink);text-decoration:underline}.frt-group-tail[hidden]{display:none!important}.frt-group-status{font-size:12px;color:var(--swiss-muted)}\n@media(max-width:900px){html #tab-discounts .swiss-deals-table .frt-grouped-deal .deal-store{grid-column:1;grid-row:1;align-self:start}html #tab-discounts .swiss-deals-table .frt-grouped-deal .deal-actions{grid-column:2;grid-row:1;display:block!important;align-self:start;min-width:0}html #tab-discounts .frt-grouped-deal .frt-member-actions :is(button,a){min-height:44px;white-space:nowrap}html #tab-discounts .frt-group-extra{min-height:44px}}\n")
 
+    edit(web/"app.js",
+         '<td class="deal-discount">−${discount}%</td>',
+         '<td class="deal-time">${currentDate ? escapeHtml(currentDate) : \'—\'}</td>\n      <td class="deal-discount">−${discount}%</td>')
     apply_discount_header_sort(web)
     apply_global_header_sort(web)
 
@@ -904,6 +915,12 @@ function renderSingleDiscountCard(item) {''')
 #tab-discounts .frt-discount-sort[aria-pressed="true"] .frt-sort-icon{background:#2563eb}
 #tab-discounts .frt-discount-sort:focus-visible{outline:2px solid #93c5fd;outline-offset:3px;border-radius:3px}
 #tab-discounts .frt-discount-sort:hover .frt-sort-icon{box-shadow:0 0 0 1px #fff}
+.swiss-deals-table col.col-prices{width:20%}
+.swiss-deals-table col.col-time{width:10%}
+.swiss-deals-table .deal-time{font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--swiss-muted)}
+@media(max-width:900px){
+ .swiss-deals-table .deal-time{grid-column:2;grid-row:4;text-align:right;font-size:14px}
+}
 @media(min-width:1091px){
  html #tab-discounts .discount-filter-row{grid-template-columns:minmax(170px,2fr) minmax(140px,1fr) minmax(155px,1fr) auto!important}
 }

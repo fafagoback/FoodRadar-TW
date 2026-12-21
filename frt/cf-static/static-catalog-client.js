@@ -461,7 +461,10 @@ async function runProductSearch(opts = {}) {
       }
       const discountSort = dropOnly ? it[5] : Math.max(it[5], (flags & 32) ? it[7] : 0);
       const dateSort = m.times[kind === "newProducts" && !dropOnly ? it[9] : it[8]] ?? null;
-      candidates.push({ st, cell, it, outside, dist, unit, discountSort, dateSort, pr });
+      const dealStartedStr = it[36]?.[0] || "";
+      const dealStartedParsed = dealStartedStr ? Date.parse(dealStartedStr) : NaN;
+      const dealStartedMs = Number.isFinite(dealStartedParsed) ? dealStartedParsed : null;
+      candidates.push({ st, cell, it, outside, dist, unit, discountSort, dateSort, dealStartedMs, pr });
     }
   }
 
@@ -479,8 +482,19 @@ async function runProductSearch(opts = {}) {
       groups.get(key).push(c);
     }
     list = [];
+    const tieBreak = (a, b) => (b.st[7] || 0) - (a.st[7] || 0) || a.st[0] - b.st[0] || a.it[0] - b.it[0];
     for (const members of groups.values()) {
-      members.sort((a, b) => (b.st[7] || 0) - (a.st[7] || 0) || a.st[0] - b.st[0] || a.it[0] - b.it[0]);
+      if (sort === "discount_started_desc" || sort === "discount_started_asc") {
+        const desc = sort === "discount_started_desc";
+        members.sort((a, b) => {
+          if (a.dealStartedMs == null && b.dealStartedMs == null) return tieBreak(a, b);
+          if (a.dealStartedMs == null) return 1;
+          if (b.dealStartedMs == null) return -1;
+          return (desc ? b.dealStartedMs - a.dealStartedMs : a.dealStartedMs - b.dealStartedMs) || tieBreak(a, b);
+        });
+      } else {
+        members.sort(tieBreak);
+      }
       const rep = { ...members[0], _members: members.length > 1 ? members : null };
       list.push(rep);
     }
@@ -505,6 +519,8 @@ async function runProductSearch(opts = {}) {
     else if (sort === "savings_desc") d = cmpNull(a.it[6], b.it[6], true);
     else if (sort === "new_asc") d = cmpNull(a.dateSort, b.dateSort, false);
     else if (sort === "new_desc") d = cmpNull(a.dateSort, b.dateSort, true);
+    else if (sort === "discount_started_asc") d = cmpNull(a.dealStartedMs, b.dealStartedMs, false);
+    else if (sort === "discount_started_desc") d = cmpNull(a.dealStartedMs, b.dealStartedMs, true);
     else if (sort === "rating_asc") d = cmpNull(a.st[7] || 0, b.st[7] || 0, false);
     else if (sort === "rating_desc") d = cmpNull(a.st[7] || 0, b.st[7] || 0, true);
     else if (sort === "promo_first") d = ((b.it[4] & 64) - (a.it[4] & 64));

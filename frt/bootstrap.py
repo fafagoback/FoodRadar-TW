@@ -231,6 +231,22 @@ def main():
             ('stock = json.loads(item.get("catalog_web") or "{}")',
              'stock = item.get("catalog_web") or {}\n            if isinstance(stock, str): stock = json.loads(stock)'),
         ])
+        replace_file("src/menu_core.py", [
+            ('                    # Product belongs to every native section where its UUID appears.\n'
+             '                    section_uuid = sec.get("catalogSectionUUID") or it.get("sectionUuid")\n'
+             '                    if isinstance(section_uuid, str) and section_uuid:\n'
+             '                        converted_item["catalog_web"]["section_uuid"] = section_uuid',
+             '                    # Preserve parent section_uuid (from item or group_key) and child subsection_uuid separately.\n'
+             '                    item_sec = converted_item["catalog_web"].get("section_uuid")\n'
+             '                    item_sub = converted_item["catalog_web"].get("subsection_uuid")\n'
+             '                    sec_uuid = sec.get("catalogSectionUUID")\n'
+             '                    if not item_sec:\n'
+             '                        cand = group_key if isinstance(group_key, str) and len(group_key) == 36 else sec_uuid\n'
+             '                        if isinstance(cand, str) and cand:\n'
+             '                            converted_item["catalog_web"]["section_uuid"] = cand\n'
+             '                    if not item_sub and isinstance(sec_uuid, str) and sec_uuid:\n'
+             '                        converted_item["catalog_web"]["subsection_uuid"] = sec_uuid'),
+        ])
         # The shared crawler and HF utilities now read the project config.
 
         # Register the reviewed FRT compact-contract successor so FRT's

@@ -272,14 +272,15 @@ def _uuid_b64(value):
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") if raw is not None else None
 
 
-def _first_uuid(values):
-    if not isinstance(values, list):
-        return None
-    for v in values:
-        u = _uuid_str(v)
-        if u is not None:
-            return u
-    return None
+def _pick_link_uuids(sec_values, sub_values):
+    secs = [u for u in (_uuid_str(v) for v in (sec_values if isinstance(sec_values, list) else [])) if u]
+    subs = [u for u in (_uuid_str(v) for v in (sub_values if isinstance(sub_values, list) else [])) if u]
+    if not secs or not subs:
+        return None, None
+    sec, sub = secs[0], subs[0]
+    if sub == sec and len(secs) == 1:
+        sub = next((u for u in subs if u != sec), sub)
+    return sec, sub
 
 
 def _write_item_links(path, source, active):
@@ -306,8 +307,7 @@ def _write_item_links(path, source, active):
                         cw = {}
                 if not isinstance(cw, dict):
                     continue
-                sec = _first_uuid(cw.get("section_uuids"))
-                sub = _first_uuid(cw.get("subsection_uuids"))
+                sec, sub = _pick_link_uuids(cw.get("section_uuids"), cw.get("subsection_uuids"))
                 if not sec or not sub:
                     continue
                 si = umap.get(sec)
