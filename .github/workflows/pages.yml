@@ -1,6 +1,9 @@
 name: FRT 02｜資料與網頁發布
 run-name: "FRT 02｜${{ inputs.source_run_id != '' && '資料分片發布' || '前端網頁部署' }}｜#${{ github.run_number }}${{ inputs.handoff_label && format('｜承接 {0}', inputs.handoff_label) || inputs.source_run_number && format('｜承接 01 #{0}', inputs.source_run_number) || inputs.source_run_id && '｜承接 01（來源編號未提供）' || '' }}"
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pages.yml']
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -46,7 +49,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy_data:
-    if: ${{ inputs.source_run_id != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id != '' }}
     name: 靜態分片資料發布（discount-data.monsterport.com）
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -152,7 +155,7 @@ jobs:
         run: python3 frt/action_report.py pages
 
   deploy_web:
-    if: ${{ inputs.source_run_id == '' || inputs.deploy_web == true }}
+    if: ${{ github.event_name == 'push' || inputs.source_run_id == '' || inputs.deploy_web == true }}
     name: 純前端雙站部署（CF Pages + GitHub Pages，不含切片）
     runs-on: ubuntu-24.04
     timeout-minutes: 15
