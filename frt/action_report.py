@@ -34,7 +34,7 @@ def pipeline_times(run_id, deployment_id):
         return datetime.fromisoformat(value.replace("Z","+00:00"))
     def gh(path):
         return json.loads(subprocess.check_output(["gh","api","repos/"+os.environ["GITHUB_REPOSITORY"]+
-                                                  "/actions/runs/"+path]))
+                                                  "/actions/runs/"+path], timeout=60))
     started = stamp(gh(run_id)["created_at"])
     deployed = stamp(gh(deployment_id)["created_at"])
     end = datetime.now(timezone.utc)
@@ -73,7 +73,7 @@ def main(stage):
     rows = [("執行結果", status(job))]
     if stage == "pages" and env.get("SOURCE_RUN_ID"):
         v = read("dist-data/data/latest.json")
-        rows.extend([("資料批次",v.get("batch")),("靜態版本",v.get("generation"))])
+        rows.extend([("資料批次",v.get("batch","未確認")),("靜態版本",v.get("generation","未確認"))])
         rows.extend(pipeline_times(env["SOURCE_RUN_ID"],env["GITHUB_RUN_ID"]))
     elif stage == "db16":
         history = read("data/db16/history-commit.json")

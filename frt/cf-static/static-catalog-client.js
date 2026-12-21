@@ -35,9 +35,13 @@ function kmDistance(a, b, c, d) {
 async function fetchGzJson(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
   if (!res.ok) throw Error(`Static shard HTTP ${res.status}: ${url}`);
-  const ds = new DecompressionStream("gzip");
-  const decompressed = res.body.pipeThrough(ds);
-  return new Response(decompressed).json();
+  const buf = await res.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    const decompressed = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Response(decompressed).json();
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 async function getManifest() {
@@ -247,7 +251,7 @@ function buildProductCard(m, st, cell, it, outside, dist) {
   let vdPct = vdPctRaw;
   if (vdPct == null) {
     if (!native) vdPct = 0;
-    else if (dispOrigCents > 0 && mqEff > 0) vdPct = (((dispOrigCents / 100 - mqEff) * 100) / (dispOrigCents / 100));
+    else if (dispOrigCents > 0 && mqEff > 0 && mqEff < dispOrigCents / 100) vdPct = (((dispOrigCents / 100 - mqEff) * 100) / (dispOrigCents / 100));
     else if (price0 > 0 && eff > 0 && eff < price0) vdPct = ((price0 - eff) * 100) / price0;
     else vdPct = 0;
   }
@@ -386,8 +390,18 @@ export async function searchStoresPage(opts = {}) {
     else if (sort === "items_desc") d = b[21] - a[21];
     else if (sort === "reviews_asc") d = a[8] - b[8];
     else if (sort === "reviews_desc") d = b[8] - a[8];
-    else if (sort === "rating_asc") d = (a[7] || 0) - (b[7] || 0) || (b[8] - a[8]);
-    else if (sort === "rating_desc") d = (b[7] || 0) - (a[7] || 0) || (b[8] - a[8]);
+    else if (sort === "rating_asc") {
+      if (a[7] == null && b[7] == null) d = b[8] - a[8];
+      else if (a[7] == null) d = 1;
+      else if (b[7] == null) d = -1;
+      else d = a[7] - b[7] || (b[8] - a[8]);
+    }
+    else if (sort === "rating_desc") {
+      if (a[7] == null && b[7] == null) d = b[8] - a[8];
+      else if (a[7] == null) d = 1;
+      else if (b[7] == null) d = -1;
+      else d = b[7] - a[7] || (b[8] - a[8]);
+    }
     return d || (a[0] - b[0]);
   });
 
@@ -414,7 +428,8 @@ async function runProductSearch(opts = {}) {
   const category = String(opts.category || "");
   const words = normText(opts.keyword || "").split(/\s+/).filter(Boolean);
   const dropOnly = kind === "discounts" || promo === "實質降價30";
-  const minDiscount = Number(opts.minDiscount) || 30;
+  const parsedMinDiscount = opts.minDiscount != null && opts.minDiscount !== "" ? Number(opts.minDiscount) : NaN;
+  const minDiscount = Number.isFinite(parsedMinDiscount) ? parsedMinDiscount : 30;
   const minSavings = Number(opts.minSavings) || 0;
   let priceLo = null, priceHi = null;
   if ((kind === "global" || kind === "newProducts") && /^(0-100|100-200|200-500|500-)$/.test(opts.priceRange || "")) {
@@ -521,8 +536,8 @@ async function runProductSearch(opts = {}) {
     else if (sort === "new_desc") d = cmpNull(a.dateSort, b.dateSort, true);
     else if (sort === "discount_started_asc") d = cmpNull(a.dealStartedMs, b.dealStartedMs, false);
     else if (sort === "discount_started_desc") d = cmpNull(a.dealStartedMs, b.dealStartedMs, true);
-    else if (sort === "rating_asc") d = cmpNull(a.st[7] || 0, b.st[7] || 0, false);
-    else if (sort === "rating_desc") d = cmpNull(a.st[7] || 0, b.st[7] || 0, true);
+    else if (sort === "rating_asc") d = cmpNull(a.st[7] ?? null, b.st[7] ?? null, false);
+    else if (sort === "rating_desc") d = cmpNull(a.st[7] ?? null, b.st[7] ?? null, true);
     else if (sort === "promo_first") d = ((b.it[4] & 64) - (a.it[4] & 64));
     else if (sort === "store_name_asc") d = a.st[9] - b.st[9];
     else if (sort === "store_name_desc") d = b.st[9] - a.st[9];
@@ -562,7 +577,16 @@ async function runProductSearch(opts = {}) {
 
 export async function searchProductsPage(opts = {}) {
   const { onCount, shouldCount, isCurrent, ...safe } = opts;
+  const checkCurrent = () => {
+    if (typeof isCurrent === "function" && !isCurrent()) {
+      const err = new Error("Stale product search request");
+      err.name = "FRTStaleProductRequest";
+      throw err;
+    }
+  };
+  checkCurrent();
   const res = await runProductSearch(safe);
+  checkCurrent();
   if (typeof onCount === "function" && (!shouldCount || shouldCount())) onCount(res.total);
   return res;
 }

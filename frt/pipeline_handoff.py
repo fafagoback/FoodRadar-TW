@@ -36,14 +36,22 @@ def dispatch(workflow, key, fields, timeout=90):
     deadline = time.monotonic() + timeout
     while True:
         if not matches:
-            matches = runs(workflow, key, label)
+            try:
+                matches = runs(workflow, key, label)
+            except (subprocess.SubprocessError, OSError, ValueError) as exc:
+                if "Ambiguous handoff:" in str(exc):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Handoff dispatch not confirmed: " + workflow + " " + key) from exc
+                time.sleep(3)
+                continue
         if matches:
             run = matches[0]
             print("FRT_HANDOFF_TRIGGERED=" + json.dumps({"workflow": workflow, "run_id": run["databaseId"], "key": key, "status": run["status"]}), flush=True)
             return str(run["databaseId"])
         if time.monotonic() >= deadline:
             raise TimeoutError("Handoff dispatch not confirmed: " + workflow + " " + key)
-        time.sleep(2)
+        time.sleep(3)
 
 
 def key():

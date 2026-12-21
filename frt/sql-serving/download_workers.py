@@ -72,12 +72,18 @@ def main():
             artifacts.extend(available[name] for name in sorted(names))
             print(f"DB16 來源 Run {run}：{len(names)} 份已提交成果", flush=True)
     print(f"DB16 下載：{len(artifacts):,} 份成果，15 路並行，共 {sum(int(x['size_in_bytes']) for x in artifacts)/1048576:,.2f} MiB", flush=True)
-    with ThreadPoolExecutor(max_workers=15) as executor:
+    executor = ThreadPoolExecutor(max_workers=15)
+    try:
         futures = [executor.submit(download_one, repo, artifact, a.output, gate, token) for artifact in artifacts]
         for i, future in enumerate(as_completed(futures), 1):
             future.result()
             if i % 20 == 0 or i == len(futures):
                 print(f"DB16 下載完成 {i:,}/{len(futures):,}", flush=True)
+    except BaseException:
+        executor.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        executor.shutdown(wait=True)
 
 
 if __name__ == "__main__":

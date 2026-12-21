@@ -195,13 +195,22 @@ class Ledger:
 
     def prepare(self, plan, stores):
         key = "Workload/large_stores/" + plan["day"] + ".json.zst"
-        rows = self.load()
-        path = self.read(key)
-        if path:
-            snapshot = unpack(path.read_bytes())
-        else:
+        for attempt in range(5):
+            if attempt:
+                time.sleep(min(15, 2 * attempt))
+                self.refresh()
+            rows = self.load()
+            path = self.read(key)
+            if path:
+                snapshot = unpack(path.read_bytes())
+                break
             snapshot = freeze(rows, plan["day"], self.threshold)
-            self.commit({key: snapshot, INDEX: rows})
+            try:
+                self.commit({key: snapshot, INDEX: rows})
+                break
+            except Exception as exc:
+                if attempt == 4 or ("412" not in str(exc) and "Precondition" not in str(exc) and "conflict" not in str(exc).lower()):
+                    raise
         schedule = select(stores, snapshot, plan)
         summary(f"### {plan['day']} {plan['slot']}\n探索 {len(stores):,} 家，大型清單 {len(snapshot['large']):,} 家，"
                 f"本輪大型 {schedule['large_found']:,} 家，一般 {len(stores)-schedule['large_found']:,} 家，"
@@ -216,14 +225,17 @@ class Ledger:
         if set(scheduled_ids(sorted(discovered), schedule)) != {s["store_uuid"] for s in stores}:
             raise ValueError("Capture roster mismatch")
         key = "Workload/runs/" + batch + ".json.zst"
-        self.refresh()
-        rows = self.load()
-        previous = self.read(key)
-        if previous:
-            report = unpack(previous.read_bytes())
-            if report["schedule"] != schedule:
-                raise ValueError("Batch already recorded with different schedule")
-        else:
+        for attempt in range(5):
+            if attempt:
+                time.sleep(min(15, 2 * attempt))
+            self.refresh()
+            rows = self.load()
+            previous = self.read(key)
+            if previous:
+                report = unpack(previous.read_bytes())
+                if report["schedule"] != schedule:
+                    raise ValueError("Batch already recorded with different schedule")
+                break
             seen(rows, discovered.values(), schedule["started_at"])
             counts = observe(rows, stores, batch, self.threshold)
             counts["catalog_partial"] = sum(s.get("catalog_partial") is True for s in stores)
@@ -234,7 +246,12 @@ class Ledger:
             counts["unknown_product_counts"] = sum(s.get("catalog_unique_skus") is None for s in stores)
             report = dict(schedule=schedule, counts=counts, finished_at=datetime.now(TW).isoformat(),
                           results={s["store_uuid"]: status(s) for s in stores})
-            self.commit({INDEX: rows, key: report})
+            try:
+                self.commit({INDEX: rows, key: report})
+                break
+            except Exception as exc:
+                if attempt == 4 or ("412" not in str(exc) and "Precondition" not in str(exc) and "conflict" not in str(exc).lower()):
+                    raise
         counts = report["counts"]
         summary("### 工作量更新\n" + "、".join(f"{title} {counts[key]:,}" for key,title in [
             ("complete","完整"),("partial","不完整"),("failed","失敗"),("added","首次有效權重"),

@@ -67,10 +67,19 @@ def download_fallback_inputs(plan):
     def download(name, folder, run, pattern=False):
         target = INPUT_ROOT / folder
         target.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["gh", "run", "download", str(run), "--repo",
-                        os.environ["GITHUB_REPOSITORY"],
-                        "--pattern" if pattern else "--name", name,
-                        "--dir", str(target)], check=True)
+        cmd = ["gh", "run", "download", str(run), "--repo",
+               os.environ["GITHUB_REPOSITORY"],
+               "--pattern" if pattern else "--name", name,
+               "--dir", str(target)]
+        for attempt in range(3):
+            try:
+                subprocess.run(cmd, check=True, timeout=900)
+                return
+            except (subprocess.SubprocessError, OSError):
+                if attempt == 2:
+                    raise
+                import time
+                time.sleep(5 * (attempt + 1))
     descriptors = [item for receipt in plan["staged"].values()
                    for key, item in receipt.items()
                    if key in ("index", "manifest") and isinstance(item, dict)]
@@ -85,6 +94,7 @@ def download_fallback_inputs(plan):
         download("frt-hf-index-*", "legacy", origin, pattern=True)
 
 def build_fallback(directory, plan, failed):
+    from contextlib import nullcontext
     from dynamic_input import load_inputs, local_file
     from state_pack import encode_shop, load_shop
     download_fallback_inputs(plan)
@@ -94,12 +104,13 @@ def build_fallback(directory, plan, failed):
     path = directory / FALLBACK_ARTIFACT
     path.mkdir()
     proof = {}
-    with (path/"state.frames.zst").open("wb") as frames, (path/"stores.jsonl.zst").open("wb") as out:
+    with (path/"state.frames.zst").open("wb") as frames, (path/"stores.jsonl.zst").open("wb") as out, (
+        pack.open("rb") if pack is not None else nullcontext(None)
+    ) as pack_fp:
         with zstd.ZstdCompressor(level=3).stream_writer(out, closefd=False) as records:
             def read(offset, size):
-                with pack.open("rb") as fp:
-                    fp.seek(offset)
-                    return fp.read(size)
+                pack_fp.seek(offset)
+                return pack_fp.read(size)
             for row in sorted(failed, key=lambda row: row["store_uuid"]):
                 sid = row["store_uuid"]
                 print("FRT_DB_QUARANTINE="+json.dumps({"store_uuid":sid,"reason":(row.get("result") or {}).get("reason","unknown")},ensure_ascii=False),flush=True)

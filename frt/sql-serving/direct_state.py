@@ -48,31 +48,35 @@ class StateCollection:
             raise ValueError("Verified State size mismatch")
         self.meta = m["metadata"]
         self._file = self.pack.open("rb")
-        self._serving_caches = []
-        self.frame_decodes = 0
-        self.prepared_index = {}
-        self.prepared_files = {}
-        self.prepared_stack = ExitStack()
-        path = self.directory / "serving-index.json.zst"
-        if path.is_file():
-            with path.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f) as stream:
-                self.prepared_index = json.load(io.TextIOWrapper(stream, encoding="utf-8"))
-            if not set(self.prepared_index).issubset(self.index):
-                raise ValueError("Worker serving roster mismatch")
-        self.row_cache_index = {}
-        self.row_cache_files = {}
-        self.row_cache_stack = ExitStack()
-        rc_path = self.directory / "row-cache-index.json.zst"
-        if rc_path.is_file() and (self.directory / "row-cache").is_dir():
-            with rc_path.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f) as stream:
-                rc = json.load(io.TextIOWrapper(stream, encoding="utf-8"))
-            if (rc.get("format") == "frt-db16-row-cache-v1"
-                    and rc.get("store_columns") == m["store_columns"]
-                    and rc.get("product_columns") == m["product_columns"]
-                    and isinstance(rc.get("stores"), dict)
-                    and set(rc["stores"]).issubset(self.index)):
-                self.row_cache_index = rc["stores"]
-        self.latest = max(str(row[1]) for row in self.batch_rows() if row[1])
+        try:
+            self._serving_caches = []
+            self.frame_decodes = 0
+            self.prepared_index = {}
+            self.prepared_files = {}
+            self.prepared_stack = ExitStack()
+            path = self.directory / "serving-index.json.zst"
+            if path.is_file():
+                with path.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f) as stream:
+                    self.prepared_index = json.load(io.TextIOWrapper(stream, encoding="utf-8"))
+                if not set(self.prepared_index).issubset(self.index):
+                    raise ValueError("Worker serving roster mismatch")
+            self.row_cache_index = {}
+            self.row_cache_files = {}
+            self.row_cache_stack = ExitStack()
+            rc_path = self.directory / "row-cache-index.json.zst"
+            if rc_path.is_file() and (self.directory / "row-cache").is_dir():
+                with rc_path.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f) as stream:
+                    rc = json.load(io.TextIOWrapper(stream, encoding="utf-8"))
+                if (rc.get("format") == "frt-db16-row-cache-v1"
+                        and rc.get("store_columns") == m["store_columns"]
+                        and rc.get("product_columns") == m["product_columns"]
+                        and isinstance(rc.get("stores"), dict)
+                        and set(rc["stores"]).issubset(self.index)):
+                    self.row_cache_index = rc["stores"]
+            self.latest = max(str(row[1]) for row in self.batch_rows() if row[1])
+        except BaseException:
+            self._file.close()
+            raise
 
     def _read_prepared_frame(self, sid):
         filename, offset, size, digest = self.prepared_index[sid]

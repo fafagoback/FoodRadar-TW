@@ -1,5 +1,5 @@
 """03: protect active State and live static-shard generation; remove expired HF Raw and obsolete files."""
-import argparse, json, os, re, subprocess, sys, time
+import argparse, json, os, re, sys, time, urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from huggingface_hub import HfApi, CommitOperationDelete, hf_hub_download
@@ -7,26 +7,26 @@ from huggingface_hub import HfApi, CommitOperationDelete, hf_hub_download
 ROOT = Path(__file__).resolve().parents[2]
 CFG = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
 REPO = CFG["hf_repo_id"]
+RETENTION_DAYS = int(CFG.get("hf_raw_retention_days", 60))
 STATE = "State/current/receipt.json"
 PENDING = "State/pending/sql-receipt.json"
 COMPUTED = "State/computed/receipt.json"
 
 
 def get(url):
-    js = """const [url]=process.argv.slice(1);
-    (async()=>{const r=await fetch(url,{headers:{'Cache-Control':'no-store'},signal:AbortSignal.timeout(30000)});
-      if(!r.ok)throw Error(url+' HTTP '+r.status);
-      console.log(JSON.stringify(await r.json()));
-    })().catch(e=>{console.error(e.message);process.exitCode=1})"""
+    req = urllib.request.Request(url, headers={"Cache-Control": "no-store", "User-Agent": "FRT-Cleanup/1.0"})
     for attempt in range(3):
-        result = subprocess.run(["node", "-e", js, url], capture_output=True, text=True, timeout=40)
-        if result.returncode == 0:
-            value = json.loads(result.stdout)
-            print("FRT_CLEANUP_READER_OK", url.split("?")[0], flush=True)
-            return value
-        print("FRT_CLEANUP_READER_RETRY", result.stderr.strip()[:250], flush=True)
-        if attempt < 2:
-            time.sleep(2)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"{url} HTTP {resp.status}")
+                value = json.loads(resp.read().decode("utf-8"))
+                print("FRT_CLEANUP_READER_OK", url.split("?")[0], flush=True)
+                return value
+        except Exception as exc:
+            print("FRT_CLEANUP_READER_RETRY", str(exc)[:250], flush=True)
+            if attempt < 2:
+                time.sleep(2)
     raise RuntimeError("Cannot verify live reader: " + url.split("?")[0])
 
 
@@ -42,13 +42,13 @@ def require_reader(meta):
 
 
 def protected_state_paths(paths, state, computed=None):
-    if state.get("format") != "frt-incremental-state-v1" or state.get("retention_days") != 60 or state.get("db", {}).get("backend") != "cf-static":
+    if state.get("format") != "frt-incremental-state-v1" or state.get("retention_days") != RETENTION_DAYS or state.get("db", {}).get("backend") != "cf-static":
         raise ValueError("State not ready")
     protected = {STATE, *[v["path"] for v in state["state"].values()]}
     if computed is not None:
         if (
             computed.get("format") != "frt-incremental-state-v1"
-            or computed.get("retention_days") != 60
+            or computed.get("retention_days") != RETENTION_DAYS
             or set(computed.get("state", {})) != {"pack", "index"}
         ):
             raise ValueError("Invalid computed State; retain files")
@@ -70,6 +70,8 @@ def selection(paths, state, now=None, computed=None):
     batch = state["batch_id"]
     tz = timezone(timedelta(hours=8))
     ref_now = now or datetime.now(tz)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=tz)
     cutoff = ref_now - timedelta(days=CFG["hf_raw_archive_retention_days"])
     recovery_cutoff = ref_now - timedelta(days=7)
     targets = set()
@@ -108,19 +110,21 @@ def cleanup(apply=False, db_only=False):
     rev = api.repo_info(repo_id=REPO, repo_type="dataset", revision="main").sha
     state = read(rev)
     computed = read(rev, COMPUTED)
-    paths = set(api.list_repo_files(REPO, repo_type="dataset", revision=rev))
     if state.get("db", {}).get("backend") != "cf-static":
         raise ValueError("State not ready for cf-static cleanup")
+    tree = [
+        x for x in api.list_repo_tree(REPO, repo_type="dataset", revision=rev, recursive=True)
+        if getattr(x, "path", "") and getattr(x, "type", None) != "directory"
+    ]
+    sizes = {getattr(x, "path", ""): int(getattr(x, "size", 0) or 0) for x in tree}
+    paths = set(sizes)
     protected = protected_state_paths(paths, state, computed)
     targets = selection(paths, state, computed=computed)
     if db_only:
         targets = [p for p in targets if p.startswith("DB/")]
     require_reader(state["db"])
-    retired_bytes = sum(
-        int(getattr(x, "size", 0) or 0)
-        for x in api.list_repo_tree(REPO, repo_type="dataset", revision=rev, recursive=True)
-        if getattr(x, "path", "") in targets
-    )
+    target_set = set(targets)
+    retired_bytes = sum(sizes.get(p, 0) for p in target_set)
     print("FRT_HF_RETIRED_BYTES", retired_bytes, flush=True)
     print(
         "FRT_STATIC_HF_CLEANUP",
@@ -130,6 +134,10 @@ def cleanup(apply=False, db_only=False):
     print(f"【HF 清理盤點】預計清理 {len(targets):,} 個檔案，約 {retired_bytes / 1048576:,.2f} MiB；保護現行資料與歷史保留範圍。", flush=True)
     if not apply:
         print("僅預覽，沒有刪除任何資料。", flush=True)
+        return
+    if not targets:
+        print("FRT_HF_CLEANUP_DONE", True, flush=True)
+        print("【HF 清理成果】無過期或需清理檔案；現行資料維持受保護。", flush=True)
         return
     sys.path.insert(0, str(ROOT / "scripts"))
     from cleanup_artifacts import active_crawl, active_deploy
@@ -149,11 +157,11 @@ def cleanup(apply=False, db_only=False):
         )
     rev = api.repo_info(repo_id=REPO, repo_type="dataset", revision="main").sha
     remaining = set(api.list_repo_files(REPO, repo_type="dataset", revision=rev))
-    if read(rev) != state or read(rev, COMPUTED) != computed or any(p in remaining for p in targets) or not protected.issubset(remaining):
+    if read(rev) != state or read(rev, COMPUTED) != computed or any(p in remaining for p in target_set) or not protected.issubset(remaining):
         raise ValueError("Cleanup inventory mismatch")
-    if not db_only and remaining != paths - set(targets):
+    if not db_only and remaining != paths - target_set:
         raise ValueError("Concurrent inventory change")
-    if db_only and any(not p.startswith("DB/") for p in targets):
+    if db_only and any(not p.startswith("DB/") for p in target_set):
         raise ValueError("Unexpected deletion target")
     require_reader(state["db"])
     if any(p.startswith("DB/") for p in remaining):

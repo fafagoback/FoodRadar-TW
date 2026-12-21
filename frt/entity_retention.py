@@ -48,7 +48,7 @@ class StrictRetentionStore(CompactStore):
     def read_shop(self, sid, *, derive_history=False):
         shop = super().read_shop(sid, derive_history=derive_history)
         now = self._expiry_observation_time
-        if now is None or not derive_history:
+        if shop is None or now is None or not derive_history:
             return shop
         boundary = _at(retention_cutoff(now))
         store, products, _ = shop

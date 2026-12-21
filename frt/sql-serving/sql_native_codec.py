@@ -66,8 +66,7 @@ def at(b,i):
     t=b[0];n=count(b)
     if not 0<=i<n:raise IndexError(i)
     if t in (190,191,192,193):
-        from sql_native_adaptive import at as adaptive_at
-        return adaptive_at(b,i)
+        raise ValueError(f"Unsupported legacy adaptive codec tag: {t}")
     if 180<=t<=187:
         w=WIDTHS[(t-180)%4]
         return encode(int.from_bytes(b[1+i*w:1+(i+1)*w],'big',signed=t<184))

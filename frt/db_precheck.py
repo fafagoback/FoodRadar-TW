@@ -9,6 +9,7 @@ the exact same wire identity and already-published signaling Artifact.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,7 +45,8 @@ def precheck(index, plan):
     if pool_draining(worker.prefix):
         raise RuntimeError("Wave stopped for whole-pool restart")
 
-    node = Peer(worker.physical, worker.scope, Path(tempfile.mkdtemp(prefix="fr-precheck-worker-")))
+    work_dir = Path(tempfile.mkdtemp(prefix="fr-precheck-worker-"))
+    node = Peer(worker.physical, worker.scope, work_dir)
     try:
         if (
             getattr(node, "direct_only", False) is True
@@ -70,6 +72,10 @@ def precheck(index, plan):
             tmp_key.write_bytes(raw_key)
             os.chmod(tmp_key, 0o600)
             tmp_key.replace(key_path)
+            ep_path = Path(runner_temp) / f"{worker.prefix}-peer-{worker.physical}.endpoints.json"
+            tmp_ep = ep_path.with_suffix(".tmp")
+            tmp_ep.write_text(json.dumps([list(e) for e in node.endpoints]), encoding="utf-8")
+            tmp_ep.replace(ep_path)
 
         publish_signal(worker.prefix, worker.physical, node.dir)
 
@@ -98,7 +104,14 @@ def precheck(index, plan):
         node.load_peers()
         nonce = uuid.uuid4().hex
         before = time.monotonic()
-        reply = node.call("slot_probe", {"nonce": nonce}, timeout=20)
+        try:
+            reply = node.call("slot_probe", {"nonce": nonce}, timeout=30)
+        except (TimeoutError, OSError, RuntimeError, ValueError):
+            if pool_empty(worker.prefix):
+                print("RUNNER_POOL_EMPTY_NO_WORK", flush=True)
+                _write_output("empty", "true")
+                return "empty"
+            raise
         if reply.get("terminal"):
             print("RUNNER_POOL_EMPTY_NO_WORK", flush=True)
             _write_output("empty", "true")
@@ -116,6 +129,7 @@ def precheck(index, plan):
         return "ok"
     finally:
         node.close()
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def main():

@@ -72,7 +72,7 @@ def render_mobile_filter_layout(source):
         add_class(search,"frt-filter-search")
         for n,node_id in zip(extra,ids):
             add_class(n,"frt-filter-extra",node_id)
-        label="篩選" if tab["attrs"]["id"]=="tab-discounts" else "篩選與排序"
+        label="篩選" if tab["attrs"]["id"] in ("tab-discounts","tab-global-search") else "篩選與排序"
         button='<button type="button" class="frt-filter-toggle" aria-expanded="false" aria-controls="'+escape(" ".join(ids),quote=True)+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/><circle cx="8" cy="6" r="2" fill="#047857"/><circle cx="15" cy="12" r="2" fill="#047857"/><circle cx="10" cy="18" r="2" fill="#047857"/></svg><span>'+label+'</span><span aria-hidden="true">⌄</span></button><div class="frt-filter-summary"></div>'
         edits.append((search["end"],search["end"],button))
         count+=1

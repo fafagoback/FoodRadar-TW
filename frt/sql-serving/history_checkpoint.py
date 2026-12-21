@@ -44,19 +44,27 @@ def persist(verified,plan,api=None):
            "retired_entities":{k:v for k,v in report.items() if k.startswith("removed_")},
            "source_batches":plan["selected_batches"]})
     current=latest_history(api,REPO)
+    expected_previous=plan.get("previous")
     # An idempotent retry may reuse files already committed under a different immutable run path.
     # A rebuild_db run has no new raw batches and rebuilds serving outputs from the committed State.
     if history_identity(current)==history_identity(draft) or (
         not plan.get("selected_batches")
         and current is not None
         and current["batch_id"]==batch
-        and history_identity(current)==history_identity(plan.get("previous"))
+        and history_identity(current)==history_identity(expected_previous)
     ):
         draft=canonical_receipt({k:v for k,v in current.items() if k!="db"})
     else:
+        if current is not None:
+            if current["batch_id"]>draft["batch_id"]:
+                raise ValueError("Refusing historical State rollback before upload")
+            if current["batch_id"]==draft["batch_id"] and history_identity(current)!=history_identity(draft):
+                raise ValueError("Conflicting historical State for same batch before upload")
+            if expected_previous is not None and history_identity(current)!=history_identity(expected_previous):
+                raise ValueError("Historical State advanced concurrently before upload")
         for key,f in (("pack",pack),("index",index)):
             upload_verified(api,REPO,entries[key]["path"],f)
-        commit_computed(api,REPO,draft,plan.get("previous"))
+        commit_computed(api,REPO,draft,expected_previous)
     result=verified/"history-commit.json"
     result.write_text(json.dumps(draft,ensure_ascii=False,sort_keys=True))
     print("FRT_HISTORY_READY="+batch,flush=True)

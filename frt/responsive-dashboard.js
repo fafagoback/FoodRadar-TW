@@ -51,7 +51,7 @@
         const top = window.scrollY + resultsStart.getBoundingClientRect().top - headerHeight - 8;
         window.scrollTo({top, behavior:'instant'});
       }
-      return pending;
+      return Promise.resolve(pending).finally(() => { table.style.minHeight = ''; });
     };
   }
 })();

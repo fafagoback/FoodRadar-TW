@@ -342,20 +342,27 @@ def main():
             ('        self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))\n        publish_signal(self.prefix,self.physical,self.node.dir)',
              '        _rt=os.environ.get("RUNNER_TEMP")\n'
              '        _kp=Path(_rt)/f"{self.prefix}-peer-{self.physical}.key" if _rt else None\n'
+             '        _ep=Path(_rt)/f"{self.prefix}-peer-{self.physical}.endpoints.json" if _rt else None\n'
              '        _prechecked=bool(_kp and _kp.is_file())\n'
-             '        if _prechecked:os.environ["FR_RUNNER_POOL_KEY_FILE"]=str(_kp)\n'
+             '        _saved_eps=None\n'
+             '        if _prechecked:\n'
+             '            os.environ["FR_RUNNER_POOL_KEY_FILE"]=str(_kp)\n'
+             '            if _ep and _ep.is_file():\n'
+             '                try:_saved_eps=[tuple(x) for x in json.loads(_ep.read_text(encoding="utf-8"))]\n'
+             '                except (OSError,ValueError):_saved_eps=None\n'
              '        try:\n'
              '            self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))\n'
              '        finally:\n'
              '            if _prechecked:\n'
              '                os.environ.pop("FR_RUNNER_POOL_KEY_FILE",None)\n'
              '                _kp.unlink(missing_ok=True)\n'
+             '            if _ep:_ep.unlink(missing_ok=True)\n'
              '        if (getattr(self.node,"direct_only",False) is True\n'
              '                and isinstance(getattr(self.node,"stun_services",None),int)\n'
              '                and isinstance(getattr(self.node,"public_candidates",None),int)\n'
              '                and self.node.stun_services>=2 and self.node.public_candidates>1):\n'
              '            raise RuntimeError(f"Worker behind symmetric NAT ({self.node.public_candidates}/{self.node.stun_services}); requesting replacement")\n'
-             '        if not _prechecked:publish_signal(self.prefix,self.physical,self.node.dir)'),
+             '        if not _prechecked or _saved_eps is None or list(self.node.endpoints)!=_saved_eps:publish_signal(self.prefix,self.physical,self.node.dir)'),
             ("(900 if recovery else 60)", "(900 if recovery else 180)"),
             ('        while time.monotonic()<deadline:\n'
              '            try:\n'
@@ -451,6 +458,21 @@ def main():
             # DB16 and completed writers are still required by the shared guard.
             ('    gates=[j for j in jobs if j.get("name")=="01｜SB 正式 SQL 完成後才啟動網站 02"]',
              '    gates=[j for j in jobs if any(s.get("name") in ("FRT_HANDOFF｜觸發 02 網站部署", "FRT_HANDOFF｜交接 02 網站及 03 清理", "本 Run SQL 驗證及發布成功才進行 Pages") and s.get("status")=="in_progress" for s in (j.get("steps") or []))]'),
+            ('    merges=[j for j in jobs if j.get("name")=="DB 16｜驗收、合併、直接發布 SB"]',
+             '    merges=[j for j in jobs if j.get("name") in ("DB 16｜驗收、合併、直接產出靜態分片", "DB 16｜驗收、合併、直接發布 SB")]'),
+            ('    pages = sorted((r for rid, r in runs.items() if completed_main(r) and workflow(r)==PAGES\n'
+             '                    and any(re.fullmatch(r"frt?-hf-sqlite-\\d+", a["name"])\n'
+             '                            and a.get("size_in_bytes",0)>0 for a in by_run.get(rid, []))),\n'
+             '                   key=lambda r:r["created_at"],reverse=True)\n'
+             '    published=next((r for r in pages if step_ok(get_jobs(r["id"]),"正式部署")),None)',
+             '    pages_recent = (api("/actions/workflows/pages.yml/runs?branch=main&status=completed&per_page=30") or {}).get("workflow_runs", [])\n'
+             '    pages = sorted({r["id"]: r for r in list(runs.values()) + pages_recent if completed_main(r) and workflow(r)==PAGES}.values(),\n'
+             '                   key=lambda r:r["created_at"],reverse=True)\n'
+             '    published=next((r for r in pages if step_ok(get_jobs(r["id"]),"資料站驗收通過後提交 HF State/current 指標") or step_ok(get_jobs(r["id"]),"正式部署")),None)'),
+            ('                   and any(s.get("name")=="驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State"',
+             '                   and any(s.get("name") in ("DB16 直接產出靜態地理分片", "驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State")'),
+            ('"frt-national-plan","fr-db-source","fr-published-batch","frt-publish-report","foodradar-static-source"',
+             '"frt-national-plan","fr-db-source","fr-published-batch","frt-publish-report","foodradar-static-source","frt-static-shards","frt-db16-verification","frt-crawl-scope-audit","frt-workload","frt-failed-stores"'),
         ])
 
         # Shared FR frontend tests now verify the actual store map hyperlink.
@@ -503,6 +525,8 @@ def main():
         frconfig = json.loads((old / "config.json").read_text(encoding="utf-8"))
         frconfig.update(
             project=settings["project"],
+            fr_core_sha=settings["fr_core_sha"],
+            fr_web_sha=settings.get("fr_web_sha", sha),
             crawl_hours_tw=settings["crawl_hours_tw"],
             large_store_weight_threshold=settings["large_store_weight_threshold"],
             fr_reader_sha=settings.get("fr_reader_sha",sha),

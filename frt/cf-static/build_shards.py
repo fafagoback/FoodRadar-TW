@@ -553,6 +553,8 @@ def _build(native_dir, proj_dir, out_dir, writers):
         if store_hist:
             buckets[sid % HIST_BUCKETS][sid_str] = store_hist
 
+    del hist_chunks_decoded
+
     def write_history(pair):
         bi, bdata = pair
         return write_gz_json(hist_dir / f"{bi:03d}.json.gz", bdata)

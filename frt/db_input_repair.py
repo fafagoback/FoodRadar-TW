@@ -69,7 +69,7 @@ def repair_input(root, item, *, env=None, download=None, sleep=time.sleep):
                 print(f"FRT_DB_INPUT_REPAIRED path={item['local']}", flush=True)
                 return target
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print(f"FRT_DB_INPUT_REPAIR_FAILED attempt={attempt} error={type(error).__name__}", flush=True)
+            print(f"FRT_DB_INPUT_REPAIR_FAILED attempt={attempt} error={type(error).__name__}: {str(error)[:200]}", flush=True)
             if attempt == 2:
                 raise RuntimeError("DB input remains invalid after two downloads: " + item["local"]) from error
             sleep(3)

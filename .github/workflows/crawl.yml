@@ -797,7 +797,7 @@ jobs:
       - name: 產生繁體中文抓取與更新報告
         env:
           DISCOVER_RESULT: ${{ needs.discover_once.result }}
-          SHARD_RESULT: ${{ needs.crawl_recovery_workers.result == 'failure' && 'failure' || needs.crawl_shard.result }}
+          SHARD_RESULT: ${{ (needs.crawl_recovery_workers_3.result == 'failure' || needs.crawl_recovery_workers_2.result == 'failure' || needs.crawl_recovery_workers.result == 'failure') && 'failure' || needs.crawl_shard.result }}
           GH_TOKEN: ${{ github.token }}
           INGEST_RESULT: ${{ needs.ingest.result }}
         run: python scripts/action_summary.py crawl
@@ -1346,7 +1346,7 @@ jobs:
   db_final_check:
     name: DB 工作池｜核對本輪結案或保存接續快照
     needs: [db_seed, db_workers, db_coordinator, db_recovery_plan, db_recovery_workers, db_recovery_coordinator, db_recovery_plan_3, db_recovery_workers_3, db_recovery_coordinator_3]
-    if: ${{ !cancelled() && needs.db_seed.result == 'success' }}
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && !(needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'false') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1396,7 +1396,7 @@ jobs:
   db_merge:
     name: DB 16｜驗收、合併、直接產出靜態分片
     needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator, db_recovery_plan_3, db_recovery_workers_3, db_recovery_coordinator_3, db_final_check, ingest]
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_final_check.result == 'success' && needs.db_final_check.outputs.active == 'false')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && ((needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'false') || (needs.db_final_check.result == 'success' && needs.db_final_check.outputs.active == 'false')))) }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -1504,6 +1504,9 @@ jobs:
                   or status.get("failed",0)*100>expected*5):
               raise SystemExit("Pool is not terminal or DB failure rate exceeds 5%; refusing publication")
           PY
+      - name: 下載成果前先驗證外送覆蓋名冊與三角網格
+        timeout-minutes: 5
+        run: python frt/sql-serving/validate_delivery.py data/frt-db-plan.json
       - name: 依已提交工作池名冊下載實際成果（15 並行）
         timeout-minutes: 100
         env:
@@ -1623,7 +1626,11 @@ jobs:
             exit 0
           fi
           if [[ "$DB_CONTINUED" == true ]]; then
-            echo "::error::DB 尚未結案，已啟動下一個接手 Run；非資料發布成功。"
+            if [[ "$RUN_MODE" == replay || "$RUN_MODE" == rebuild_db ]]; then
+              echo "::error::DB 尚未結案（${RUN_MODE} 模式不自動續跑，請手動接續）；非資料發布成功。"
+            else
+              echo "::error::DB 尚未結案，已啟動下一個接手 Run；非資料發布成功。"
+            fi
             exit 1
           fi
           [[ "$PUBLISH" == success ]] || { echo "::error::DB16 資料產出失敗"; exit 1; }

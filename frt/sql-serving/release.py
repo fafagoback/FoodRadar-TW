@@ -18,8 +18,15 @@ CFG = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
 REPO = CFG["hf_repo_id"]
 
 
-def _run(*args, cwd=None):
-    subprocess.run(args, cwd=cwd, check=True)
+def _run(*args, cwd=None, timeout=600, retries=1):
+    for attempt in range(retries):
+        try:
+            subprocess.run(args, cwd=cwd, check=True, timeout=timeout)
+            return
+        except (subprocess.SubprocessError, OSError):
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(3 * (attempt + 1))
 
 
 def run_projection(native_dir: Path, proj_dir: Path) -> None:
@@ -29,13 +36,13 @@ def run_projection(native_dir: Path, proj_dir: Path) -> None:
     proj_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="frt-proj-core-") as tmp:
         core = Path(tmp) / "core"
-        _run("git", "init", "-q", str(core))
-        _run("git", "-C", str(core), "fetch", "-q", "--depth=1", "https://github.com/fafagoback/FoodRadar.git", sha)
-        _run("git", "-C", str(core), "checkout", "-q", "--detach", "FETCH_HEAD")
-        if subprocess.check_output(["git", "-C", str(core), "rev-parse", "HEAD"], text=True).strip() != sha:
+        _run("git", "init", "-q", str(core), timeout=60)
+        _run("git", "-C", str(core), "fetch", "-q", "--depth=1", "https://github.com/fafagoback/FoodRadar.git", sha, timeout=180, retries=3)
+        _run("git", "-C", str(core), "checkout", "-q", "--detach", "FETCH_HEAD", timeout=60)
+        if subprocess.check_output(["git", "-C", str(core), "rev-parse", "HEAD"], text=True, timeout=30).strip() != sha:
             raise ValueError("FR reader SHA mismatch")
         (core / "package.json").write_text('{"type":"module","private":true}', encoding="utf-8")
-        _run(shutil.which("npm") or "npm", "install", "--no-save", "--ignore-scripts", "fzstd@0.1.1", "@msgpack/msgpack@3.1.3", cwd=core)
+        _run(shutil.which("npm") or "npm", "install", "--no-save", "--ignore-scripts", "fzstd@0.1.1", "@msgpack/msgpack@3.1.3", cwd=core, timeout=180, retries=3)
         (core / "web/vendor").mkdir(exist_ok=True)
         (core / "web/vendor/catalog-codecs.mjs").write_text(
             'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n',
@@ -44,7 +51,8 @@ def run_projection(native_dir: Path, proj_dir: Path) -> None:
         _run(
             "node", "--max-old-space-size=4096",
             str(ROOT / "frt/sql-serving/project.mjs"),
-            str(native_dir), str(core), str(proj_dir),
+            str(native_dir), str(core), str(proj_dir), "--static-only",
+            timeout=1800,
         )
 
 
@@ -53,6 +61,9 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
         raise FileNotFoundError(verified)
     if directory.exists() and any(directory.iterdir()):
         raise ValueError("Release directory already used")
+    if not re.fullmatch(r"[a-f0-9]{40}", CFG.get("fr_reader_sha", "")):
+        raise ValueError("Unpinned FR reader SHA")
+    roster = verified_delivery(plan)
     directory.mkdir(parents=True, exist_ok=True)
     if shards_out.exists():
         shutil.rmtree(shards_out)
@@ -62,7 +73,6 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
     sd.mkdir()
     for name in ("stores.pack.zst", "stores.index.json.zst"):
         os.link(verified / "state" / name, sd / name)
-    index = read_index((sd / "stores.index.json.zst").read_bytes())
     state = StateCollection(verified / "state", plan)
     try:
         if (
@@ -70,9 +80,7 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
             or state.meta.get("price_history_cutoff") != retention_cutoff(datetime.fromisoformat(plan["retention_at"]))
         ):
             raise ValueError("Worker retention/provenance mismatch")
-        if set(index) != set(state.ids()):
-            raise ValueError("State roster mismatch")
-        expected_stores = len(index)
+        expected_stores = len(state.ids())
 
         api = HfApi(token=os.environ["HF_TOKEN"])
         from state_recovery import latest_history, history_identity, canonical_receipt
@@ -89,7 +97,6 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
             from history_checkpoint import persist
             draft = persist(verified, plan, api)
 
-        roster = verified_delivery(plan)
         with tempfile.TemporaryDirectory(prefix="frt-static-build-") as tmp:
             tmp_path = Path(tmp)
             native_dir = tmp_path / "native"

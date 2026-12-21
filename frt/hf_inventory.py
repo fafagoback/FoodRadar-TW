@@ -3,14 +3,16 @@ import argparse
 import json
 import os
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from huggingface_hub import HfApi, hf_hub_download
 
-REPO = "hub-google/Foodradar-TW"
+ROOT = Path(__file__).resolve().parents[1]
+REPO = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))["hf_repo_id"]
 
 def inventory(api):
     sizes, counts, db_files, raw = Counter(), Counter(), [], []
-    for entry in api.list_repo_tree(REPO, repo_type="dataset", recursive=True, expand=True):
+    for entry in api.list_repo_tree(REPO, repo_type="dataset", recursive=True):
         path = getattr(entry, "path", "")
         if not path or getattr(entry, "type", None) == "directory":
             continue
@@ -35,14 +37,14 @@ def main():
     token = os.environ.get("HF_TOKEN")
     api = HfApi(token=token)
     result = inventory(api)
-    batches = []
-    for manifest_path in result.pop("raw_manifest_paths"):
+    manifest_paths = result.pop("raw_manifest_paths")
+    def fetch_manifest(manifest_path):
         try:
             file = hf_hub_download(REPO, manifest_path, repo_type="dataset", token=token)
             metadata = json.loads(Path(file).read_text(encoding="utf-8"))
             successful = sum(x.get("success") is True for x in metadata.get("stores", []))
             rows = metadata.get("stores", [])
-            batches.append({
+            return {
                 "path": manifest_path, "batch_id": metadata.get("batch_id"),
                 "format": metadata.get("format"), "complete": metadata.get("complete"),
                 "partial_replayable": metadata.get("partial_replayable"),
@@ -52,9 +54,11 @@ def main():
                 "archive_sha256_present": bool(metadata.get("frames_sha256") or metadata.get("archive_sha256")),
                 "index_path": metadata.get("index_path"),
                 "sample_store_fields": sorted(rows[0]) if rows else []
-            })
+            }
         except Exception as error:
-            batches.append({"path": manifest_path, "error": type(error).__name__ + ": " + str(error)[:200]})
+            return {"path": manifest_path, "error": type(error).__name__ + ": " + str(error)[:200]}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        batches = list(pool.map(fetch_manifest, manifest_paths))
     result["raw_batches"] = batches
     try:
         location = hf_hub_download(REPO, "DB/current.json", repo_type="dataset", token=token)

@@ -105,6 +105,7 @@ def scan_artifact(path, expected, cutoff, selected, row_cache_dir=None):
         (row_cache_dir / row_cache_name).open("xb") if row_cache_ok else nullcontext(None)
     ) as row_fp:
         length = source.stat().st_size
+        sidecar_length = sidecar.stat().st_size if serving_fp is not None else 0
         with zstd.ZstdDecompressor().stream_reader(record_fp) as stream:
             with io.TextIOWrapper(stream, encoding="utf-8") as records:
                 for line in records:
@@ -144,7 +145,7 @@ def scan_artifact(path, expected, cutoff, selected, row_cache_dir=None):
                         keys.update(local_keys)
                         if record.get("serving") is not None:
                             pos, n, digest = record["serving"]
-                            if serving_fp is None or pos < 0 or n <= 0 or pos+n > sidecar.stat().st_size:
+                            if serving_fp is None or pos < 0 or n <= 0 or pos+n > sidecar_length:
                                 raise ValueError("Invalid worker serving frame range")
                             serving_fp.seek(pos)
                             payload = serving_fp.read(n)
@@ -224,47 +225,58 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
 
     names = sorted(groups)
     # Independent worker files can decode Python records on different cores.
-    # Consume results in artifact order to keep offsets and dictionary IDs stable.
+    # Consume results in artifact order with a bounded sliding window so
+    # stragglers do not stall idle cores while keeping offsets deterministic.
+    from collections import deque
     executor = ProcessPoolExecutor if workers > 1 and len(names) > 1 else ThreadPoolExecutor
     with executor(max_workers=workers) as pool:
-        for start in range(0, len(names), workers):
-            pending = [pool.submit(scan_artifact, directory/name, groups[name], cutoff, selected,
-                                   row_cache_dir=cache_destination) for name in names[start:start+workers]]
-            for future in pending:
-                source, frames, local, batch_counts, s_cols, p_cols, ts, ks, prepared, rc_entries = future.result()
-                if (sc and s_cols and sc != s_cols) or (pc and p_cols and pc != p_cols):
-                    raise ValueError("Cross-worker schema mismatch")
-                sc.update(s_cols)
-                pc.update(p_cols)
-                counts.update(local)
-                for batch, counter in batch_counts.items():
-                    by_batch[batch].update(counter)
-                for key in FIELDS:
-                    tokens[key].update(ts[key])
-                keys.update(ks)
-                if prepared:
-                    prepared_dir.mkdir(exist_ok=True)
-                    filename = source.parent.name + ".zst"
-                    os.link(source.parent / "serving.frames.zst", prepared_dir / filename)
-                    for sid, span in prepared.items():
-                        if sid in prepared_index:
-                            raise ValueError("Duplicate worker serving record")
-                        prepared_index[sid] = [filename, *span]
-                if rc_entries:
-                    for sid, span in rc_entries.items():
-                        if sid in row_cache_index:
-                            raise ValueError("Duplicate row-cache record")
-                        row_cache_index[sid] = span
-                jobs = []
-                for sid, offset, size, sha, compressed_sha in frames:
-                    if sid in index:
-                        raise ValueError("Duplicate State across workers")
-                    index[sid] = [cursor, size, sha]
-                    jobs.append((offset, size, cursor, compressed_sha))
-                    cursor += size
-                copy_jobs.append((source, jobs))
-                verified += len(frames) + local["excluded_no_history"]
-            print(f"DB16 店家驗證：{verified:,}/{len(expected):,}；壓縮成果 {cursor/1048576:,.2f} MiB", flush=True)
+        pending = deque()
+        it = iter(names)
+        for _ in range(min(workers, len(names))):
+            name = next(it)
+            pending.append(pool.submit(scan_artifact, directory/name, groups[name], cutoff, selected,
+                                       row_cache_dir=cache_destination))
+        while pending:
+            future = pending.popleft()
+            next_name = next(it, None)
+            if next_name is not None:
+                pending.append(pool.submit(scan_artifact, directory/next_name, groups[next_name], cutoff, selected,
+                                           row_cache_dir=cache_destination))
+            source, frames, local, batch_counts, s_cols, p_cols, ts, ks, prepared, rc_entries = future.result()
+            if (sc and s_cols and sc != s_cols) or (pc and p_cols and pc != p_cols):
+                raise ValueError("Cross-worker schema mismatch")
+            sc.update(s_cols)
+            pc.update(p_cols)
+            counts.update(local)
+            for batch, counter in batch_counts.items():
+                by_batch[batch].update(counter)
+            for key in FIELDS:
+                tokens[key].update(ts[key])
+            keys.update(ks)
+            if prepared:
+                prepared_dir.mkdir(exist_ok=True)
+                filename = source.parent.name + ".zst"
+                os.link(source.parent / "serving.frames.zst", prepared_dir / filename)
+                for sid, span in prepared.items():
+                    if sid in prepared_index:
+                        raise ValueError("Duplicate worker serving record")
+                    prepared_index[sid] = [filename, *span]
+            if rc_entries:
+                for sid, span in rc_entries.items():
+                    if sid in row_cache_index:
+                        raise ValueError("Duplicate row-cache record")
+                    row_cache_index[sid] = span
+            jobs = []
+            for sid, offset, size, sha, compressed_sha in frames:
+                if sid in index:
+                    raise ValueError("Duplicate State across workers")
+                index[sid] = [cursor, size, sha]
+                jobs.append((offset, size, cursor, compressed_sha))
+                cursor += size
+            copy_jobs.append((source, jobs))
+            verified += len(frames) + local["excluded_no_history"]
+            if len(copy_jobs) % workers == 0 or not pending:
+                print(f"DB16 店家驗證：{verified:,}/{len(expected):,}；壓縮成果 {cursor/1048576:,.2f} MiB", flush=True)
     if verified != len(expected) or len(index) != counts["stores"]:
         raise ValueError("Verified State store inventory mismatch")
     previous = plan.get("previous") or {}

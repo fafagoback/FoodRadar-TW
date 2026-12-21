@@ -19,4 +19,4 @@ jobs:
   keepalive:
     name: 04｜檢查專案活躍狀態
     # 唯一實作在 FR；使用 FRT 自己的 GitHub token 與 repository context。
-    uses: fafagoback/FoodRadar/.github/workflows/04_keepalive.yml@main
+    uses: fafagoback/FoodRadar/.github/workflows/04_keepalive.yml@b5c7072bdecef186dce59f1515082aaf85e6da68

@@ -12,11 +12,17 @@ TW = timezone(timedelta(hours=8))
 
 def api(path):
     repo = os.environ["GITHUB_REPOSITORY"]
-    return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/actions/{path}"]))
+    for attempt in range(4):
+        try:
+            return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/actions/{path}"], timeout=60))
+        except (subprocess.SubprocessError, OSError, ValueError):
+            if attempt == 3:
+                raise
+            time.sleep(2 ** attempt)
 
 
 def recent():
-    return api("workflows/crawl.yml/runs?branch=main&per_page=30")["workflow_runs"]
+    return api("workflows/crawl.yml/runs?branch=main&per_page=50")["workflow_runs"]
 
 
 def due(now, hours, runs, preferred=None):
@@ -28,6 +34,8 @@ def due(now, hours, runs, preferred=None):
         if not timedelta(0) <= now-when < timedelta(hours=3):
             continue
         for run in runs:
+            if run.get("conclusion") in ("failure", "cancelled", "timed_out"):
+                continue
             created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(TW)
             title = run["display_title"]
             if not when-timedelta(minutes=25) <= created <= now or "資料爬取與更新" not in title:
@@ -66,11 +74,15 @@ def capacity():
     # Runner-intensive phases stay exclusive. Ingest and DB16 also share
     # the existing publisher concurrency group across both workflow lanes.
     current = int(os.environ["GITHUB_RUN_ID"])
+    active_statuses = {"in_progress", "queued", "waiting", "pending"}
     while True:
-        earlier = [r for r in recent() if r["id"] < current and r["status"] == "in_progress"]
-        if not earlier or (len(earlier) == 1 and tail_only(earlier[0]["id"])):
-            return
-        print("Waiting for earlier workers", [r["id"] for r in earlier], flush=True)
+        try:
+            earlier = [r for r in recent() if r["id"] < current and r["status"] in active_statuses]
+            if not earlier or (len(earlier) == 1 and earlier[0]["status"] == "in_progress" and tail_only(earlier[0]["id"])):
+                return
+            print("Waiting for earlier workers", [r["id"] for r in earlier], flush=True)
+        except (subprocess.SubprocessError, OSError, ValueError) as exc:
+            print("Capacity check transient error, retrying:", exc, flush=True)
         time.sleep(60)
 
 

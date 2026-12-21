@@ -70,13 +70,22 @@ jobs:
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
           path: data/cf-shards
-      - name: 組裝純資料站發布目錄（含 CORS 與快取標頭）
+      - name: 部署前核對批次、歷史血統及現行版本
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           set -euo pipefail
           python3 -m pip install 'huggingface_hub>=0.25.0'
+          python3 frt/cf-static/commit_live_state.py --check-only --state data/cf-shards/release-state.json --latest data/cf-shards/data/latest.json
+      - name: 組裝純資料站發布目錄（含 CORS 與快取標頭）
+        run: |
+          set -euo pipefail
           rm -rf dist-data && mkdir -p dist-data
           cp -a data/cf-shards/data dist-data/data
-          cat > dist-data/_headers <<'EOF'
+          if [[ -f data/cf-shards/_headers ]]; then
+            cp -a data/cf-shards/_headers dist-data/_headers
+          else
+            cat > dist-data/_headers <<'EOF'
           /*
             Access-Control-Allow-Origin: *
           /data/:gen/*
@@ -84,10 +93,7 @@ jobs:
           /data/latest.json
             Cache-Control: no-store
           EOF
-      - name: 部署前核對批次及現行版本
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python3 frt/cf-static/commit_live_state.py --check-only --state data/cf-shards/release-state.json --latest dist-data/data/latest.json
+          fi
       - name: 部署切片至 Cloudflare Pages 資料站（monsterport-discount-data）
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
@@ -117,7 +123,14 @@ jobs:
                   latest.sha256 === expected.sha256 &&
                   acao === '*'
                 ) {
-                  console.log('FRT_DATA_SITE_VERIFIED=' + JSON.stringify({ generation: latest.generation, batch: latest.batch, acao }));
+                  const manifestPath = latest.manifest || `data/${latest.generation}/manifest.json.gz`;
+                  const mr = await fetch(base + manifestPath, { signal: AbortSignal.timeout(15000) });
+                  if (!mr.ok) throw Error(`manifest HTTP ${mr.status}`);
+                  const macao = mr.headers.get('access-control-allow-origin') || '';
+                  if (macao !== '*') throw Error(`manifest CORS mismatch: ${macao}`);
+                  const mbuf = await mr.arrayBuffer();
+                  if (mbuf.byteLength < 32) throw Error(`manifest too small: ${mbuf.byteLength}`);
+                  console.log('FRT_DATA_SITE_VERIFIED=' + JSON.stringify({ generation: latest.generation, batch: latest.batch, acao, manifestBytes: mbuf.byteLength }));
                   ok = true;
                   break;
                 }
@@ -144,6 +157,7 @@ jobs:
           PY
 
       - name: 記錄 01 至網站上線的實際耗時
+        if: always()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

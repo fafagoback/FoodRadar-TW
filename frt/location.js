@@ -87,7 +87,8 @@ function frtEndLoading(state,ok){
   if(label)label.textContent='更新資料';
   if(button&&success){
     button.classList.add('frt-refresh-success');
-    document.getElementById('frt-refresh-announcement').textContent='讀取完成';
+    const announcement=document.getElementById('frt-refresh-announcement');
+    if(announcement)announcement.textContent='讀取完成';
     frtRefreshSuccessTimer=setTimeout(()=>frtClearRefreshSuccess(button),5000);
   }
   if(status){
@@ -107,6 +108,13 @@ function initFRTLocation(){
   const form=document.getElementById('frt-location-form');
   const lat=document.getElementById('frt-lat'),lon=document.getElementById('frt-lon'),radius=document.getElementById('frt-radius');
   radius.addEventListener('input',()=>{if(frtParseDecimal(radius.value)>5)radius.value='5';});
+  radius.addEventListener('change',()=>{
+    if(changing||frtLoading||frtScopeRefresh||!frtHasLocation())return;
+    const r=frtParseDecimal(radius.value);
+    if(!frtValidRadius(r)||r===APP_STATE.locationFilter.radiusKm)return;
+    const f=APP_STATE.locationFilter;
+    apply({latitude:f.latitude,longitude:f.longitude,radiusKm:r,enabled:true},activeAddress);
+  });
   const status=document.getElementById('frt-location-status');
   const locate=document.getElementById('frt-geolocate');
   const locateDefaultMarkup=locate.innerHTML;
@@ -246,8 +254,8 @@ function initFRTLocation(){
     const raw=address.value.trim(),r=frtParseDecimal(radius.value);
     cancelAddress();
     if(pendingGeolocate)finishGeolocate(pendingGeolocate);
-    if(!raw){
-      if(frtHasLocation()&&!activeAddress){const f=APP_STATE.locationFilter;await apply({latitude:f.latitude,longitude:f.longitude,radiusKm:r,enabled:true});return;}
+    if(!raw||raw===activeAddress){
+      if(frtHasLocation()){const f=APP_STATE.locationFilter;await apply({latitude:f.latitude,longitude:f.longitude,radiusKm:r,enabled:true},raw?activeAddress:'');return;}
       invalidField(address,'請輸入完整地址，或取得目前位置。');return;
     }
     const seq=addressSeq;
