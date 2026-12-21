@@ -302,6 +302,7 @@ def main():
         # Symmetric NAT (public_candidates > 1 across >= 2 STUN servers) so
         # wave handoff finishes in seconds instead of stalling 15 workers and
         # exhausting the GitHub Actions API rate limit.
+        shutil.copy2(ROOT / "frt/db_precheck.py", ROOT / "src/runner_pool/precheck_db.py")
         replace_file("src/runner_pool/network.py", [
             ('    print("RUNNER_POOL_STUN="+json.dumps({"public_candidates":len(endpoints),"stun_services":len(servers)}),flush=True)',
              '    public_count,stun_count=len(endpoints),len(servers)\n'
@@ -315,6 +316,9 @@ def main():
              '        else:\n'
              '            self.endpoints,self.stun_addrs=_stun\n'
              '            self.public_candidates,self.stun_services=len(self.endpoints),len(self.stun_addrs)'),
+            ('        self.secret=X25519PrivateKey.generate()',
+             '        _kf=os.getenv("FR_RUNNER_POOL_KEY_FILE")\n'
+             '        self.secret=X25519PrivateKey.from_private_bytes(Path(_kf).read_bytes()) if _kf and Path(_kf).is_file() else X25519PrivateKey.generate()'),
         ])
         replace_file("src/runner_pool/service.py", [
             ('        reporter.baseline(pool.status())\n        c.start()',
@@ -336,13 +340,22 @@ def main():
         replace_file("src/runner_pool/replacement.py", [
             ("self.stop.wait(3)", "self.stop.wait(6)"),
             ('        self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))\n        publish_signal(self.prefix,self.physical,self.node.dir)',
-             '        self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))\n'
+             '        _rt=os.environ.get("RUNNER_TEMP")\n'
+             '        _kp=Path(_rt)/f"{self.prefix}-peer-{self.physical}.key" if _rt else None\n'
+             '        _prechecked=bool(_kp and _kp.is_file())\n'
+             '        if _prechecked:os.environ["FR_RUNNER_POOL_KEY_FILE"]=str(_kp)\n'
+             '        try:\n'
+             '            self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))\n'
+             '        finally:\n'
+             '            if _prechecked:\n'
+             '                os.environ.pop("FR_RUNNER_POOL_KEY_FILE",None)\n'
+             '                _kp.unlink(missing_ok=True)\n'
              '        if (getattr(self.node,"direct_only",False) is True\n'
              '                and isinstance(getattr(self.node,"stun_services",None),int)\n'
              '                and isinstance(getattr(self.node,"public_candidates",None),int)\n'
              '                and self.node.stun_services>=2 and self.node.public_candidates>1):\n'
              '            raise RuntimeError(f"Worker behind symmetric NAT ({self.node.public_candidates}/{self.node.stun_services}); requesting replacement")\n'
-             '        publish_signal(self.prefix,self.physical,self.node.dir)'),
+             '        if not _prechecked:publish_signal(self.prefix,self.physical,self.node.dir)'),
             ("(900 if recovery else 60)", "(900 if recovery else 180)"),
             ('        while time.monotonic()<deadline:\n'
              '            try:\n'
@@ -397,6 +410,29 @@ def main():
              '        raise error'),
         ])
         replace_file(".github/actions/fr-pool-worker/action.yml", [
+            ("    - name: 下載歷史 DB Artifact\n"
+             "      if: ${{ inputs.phase == 'db' }}\n",
+             "    - name: 下載大檔前先確認能直連中央伺服器\n"
+             "      if: ${{ inputs.phase == 'db' }}\n"
+             "      id: db_precheck\n"
+             "      shell: bash\n"
+             "      env:\n"
+             "        FR_RUNNER_POOL_WORKER: ${{ inputs.index }}\n"
+             "        PYTHONPATH: src:src/fr_db\n"
+             "      run: python -m runner_pool.precheck_db --plan data/frt-input/frt-db-plan.json --index ${{ inputs.index }}\n"
+             "    - name: 下載歷史 DB Artifact\n"
+             "      if: ${{ inputs.phase == 'db' && steps.db_precheck.outputs.empty != 'true' }}\n"),
+            ("      if: ${{ !cancelled() && inputs.phase == 'db' && steps.db_history_first.outcome != 'success' }}\n",
+             "      if: ${{ !cancelled() && inputs.phase == 'db' && steps.db_precheck.outputs.empty != 'true' && steps.db_history_first.outcome != 'success' }}\n"),
+            ("      if: ${{ inputs.phase == 'db' && inputs.has_current_raw == 'true' }}\n",
+             "      if: ${{ inputs.phase == 'db' && steps.db_precheck.outputs.empty != 'true' && inputs.has_current_raw == 'true' }}\n"),
+            ("      if: ${{ inputs.phase == 'db' && inputs.has_legacy_index == 'true' }}\n",
+             "      if: ${{ inputs.phase == 'db' && steps.db_precheck.outputs.empty != 'true' && inputs.has_legacy_index == 'true' }}\n"),
+            ("    - name: 單店動態領取、處理、持久化成果\n"
+             "      env:\n",
+             "    - name: 單店動態領取、處理、持久化成果\n"
+             "      if: ${{ steps.db_precheck.outputs.empty != 'true' }}\n"
+             "      env:\n"),
             ("        FOODRADAR_STORE_RETRIES: '5'\n",
              "        FOODRADAR_STORE_RETRIES: '5'\n"
              "        FRT_DB_REPAIR_ENABLED: '1'\n"
