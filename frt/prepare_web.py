@@ -308,12 +308,15 @@ def apply_responsive_dashboard(web):
               <span class="hidden sm:inline">更新資料</span>''',1)
     html = html.replace('<button id="btn-refresh"', '<span id="frt-refresh-announcement" class="frt-visually-hidden" role="status"></span>\n        <button id="btn-refresh"',1)
     html = html.replace('<div class="flex items-center space-x-2 sm:space-x-3">','<div class="frt-header-actions flex items-center space-x-2 sm:space-x-3">',1)
-    start = html.index('        <!-- 批次時間標籤 -->')
-    end = html.index('        <button type="button" id="btn-global-search"',start)
-    time = html[start:end].replace('class="hidden md:flex','class="frt-header-time hidden md:flex',1)
-    html = html[:start] + html[end:]
-    pos = html.index('      <div class="frt-header-actions')
-    html = html[:pos] + time + html[pos:]
+    # Keep the timestamp inside the right-hand controls. Move the existing global
+    # search button after refresh, preserving both IDs, handlers and accessibility.
+    html = html.replace('        <!-- 批次時間標籤 -->\n        <div class="hidden md:flex',
+                        '        <!-- 批次時間標籤 -->\n        <div class="frt-header-time hidden md:flex', 1)
+    start = html.index('        <button type="button" id="btn-global-search"')
+    end = html.index('</button>', start) + len('</button>')
+    global_button = html[start:end]
+    refresh_end = html.index('</button>', html.index('<button id="btn-refresh"', end)) + len('</button>')
+    html = html[:start] + html[end:refresh_end] + '\n\n' + global_button + html[refresh_end:]
     html = html.replace('<form id="frt-location-form"', '<h2 class="frt-location-title">搜尋位置</h2>\n      <form id="frt-location-form"',1)
     marker = '      <!-- 特價卡片展示區 -->'
     html = html.replace(marker,'''      <div class="frt-compact-sort">

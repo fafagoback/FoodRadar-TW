@@ -1,5 +1,16 @@
 /* Responsive layout for the existing FRT dashboard. */
 .frt-header-time{white-space:nowrap}
+html body>header>div>.frt-header-actions{display:flex;flex:1 1 auto;justify-content:flex-end;align-items:center;gap:8px;margin-left:auto}
+html.frt-location-ready .frt-header-actions>.frt-header-time{display:flex!important;flex:0 0 auto;align-items:center;gap:5px}
+html:not(.frt-location-ready) .frt-header-actions>.frt-header-time{display:none!important}
+.frt-header-actions>.frt-header-time>*{margin:0!important}
+@media(max-width:600px){
+ html.frt-location-ready body>header>div>.frt-header-actions{flex-basis:100%;gap:6px}
+ html.frt-location-ready .frt-header-actions>.frt-header-time{font-size:12px;padding:4px 6px}
+}
+@media(max-width:380px){
+ html.frt-location-ready .frt-header-actions>.frt-header-time{flex-basis:100%;justify-content:flex-end;border:0;background:none;padding:0}
+}
 html.frt-location-ready #frt-location-form {display:grid;grid-template-columns:auto auto minmax(0,1fr);align-items:center;gap:8px 14px}
 html #frt-location-form :is(#frt-geolocate,#frt-manual-toggle){min-height:44px}
 html #frt-location-form #frt-manual-toggle{justify-self:center;color:var(--swiss-ink)}
@@ -19,10 +30,6 @@ html .radar-card{min-width:0}
 html .radar-card>.mt-3{flex-wrap:wrap;column-gap:8px}
 .frt-compact-sort{display:none}
 @media(max-width:900px){
- html.frt-location-ready body>header>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;height:auto;padding-block:5px 7px}
- html.frt-location-ready body>header>div>.frt-header-time{display:flex!important;grid-row:2;grid-column:1/-1;align-items:center;gap:5px;margin:0;padding:0;border:0;background:none;color:var(--swiss-muted);font-size:12px;width:max-content}
- html.frt-location-ready body>header>div>.frt-header-actions{grid-row:1;grid-column:2}
- html.frt-location-ready body>header>div>.frt-header-time>*{margin:0}
  html #tab-discounts .swiss-deals-table thead{display:none!important}
  .frt-compact-sort{display:flex;align-items:center;gap:8px;padding:8px 0 2px;color:var(--swiss-ink);font-size:13px}
  .frt-compact-sort select,.frt-compact-sort button{min-height:44px;border:1px solid var(--swiss-line);background:var(--frt-surface);padding:0 8px;color:inherit}
@@ -55,7 +62,6 @@ html .radar-card>.mt-3{flex-wrap:wrap;column-gap:8px}
  html #frt-location-form #frt-geolocate{font-size:13px;padding-inline:7px}
  html #frt-location-form #frt-manual-toggle{font-size:13px;padding-inline:6px}
 }
-@media(min-width:901px){html.frt-location-ready body>header>div>.frt-header-time{margin-left:auto;margin-right:10px}}
 #frt-refresh-check,#btn-refresh.frt-refresh-success #refresh-icon{display:none}
 #btn-refresh.frt-refresh-success #frt-refresh-check{display:inline-block;color:#047857}
 .frt-visually-hidden{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
