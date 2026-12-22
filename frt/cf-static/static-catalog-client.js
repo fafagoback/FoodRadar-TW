@@ -418,11 +418,99 @@ export async function searchStoresPage(opts = {}) {
   return { total: filtered.length, rows, hasNext: start + pageSize < filtered.length };
 }
 
+const TAIWAN_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+export function parseDealDayKey(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  const hasTz = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(s);
+  if (!hasTz) {
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+  }
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) return null;
+  const tw = new Date(ms + TAIWAN_UTC_OFFSET_MS);
+  return tw.getUTCFullYear() * 10000 + (tw.getUTCMonth() + 1) * 100 + tw.getUTCDate();
+}
+
+export function normalizeSortRules(sortInput, fallback) {
+  const rawList = [];
+  const pushOne = (entry) => {
+    if (!entry) return;
+    if (typeof entry === "string") {
+      for (const part of entry.split(",")) {
+        const trimmed = part.trim();
+        if (trimmed) rawList.push(trimmed);
+      }
+      return;
+    }
+    if (typeof entry === "object" && entry.key) {
+      const key = String(entry.key).trim();
+      const dir = String(entry.dir || entry.direction || "desc").toLowerCase() === "asc" ? "asc" : "desc";
+      if (key) rawList.push(`${key}_${dir}`);
+    }
+  };
+  if (Array.isArray(sortInput)) {
+    for (const item of sortInput) pushOne(item);
+  } else {
+    pushOne(sortInput);
+  }
+  const seenFields = new Set();
+  const rules = [];
+  for (const rule of rawList) {
+    const field = rule.replace(/_(asc|desc)$/, "");
+    if (seenFields.has(field)) continue;
+    seenFields.add(field);
+    rules.push(rule);
+  }
+  if (!rules.length && fallback) rules.push(fallback);
+  return rules;
+}
+
+function cmpNull(a, b, desc) {
+  if (a == null && b == null) return 0;
+  if (a == null) return 1;
+  if (b == null) return -1;
+  return desc ? b - a : a - b;
+}
+
+export function compareProductSortRule(a, b, sort) {
+  if (sort === "price_asc") return cmpNull(a.unit, b.unit, false);
+  if (sort === "price_desc") return cmpNull(a.unit, b.unit, true);
+  if (sort === "discount_asc") return cmpNull(a.discountSort, b.discountSort, false);
+  if (sort === "discount_desc") return cmpNull(a.discountSort, b.discountSort, true);
+  if (sort === "savings_asc") return cmpNull(a.it[6], b.it[6], false);
+  if (sort === "savings_desc") return cmpNull(a.it[6], b.it[6], true);
+  if (sort === "new_asc") return cmpNull(a.dateSort, b.dateSort, false);
+  if (sort === "new_desc") return cmpNull(a.dateSort, b.dateSort, true);
+  if (sort === "discount_started_asc") return cmpNull(a.dealStartedDay, b.dealStartedDay, false);
+  if (sort === "discount_started_desc") return cmpNull(a.dealStartedDay, b.dealStartedDay, true);
+  if (sort === "rating_asc") return cmpNull(a.st[7] ?? null, b.st[7] ?? null, false);
+  if (sort === "rating_desc") return cmpNull(a.st[7] ?? null, b.st[7] ?? null, true);
+  if (sort === "promo_first") return ((b.it[4] & 64) - (a.it[4] & 64));
+  if (sort === "store_name_asc") return a.st[9] - b.st[9];
+  if (sort === "store_name_desc") return b.st[9] - a.st[9];
+  if (sort === "name_asc" || sort === "product_name_asc") return collator.compare(a.cell.names[a.it[1]] || "", b.cell.names[b.it[1]] || "");
+  if (sort === "product_name_desc") return collator.compare(b.cell.names[b.it[1]] || "", a.cell.names[a.it[1]] || "");
+  return 0;
+}
+
+export function compareProductByRules(a, b, sortRules) {
+  for (const rule of sortRules) {
+    const d = compareProductSortRule(a, b, rule);
+    if (d !== 0) return d;
+  }
+  return ((b.st[7] || 0) - (a.st[7] || 0)) || (a.st[0] - b.st[0]) || (a.it[0] - b.it[0]);
+}
+
 async function runProductSearch(opts = {}) {
   const m = await getManifest();
   const { scopedStores } = await resolveScope(m, opts.location);
   const kind = opts.kind || "global";
-  const sort = opts.sort || (kind === "discounts" ? "discount_desc" : kind === "newProducts" ? "new_desc" : "price_asc");
+  const defaultSort = kind === "discounts" ? "discount_desc" : kind === "newProducts" ? "new_desc" : "price_asc";
+  const sortRules = normalizeSortRules(opts.sorts != null ? opts.sorts : opts.sort, defaultSort);
+  const hasPromoOnly = sortRules.includes("promo_only");
   const promo = String(opts.promoType || "");
   const city = String(opts.city || "");
   const category = String(opts.category || "");
@@ -450,7 +538,7 @@ async function runProductSearch(opts = {}) {
         if (!(flags & 2) || it[5] < minDiscount || it[6] < minSavings) continue;
       } else if (kind === "newProducts") {
         if (!(flags & 16)) continue;
-      } else if (kind === "promos" || (kind === "global" && sort === "promo_only")) {
+      } else if (kind === "promos" || (kind === "global" && hasPromoOnly)) {
         if (!(flags & 64)) continue;
       }
       const pr = m.prices[String(it[3])];
@@ -479,7 +567,8 @@ async function runProductSearch(opts = {}) {
       const dealStartedStr = it[36]?.[0] || "";
       const dealStartedParsed = dealStartedStr ? Date.parse(dealStartedStr) : NaN;
       const dealStartedMs = Number.isFinite(dealStartedParsed) ? dealStartedParsed : null;
-      candidates.push({ st, cell, it, outside, dist, unit, discountSort, dateSort, dealStartedMs, pr });
+      const dealStartedDay = parseDealDayKey(dealStartedStr);
+      candidates.push({ st, cell, it, outside, dist, unit, discountSort, dateSort, dealStartedMs, dealStartedDay, pr });
     }
   }
 
@@ -497,16 +586,18 @@ async function runProductSearch(opts = {}) {
       groups.get(key).push(c);
     }
     list = [];
+    const dealStartRule = sortRules.find(r => r === "discount_started_desc" || r === "discount_started_asc");
     const tieBreak = (a, b) => (b.st[7] || 0) - (a.st[7] || 0) || a.st[0] - b.st[0] || a.it[0] - b.it[0];
     for (const members of groups.values()) {
-      if (sort === "discount_started_desc" || sort === "discount_started_asc") {
-        const desc = sort === "discount_started_desc";
-        members.sort((a, b) => {
-          if (a.dealStartedMs == null && b.dealStartedMs == null) return tieBreak(a, b);
-          if (a.dealStartedMs == null) return 1;
-          if (b.dealStartedMs == null) return -1;
-          return (desc ? b.dealStartedMs - a.dealStartedMs : a.dealStartedMs - b.dealStartedMs) || tieBreak(a, b);
-        });
+      if (dealStartRule) {
+        const desc = dealStartRule === "discount_started_desc";
+        members.sort((a, b) => (
+          cmpNull(a.dealStartedDay, b.dealStartedDay, desc)
+          || cmpNull(a.dealStartedMs, b.dealStartedMs, desc)
+          || compareProductByRules(a, b, sortRules)
+        ));
+      } else if (sortRules.length > 1) {
+        members.sort((a, b) => compareProductByRules(a, b, sortRules));
       } else {
         members.sort(tieBreak);
       }
@@ -517,34 +608,7 @@ async function runProductSearch(opts = {}) {
 
   if (opts.countOnly) return { total: list.length, rows: [], hasNext: false };
 
-  const cmpNull = (a, b, desc) => {
-    if (a == null && b == null) return 0;
-    if (a == null) return 1;
-    if (b == null) return -1;
-    return desc ? b - a : a - b;
-  };
-
-  list.sort((a, b) => {
-    let d = 0;
-    if (sort === "price_asc") d = cmpNull(a.unit, b.unit, false);
-    else if (sort === "price_desc") d = cmpNull(a.unit, b.unit, true);
-    else if (sort === "discount_asc") d = cmpNull(a.discountSort, b.discountSort, false);
-    else if (sort === "discount_desc") d = cmpNull(a.discountSort, b.discountSort, true);
-    else if (sort === "savings_asc") d = cmpNull(a.it[6], b.it[6], false);
-    else if (sort === "savings_desc") d = cmpNull(a.it[6], b.it[6], true);
-    else if (sort === "new_asc") d = cmpNull(a.dateSort, b.dateSort, false);
-    else if (sort === "new_desc") d = cmpNull(a.dateSort, b.dateSort, true);
-    else if (sort === "discount_started_asc") d = cmpNull(a.dealStartedMs, b.dealStartedMs, false);
-    else if (sort === "discount_started_desc") d = cmpNull(a.dealStartedMs, b.dealStartedMs, true);
-    else if (sort === "rating_asc") d = cmpNull(a.st[7] ?? null, b.st[7] ?? null, false);
-    else if (sort === "rating_desc") d = cmpNull(a.st[7] ?? null, b.st[7] ?? null, true);
-    else if (sort === "promo_first") d = ((b.it[4] & 64) - (a.it[4] & 64));
-    else if (sort === "store_name_asc") d = a.st[9] - b.st[9];
-    else if (sort === "store_name_desc") d = b.st[9] - a.st[9];
-    else if (sort === "name_asc" || sort === "product_name_asc") d = collator.compare(a.cell.names[a.it[1]] || "", b.cell.names[b.it[1]] || "");
-    else if (sort === "product_name_desc") d = collator.compare(b.cell.names[b.it[1]] || "", a.cell.names[a.it[1]] || "");
-    return d || ((b.st[7] || 0) - (a.st[7] || 0)) || (a.st[0] - b.st[0]) || (a.it[0] - b.it[0]);
-  });
+  list.sort((a, b) => compareProductByRules(a, b, sortRules));
 
   const page = Math.max(1, Number(opts.page) || 1);
   const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 50));
