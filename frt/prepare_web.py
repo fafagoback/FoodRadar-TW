@@ -671,7 +671,9 @@ def main():
     edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) return false;")
     # The common FR app already passes locationFilter to all five catalog queries.
     edit(web/"app.js", "      latest_batch_formatted: meta.latest_processed_at || formatBatchDate(meta.latest_batch),", "      latest_batch_formatted: meta.latest_processed_at || formatBatchDate(meta.latest_batch),\n      discovery_started_at: meta.discovery_started_at || null,")
-    edit(web/"app.js", "function updateStatsUI(stats) {", "function formatDiscoveryUpdateTime(value) {\n  if (!value || !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$/.test(String(value))) return '更新時間尚未記錄';\n  const date = new Date(value);\n  if (Number.isNaN(date.getTime())) return '更新時間尚未記錄';\n  const formatter = new Intl.DateTimeFormat('en-US', {\n    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',\n    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'\n  });\n  const parts = Object.fromEntries(formatter.formatToParts(date).map(({type, value}) => [type, value]));\n  return `更新至${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;\n}\n\nfunction updateStatsUI(stats) {")
+    edit(web/"app.js", "function updateStatsUI(stats) {", "const FRT_TAIPEI_DATETIME_FMT = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', hourCycle: 'h23'\n});\nconst FRT_TAIPEI_SHORT_DATE_FMT = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric'\n});\nfunction formatDiscoveryUpdateTime(value) {\n  if (!value || !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$/.test(String(value))) return '更新時間尚未記錄';\n  const date = new Date(value);\n  if (Number.isNaN(date.getTime())) return '更新時間尚未記錄';\n  const parts = Object.fromEntries(FRT_TAIPEI_DATETIME_FMT.formatToParts(date).map(({type, value}) => [type, value]));\n  return `更新至${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;\n}\n\nfunction updateStatsUI(stats) {")
+    edit(web/"app.js", "  return new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric'}).format(date);", "  return FRT_TAIPEI_SHORT_DATE_FMT.format(date);")
+    edit(web/"app.js", "  lucide.createIcons();", "  if (window.lucide) lucide.createIcons();")
     edit(web/"app.js", "  document.getElementById('batch-time-text').textContent = formatDisplayBatchTime(stats.latest_batch_formatted || stats.latest_batch);", "  document.getElementById('batch-time-text').textContent = stats.intelligence_unavailable ? '資料載入失敗' : formatDiscoveryUpdateTime(stats.discovery_started_at);")
     edit(web/"app.js", "  initEventListeners();\n  if (frtHasLocation()", "  initEventListeners();\n  initFRTLocation();\n  if (frtHasLocation()")
     edit(web/"app.js", "client.metadata(), client.fastSummary()", "client.metadata(APP_STATE.locationFilter), client.fastSummary(APP_STATE.locationFilter)")
@@ -690,7 +692,7 @@ def main():
     sys.path.insert(0,str(ROOT/"scripts"))
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
-    edit(web/"app.js", "  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    window.location.reload();\n  });", "  // Never leave an old batch timestamp visible during refresh or BFCache restore.\n  const clearUpdateTime = () => {\n    const el = document.getElementById('batch-time-text');\n    if (el) el.textContent = '讀取中…';\n  };\n  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    clearUpdateTime();\n    window.location.reload();\n  });\n  window.addEventListener('pagehide', clearUpdateTime);\n  window.addEventListener('pageshow', event => {\n    if (!event.persisted) return;\n    clearUpdateTime();\n    window.location.reload();\n  });")
+    edit(web/"app.js", "  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    window.location.reload();\n  });", "  const clearUpdateTime = () => {\n    const el = document.getElementById('batch-time-text');\n    if (el) el.textContent = '讀取中…';\n  };\n  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    clearUpdateTime();\n    window.location.reload();\n  });\n  window.addEventListener('pageshow', event => {\n    if (!event.persisted || !frtHasLocation()) return;\n    getCatalogClient().then(client => client.checkLatestGeneration?.()).then(hasUpdate => {\n      if (hasUpdate) frtRefreshDashboardScope(true).catch(() => {});\n    }).catch(() => {});\n  });")
     edit(web/"app.js", "  initFRTLocation();\n", "  try { initFRTLocation(); } finally { if(typeof frtFinishLocationStartup==='function')frtFinishLocationStartup(); }\n")
     # Copy the rendered table, never the prior in-memory discount result.
     app_path=web/"app.js"
@@ -731,12 +733,44 @@ def main():
     window[onPageChange]?.(page);
   });
 }""")
+    edit(ui, "function formatListingDate(value) {", """const FRT_LISTING_DATE_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'
+});
+const FRT_BATCH_DATETIME_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit',
+  day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+});
+function formatListingDate(value) {""")
+    edit(ui, """  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(date).map(p => [p.type, p.value]));""", """  const parts = Object.fromEntries(FRT_LISTING_DATE_FMT.formatToParts(date).map(p => [p.type, p.value]));""")
+    edit(ui, """  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit',
+      day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    }).formatToParts(date).map(part => [part.type, part.value])
+  );""", """  const parts = Object.fromEntries(FRT_BATCH_DATETIME_FMT.formatToParts(date).map(part => [part.type, part.value]));""")
     with (web/"style.css").open("a",encoding="utf-8") as style:
         style.write("\n@media(max-width:767px) {[data-frt-page-jump] :is(input,button) {min-height:44px}}\n")
 
-    # Scope dialog interaction to FRT; fetching/parsing the price history is unchanged.
+    # Scope dialog interaction to FRT; lazy-load Chart.js and avoid redundant parsing.
     history=web/"app-history.js"
     edit(history, "let priceHistorySequence = 0;", """let priceHistorySequence = 0;
+let frtChartJsPromise = null;
+function frtEnsureChartJs() {
+  if (typeof window.Chart === 'function') return Promise.resolve(window.Chart);
+  if (!frtChartJsPromise) {
+    frtChartJsPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/chart.js';
+      s.async = true;
+      s.onload = () => typeof window.Chart === 'function' ? resolve(window.Chart) : reject(new Error('Chart.js unavailable'));
+      s.onerror = () => reject(new Error('Failed to load Chart.js'));
+      document.head.appendChild(s);
+    }).catch(err => { frtChartJsPromise = null; throw err; });
+  }
+  return frtChartJsPromise;
+}
 let frtHistoryInteraction=null;
 function frtOpenHistoryInteraction(modal,opener){
   if(!frtHistoryInteraction){
@@ -772,11 +806,65 @@ function frtTrapHistoryTab(event){
 }""")
     edit(history, "storeName, orderUrl, storeAddress = '') {", "storeName, orderUrl, storeAddress = '', opener = null) {")
     edit(history, "  modal.classList.add('flex');", "  modal.classList.add('flex');\n  frtOpenHistoryInteraction(modal,opener);")
+    edit(history, """      const currentProduct = await client.packedCurrentProduct(storeUuid, productId);
+      const events = await client.packedHistory(storeUuid, productId);""", """      const [currentProduct, events] = await Promise.all([
+        client.packedCurrentProduct(storeUuid, productId),
+        client.packedHistory(storeUuid, productId)
+      ]);""")
+    edit(history, """      if (events.length) {
+        history = events
+          .filter(e => {
+            const state = JSON.parse(e.new_state || e.old_state || '{}');
+            return state.price_evidence_status === 'VERIFIED_MENU'
+              && (state.menu_quote_valid === true ||
+                (state.price_valid === true && (state.is_open === 1 || state.is_open === true)));
+          })
+          .map(e => {
+            const state = JSON.parse(e.new_state || e.old_state || '{}');
+            const unitOnly = state.effective_unit_only === true;
+            const p = unitOnly ? null : Number(state.price || 0);
+            const eff = unitOnly ? Number(state.price || 0)
+              : (state.price_evidence_status === 'VERIFIED_MENU'
+                  ? Number(state.effective_price || 0) : null);
+            return {
+              crawled_time: e.event_time,
+              price: p,
+              eff_price: eff,
+              quantity: unitOnly ? null : Number(state.quantity || 1),
+              promo_type: unitOnly ? '未記錄' : (state.promo_type || '無'),
+              unit_only: unitOnly
+            };
+          })
+          .filter(h => Number(h.eff_price) > 0 && (h.unit_only || h.price > 0));
+      }""", """      if (events.length) {
+        history = [];
+        for (const e of events) {
+          const state = e.parsed_state || JSON.parse(e.new_state || e.old_state || '{}');
+          if (state.price_evidence_status !== 'VERIFIED_MENU') continue;
+          if (!(state.menu_quote_valid === true || (state.price_valid === true && (state.is_open === 1 || state.is_open === true)))) continue;
+          const unitOnly = state.effective_unit_only === true;
+          const p = unitOnly ? null : Number(state.price || 0);
+          const eff = unitOnly ? Number(state.price || 0) : Number(state.effective_price || 0);
+          if (!(Number(eff) > 0 && (unitOnly || p > 0))) continue;
+          history.push({
+            crawled_time: e.event_time,
+            price: p,
+            eff_price: eff,
+            quantity: unitOnly ? null : Number(state.quantity || 1),
+            promo_type: unitOnly ? '未記錄' : (state.promo_type || '無'),
+            unit_only: unitOnly
+          });
+        }
+      }""")
     edit(history, """      modal.classList.add('hidden');
       modal.classList.remove('flex');
       return;""", """      hidePriceHistoryModal();
       return;""")
     edit(history, "  modal.classList.remove('flex');", "  modal.classList.remove('flex');\n  frtCloseHistoryInteraction();")
+    edit(history, "  APP_STATE.chartInstance = new Chart(ctx, {", """  try { await frtEnsureChartJs(); } catch (_) { return; }
+  if (sequence !== priceHistorySequence) return;
+  APP_STATE.chartInstance = new Chart(ctx, {""")
+    edit(history, "  lucide.createIcons();", "  if (window.lucide) lucide.createIcons();")
     edit(html, 'id="price-history-modal" role="dialog"', 'id="price-history-modal" role="dialog" tabindex="-1"')
     edit(web/"app.js", "    if (e.key === 'Escape') hidePriceHistoryModal();",
          "    if (e.key === 'Escape') hidePriceHistoryModal();\n    else frtTrapHistoryTab(e);")
@@ -848,6 +936,34 @@ function frtTrapHistoryTab(event){
         for tab,page_field in (("tab-stores","storesPage"),("tab-products","productsPage")):
             edit(app_path, f"    APP_STATE.loadedTabs.delete('{tab}');\n    switchTab('{tab}');",
                  f"    APP_STATE.{page_field}=1;\n    APP_STATE.loadedTabs.delete('{tab}');\n    frtPanelLoads.delete('{tab}');\n    switchTab('{tab}');")
+        for input_id, filter_key, loader_fn, orig_delay in (
+            ("discount-search-input", "discountSearch", "fetchDiscounts", 100),
+            ("store-search-input", "storeSearch", "fetchNewStores", 150),
+            ("product-search-input", "productSearch", "fetchNewProducts", 150),
+            ("promo-search-input", "promoSearch", "fetchPromotions", 150),
+        ):
+            edit(app_path, f"""  document.getElementById('{input_id}')?.addEventListener('input', debounce(e => {{
+    APP_STATE.filters.{filter_key} = e.target.value;
+    {loader_fn}(1);
+  }}, {orig_delay}));""", f"""  (() => {{
+    const el = document.getElementById('{input_id}');
+    if (!el) return;
+    let t = null;
+    const run = () => {{
+      clearTimeout(t);
+      if (APP_STATE.filters.{filter_key} === el.value) return;
+      APP_STATE.filters.{filter_key} = el.value;
+      {loader_fn}(1);
+    }};
+    const schedule = e => {{
+      clearTimeout(t);
+      if (!e.isComposing) t = setTimeout(run, 250);
+    }};
+    el.addEventListener('input', schedule);
+    el.addEventListener('compositionstart', () => clearTimeout(t));
+    el.addEventListener('compositionend', schedule);
+    el.addEventListener('keydown', e => {{ if (e.key === 'Enter' && !e.isComposing) run(); }});
+  }})();""")
         edit(app_path, """    globalInput.addEventListener('input', debounce(e => {
       APP_STATE.filters.globalSearch = e.target.value;
       fetchGlobalProducts(1);
@@ -991,16 +1107,18 @@ async function frtRefreshDashboardScope(forceRefresh=false){
     # FRT grouped deal rows: keep each store's own map, order and history identity.
     if True:
         edit(web/"app.js", "function renderDiscountCard(item) {", r'''function frtRenderDealMember(item,m,actions=false) {
-  if(!actions){
-    const date=swissShortDate(m.discount_started_at);
-    return '<div class="frt-group-member"><div class="frt-member-content">'+storeMapLink(m)+(date?' <small>('+escapeHtml(date)+')</small>':'')+'</div></div>';
-  }
   const orderUrl=m.order_action_url||'#';
   const historyArgs=escapeHtml(JSON.stringify([m.store_uuid,m.product_uuid,item.product_name,m.store_name,orderUrl,storeMapAddress(m)]));
   const orderArgs=escapeHtml(JSON.stringify([orderUrl,item.product_name,m.store_name]));
   const label=escapeHtml(m.store_name);
-  return '<div class="frt-group-member"><div class="frt-member-content frt-member-actions"><button type="button" aria-label="價格歷史：'+label+'" data-action="history" data-args=\''+historyArgs+'\'>價格歷史</button>'+
-    '<a aria-label="前往下單：'+label+'" href="'+escapeHtml(safeOrderUrl(orderUrl))+'" target="_blank" rel="noopener noreferrer" data-action="order" data-args=\''+orderArgs+'\'>前往下單</a></div></div>';
+  const actionButtons='<button type="button" aria-label="價格歷史：'+label+'" data-action="history" data-args=\''+historyArgs+'\'>價格歷史</button>'+
+    '<a aria-label="前往下單：'+label+'" href="'+escapeHtml(safeOrderUrl(orderUrl))+'" target="_blank" rel="noopener noreferrer" data-action="order" data-args=\''+orderArgs+'\'>前往下單</a>';
+  if(!actions){
+    const date=swissShortDate(m.discount_started_at);
+    return '<div class="frt-group-member"><div class="frt-member-content">'+storeMapLink(m)+(date?' <small>('+escapeHtml(date)+')</small>':'')+
+      '<div class="frt-mobile-member-actions">'+actionButtons+'</div></div></div>';
+  }
+  return '<div class="frt-group-member"><div class="frt-member-content frt-member-actions">'+actionButtons+'</div></div>';
 }
 function renderDiscountCard(item) {
   const members=item.group_members;
@@ -1025,10 +1143,18 @@ function renderDiscountCard(item) {
     '<td class="deal-actions"><div class="frt-group-list">'+list(true)+(count>1?tail(true):'')+'</div></td></tr>';
 }
 let frtDealAlignmentFrame=0;
+let frtDealResizeTimer=0;
 function frtScheduleDealAlignment(){
   if(frtDealAlignmentFrame)return;
   frtDealAlignmentFrame=requestAnimationFrame(()=>{
     frtDealAlignmentFrame=0;
+    const isMobile=typeof window.matchMedia==='function'&&window.matchMedia('(max-width: 900px)').matches;
+    if(isMobile){
+      for(const el of document.querySelectorAll('#discounts-grid .frt-grouped-deal .frt-group-member')){
+        if(el.style.minHeight)el.style.minHeight='';
+      }
+      return;
+    }
     const pairs=[];
     for(const row of document.querySelectorAll('#discounts-grid .frt-grouped-deal')){
       const stores=Array.from(row.querySelectorAll('.deal-store .frt-group-member')).filter(el=>!el.closest('[hidden]'));
@@ -1042,7 +1168,10 @@ function frtScheduleDealAlignment(){
     pairs.forEach(([a,b],i)=>{a.style.minHeight=b.style.minHeight=heights[i]+'px';});
   });
 }
-window.addEventListener('resize',frtScheduleDealAlignment);
+window.addEventListener('resize',()=>{
+  clearTimeout(frtDealResizeTimer);
+  frtDealResizeTimer=setTimeout(frtScheduleDealAlignment,150);
+});
 document.fonts?.ready.then(frtScheduleDealAlignment);
 document.addEventListener('click',async event=>{
   const button=event.target.closest?.('button.frt-group-extra');

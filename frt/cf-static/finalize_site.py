@@ -65,7 +65,14 @@ def finalize(dist_dir: Path, commit: str, data_base: str = DEFAULT_DATA_BASE) ->
         bust_js_imports(dist_dir / js_name, tag)
 
     (dist_dir / "_headers").write_text(
-        "/version.json\n  Cache-Control: no-store\n",
+        "/version.json\n"
+        "  Cache-Control: no-store\n"
+        "/*.css\n"
+        "  Cache-Control: public, max-age=31536000, immutable\n"
+        "/*.js\n"
+        "  Cache-Control: public, max-age=31536000, immutable\n"
+        "/*.mjs\n"
+        "  Cache-Control: public, max-age=31536000, immutable\n",
         encoding="utf-8",
     )
 

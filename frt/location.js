@@ -229,6 +229,7 @@ function initFRTLocation(){
     clearTimeout(request.waitTimer);
     locate.removeAttribute('aria-busy');
     locate.disabled=false;
+    if(!externalBrowserRequired)locate.innerHTML=locateDefaultMarkup;
     return true;
   }
   async function apply(next,label=''){
@@ -325,7 +326,7 @@ function initFRTLocation(){
   }
   locate.addEventListener('click',()=>{
     if(externalBrowserRequired){openExternalBrowser();return;}
-    if(pendingGeolocate){feedback('定位中，請稍候。');return;}
+    if(pendingGeolocate){finishGeolocate(pendingGeolocate);feedback('已取消定位。');return;}
     if(!canLocateWithRadius())return;
     cancelAddress();
     function showFailure(code){
@@ -349,8 +350,8 @@ function initFRTLocation(){
     }
     const request={timer:null,waitTimer:null,located:false};
     pendingGeolocate=request;
-    locate.disabled=true;
     locate.setAttribute('aria-busy','true');
+    locate.textContent='定位中…（點此取消）';
     feedback('正在取得目前位置，如出現定位權限視窗請選擇允許。');
     function fail(code){
       if(request.located||!finishGeolocate(request))return;
@@ -371,7 +372,7 @@ function initFRTLocation(){
       apply({latitude:a,longitude:b,radiusKm:r,enabled:true});
     }
     // One request per click; a watchdog covers WebViews that never call back.
-    request.timer=setTimeout(()=>fail(4),90000);
+    request.timer=setTimeout(()=>fail(4),20000);
     try{
       navigator.geolocation.getCurrentPosition(position=>{
         if(pendingGeolocate!==request||request.located)return;
@@ -386,9 +387,9 @@ function initFRTLocation(){
         request.timer=setTimeout(()=>{
           if(!finishGeolocate(request))return;
           feedback('已取得位置，但資料仍在讀取。請稍後重新定位。');
-        },45000);
+        },30000);
         searchWhenReady(a,b);
-      },error=>fail(error?.code),{enableHighAccuracy:false,timeout:30000,maximumAge:30000});
+      },error=>fail(error?.code),{enableHighAccuracy:false,timeout:15000,maximumAge:30000});
     }catch{fail(6);}
   });
 }

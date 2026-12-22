@@ -91,9 +91,14 @@ html #tab-discounts .frt-discount-sort[data-rank="6"] .frt-sort-icon{background:
  html #tab-discounts #discounts-grid .deal-actions{grid-area:5/1/6/-1;align-self:end;justify-content:flex-start;text-align:left;border-top:1px solid var(--swiss-line)!important}
  html #tab-discounts #discounts-grid .deal-actions :is(button,a){min-height:44px;display:inline-flex;align-items:center}
  html #tab-discounts #discounts-grid .frt-member-actions{align-items:flex-start}
+ html #tab-discounts #discounts-grid .frt-grouped-deal .deal-actions{display:none!important}
+ html #tab-discounts #discounts-grid .frt-grouped-deal .deal-store{grid-area:1/1/2/2}
+ html #tab-discounts #discounts-grid .frt-grouped-deal .frt-mobile-member-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:4px}
+ html #tab-discounts #discounts-grid .frt-grouped-deal .frt-mobile-member-actions :is(button,a){min-height:38px;display:inline-flex;align-items:center;font-size:13px;font-weight:600;text-decoration:underline;color:#047857}
  html #discounts-grid{display:grid!important;gap:8px;min-width:0}
  html #tab-discounts .swiss-table-wrap{border:0}
 }
+.frt-mobile-member-actions{display:none}
 @media(min-width:700px) and (max-width:900px){
  html #discounts-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
  html #discounts-grid>tr:has(td[colspan]){grid-column:1/-1}
