@@ -214,8 +214,9 @@ def apply_discount_header_sort(web):
         pressed = 'true' if active else 'false'
         headings.append(
             f'<th scope="col"{aria_sort}><button type="button" class="frt-discount-sort" '
-            f'data-frt-discount-sort="{key}" data-direction="desc" aria-pressed="{pressed}">'
+            f'data-frt-discount-sort="{key}" data-direction="desc" data-rank="{"1" if active else ""}" aria-pressed="{pressed}">'
             f'<span class="frt-sort-label">{label}</span><span class="frt-sort-icon" aria-hidden="true">'
+            '<span class="frt-sort-rank"></span>'
             '<svg viewBox="0 0 12 12" focusable="false"><path d="M1 3.5h10L6 9z" fill="currentColor"/></svg>'
             '</span></button></th>')
     edit(html, old, '<thead><tr>' + ''.join(headings) + '<th scope="col">操作</th></tr></thead>')
@@ -224,30 +225,167 @@ def apply_discount_header_sort(web):
          '<colgroup><col class="col-store"><col class="col-product"><col class="col-prices"><col class="col-time"><col class="col-discount"><col class="col-saving"><col class="col-actions"></colgroup>')
     app = web / "app.js"
     edit(app, "function bindSortControl(prefix, filter, reload) {", r'''function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) {
+  const STORAGE_KEY='frt_discount_sort_v1';
   const buttons=Array.from(root.querySelectorAll('#tab-discounts [data-frt-discount-sort]'));
+  const validKeys=new Set(buttons.map(b=>b.dataset.frtDiscountSort));
+  const labelMap=new Map(buttons.map(b=>[b.dataset.frtDiscountSort, b.querySelector('.frt-sort-label')?.textContent||'']));
+  const multiToggle=root.getElementById('frt-multi-toggle');
+  const clearBtn=root.getElementById('frt-multi-clear');
+  const readoutEl=root.getElementById('frt-multi-readout');
+  const listeners=new Set();
+
+  function parseRuleString(raw){
+    const out=[], seen=new Set();
+    for(const part of String(raw||'').split(',')){
+      const t=part.trim();
+      const m=t.match(/^(.+)_(asc|desc)$/);
+      if(!m||!validKeys.has(m[1])||seen.has(m[1]))continue;
+      seen.add(m[1]);
+      out.push({key:m[1], dir:m[2]});
+    }
+    return out;
+  }
+
+  let rules=parseRuleString(state.discountSort||'discount_desc');
+  if(!rules.length)rules=[{key:'discount', dir:'desc'}];
+  let multiMode=rules.length>1;
+
+  try{
+    const saved=JSON.parse(window.localStorage?.getItem(STORAGE_KEY)||'null');
+    if(saved&&Array.isArray(saved.rules)){
+      const restored=saved.rules.filter(r=>r&&validKeys.has(r.key)&&(r.dir==='asc'||r.dir==='desc'));
+      if(restored.length){
+        rules=restored;
+        multiMode=Boolean(saved.multiMode)||restored.length>1;
+      }
+    }
+  }catch(_){}
+
+  function serialize(list){
+    return list.length?list.map(r=>r.key+'_'+r.dir).join(','):'discount_desc';
+  }
+
+  function persist(){
+    state.discountSort=serialize(rules);
+    try{
+      if(rules.length){
+        window.localStorage?.setItem(STORAGE_KEY, JSON.stringify({rules, multiMode}));
+      }else{
+        window.localStorage?.removeItem(STORAGE_KEY);
+      }
+    }catch(_){}
+  }
+
   function sync(){
+    state.discountSort=serialize(rules);
     for(const button of buttons){
       const key=button.dataset.frtDiscountSort;
-      const current=state.discountSort;
-      const active=current===key+'_asc'||current===key+'_desc';
-      const direction=active&&current.endsWith('_asc')?'asc':'desc';
+      const idx=rules.findIndex(r=>r.key===key);
+      const active=idx>=0;
+      const direction=active?rules[idx].dir:'desc';
       button.dataset.direction=direction;
+      button.dataset.rank=active?String(idx+1):'';
       button.setAttribute('aria-pressed',String(active));
+      const rankEl=button.querySelector('.frt-sort-rank');
+      if(rankEl)rankEl.textContent=(active&&(multiMode||rules.length>1))?String(idx+1):'';
       const th=button.closest('th');
       if(active)th.setAttribute('aria-sort',direction==='asc'?'ascending':'descending');
       else th.removeAttribute('aria-sort');
-      const label=button.querySelector('.frt-sort-label').textContent;
-      button.setAttribute('aria-label',label+'：'+(active?'目前'+(direction==='asc'?'升冪':'降冪')+'，切換為'+(direction==='asc'?'降冪':'升冪'):'降冪排序'));
+      const label=labelMap.get(key)||'';
+      const dirText=direction==='asc'?'升冪':'降冪';
+      const nextText=direction==='asc'?'降冪':'升冪';
+      button.setAttribute('aria-label',label+'：'+(active?(multiMode?'第'+(idx+1)+'順位，':'')+'目前'+dirText+'，切換為'+nextText:'降冪排序'));
     }
+    if(multiToggle){
+      multiToggle.setAttribute('aria-pressed', String(multiMode));
+      const textEl=multiToggle.querySelector('.frt-multi-text');
+      if(textEl)textEl.textContent=multiMode?'多欄排序：開':'多欄排序：關';
+    }
+    if(clearBtn){
+      clearBtn.disabled=rules.length===0;
+    }
+    if(readoutEl){
+      if(!rules.length){
+        readoutEl.textContent='已清除排序 — 請依序點擊表頭設定第 1、2… 順位';
+        readoutEl.classList.add('is-empty');
+      }else{
+        readoutEl.classList.remove('is-empty');
+        readoutEl.textContent=rules.map((r,i)=>(i+1)+'. '+(labelMap.get(r.key)||r.key)+' '+(r.dir==='asc'?'↑':'↓')).join(' → ');
+      }
+    }
+    for(const fn of listeners){try{fn(getSnapshot());}catch(_){}}
   }
+
+  function getSnapshot(){
+    return {
+      rules: rules.map(r=>({...r})),
+      multiMode,
+      columns: buttons.map(b=>({key:b.dataset.frtDiscountSort, label:labelMap.get(b.dataset.frtDiscountSort)||''})),
+    };
+  }
+
+  function applyAndReload(nextRules, nextMultiMode){
+    rules=nextRules.map(r=>({key:r.key, dir:r.dir==='asc'?'asc':'desc'})).filter(r=>validKeys.has(r.key));
+    if(typeof nextMultiMode==='boolean')multiMode=nextMultiMode;
+    else if(rules.length>1)multiMode=true;
+    persist();
+    sync();
+    reload(1);
+  }
+
   for(const button of buttons){
     button.addEventListener('click',()=>{
       const key=button.dataset.frtDiscountSort;
-      state.discountSort=key+(state.discountSort===key+'_desc'?'_asc':'_desc');
+      const idx=rules.findIndex(r=>r.key===key);
+      if(multiMode){
+        if(idx>=0){
+          rules[idx].dir=rules[idx].dir==='desc'?'asc':'desc';
+        }else{
+          rules.push({key, dir:'desc'});
+        }
+      }else{
+        if(idx===0&&rules.length===1){
+          rules[0].dir=rules[0].dir==='desc'?'asc':'desc';
+        }else{
+          rules=[{key, dir:'desc'}];
+        }
+      }
+      persist();
       sync();
       reload(1);
     });
   }
+
+  if(multiToggle){
+    multiToggle.addEventListener('click',()=>{
+      multiMode=!multiMode;
+      let shouldReload=false;
+      if(!multiMode){
+        if(rules.length>1){rules=[rules[0]]; shouldReload=true;}
+        else if(!rules.length){rules=[{key:'discount', dir:'desc'}]; shouldReload=true;}
+      }
+      persist();
+      sync();
+      if(shouldReload)reload(1);
+    });
+  }
+
+  if(clearBtn){
+    clearBtn.addEventListener('click',()=>{
+      if(!rules.length)return;
+      rules=[];
+      persist();
+      sync();
+      reload(1);
+    });
+  }
+
+  window.__FRT_DISCOUNT_SORT__={
+    getSnapshot,
+    setRules(nextRules, nextMultiMode){applyAndReload(nextRules, nextMultiMode);},
+    subscribe(fn){listeners.add(fn); fn(getSnapshot()); return ()=>listeners.delete(fn);},
+  };
+
   sync();
 }
 
@@ -368,10 +506,39 @@ def apply_responsive_dashboard(web):
     html = html[:start] + html[end:refresh_end] + '\n\n' + global_button + html[refresh_end:]
     html = html.replace('<form id="frt-location-form"', '<h2 class="frt-location-title">搜尋位置</h2>\n      <form id="frt-location-form"',1)
     marker = '      <!-- 特價卡片展示區 -->'
-    html = html.replace(marker,'''      <div class="frt-compact-sort">
-            <label for="frt-compact-field">排序依據</label>
-            <select id="frt-compact-field"></select>
-            <button type="button" id="frt-compact-direction">↓ 降冪</button>
+    html = html.replace(marker,'''      <div class="frt-desktop-multisort" id="frt-desktop-multisort">
+            <div class="frt-desktop-multisort-actions">
+              <button type="button" id="frt-multi-toggle" class="frt-multi-btn" aria-pressed="false">
+                <span class="frt-multi-dot" aria-hidden="true"></span>
+                <span class="frt-multi-text">多欄排序：關</span>
+              </button>
+              <button type="button" id="frt-multi-clear" class="frt-clear-btn">清除排序</button>
+            </div>
+            <div id="frt-multi-readout" class="frt-multi-readout" aria-live="polite"></div>
+          </div>
+          <div class="frt-compact-sort" id="frt-compact-sort">
+            <div class="frt-compact-summary-bar">
+              <div class="frt-compact-summary-text">
+                <span class="frt-compact-summary-label">排序：</span>
+                <span id="frt-compact-summary-value"></span>
+              </div>
+              <button type="button" id="frt-compact-toggle" class="frt-compact-toggle" aria-expanded="false" aria-controls="frt-compact-panel">調整 ▾</button>
+            </div>
+            <div id="frt-compact-panel" class="frt-compact-panel" hidden>
+              <div class="frt-compact-presets">
+                <button type="button" class="frt-preset-btn" data-frt-preset="discount_started_desc,discount_desc">⚡ 最新超殺</button>
+                <button type="button" class="frt-preset-btn" data-frt-preset="discount_desc,savings_desc">🔥 降幅最大</button>
+                <button type="button" class="frt-preset-btn" data-frt-preset="savings_desc,discount_desc">💰 省最多</button>
+              </div>
+              <div id="frt-compact-rows" class="frt-compact-rows"></div>
+              <div class="frt-compact-panel-footer">
+                <div class="frt-compact-footer-left">
+                  <button type="button" id="frt-compact-add" class="frt-compact-add">+ 新增順位</button>
+                  <button type="button" id="frt-compact-clear" class="frt-compact-clear">清除排序</button>
+                </div>
+                <button type="button" id="frt-compact-done" class="frt-compact-done">完成</button>
+              </div>
+            </div>
           </div>
     '''+marker,1)
     html = html.replace('<span id="frt-location-status"', '<p id="frt-location-label" hidden></p>\n        <span id="frt-location-status"', 1)
@@ -504,7 +671,9 @@ def main():
     edit(web/"app.js", "async function loadDashboardData() {", "async function loadDashboardData() {\n  if (!frtHasLocation() || window.FRT_DATA_PENDING) return false;")
     # The common FR app already passes locationFilter to all five catalog queries.
     edit(web/"app.js", "      latest_batch_formatted: meta.latest_processed_at || formatBatchDate(meta.latest_batch),", "      latest_batch_formatted: meta.latest_processed_at || formatBatchDate(meta.latest_batch),\n      discovery_started_at: meta.discovery_started_at || null,")
-    edit(web/"app.js", "function updateStatsUI(stats) {", "function formatDiscoveryUpdateTime(value) {\n  if (!value || !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$/.test(String(value))) return '更新時間尚未記錄';\n  const date = new Date(value);\n  if (Number.isNaN(date.getTime())) return '更新時間尚未記錄';\n  const formatter = new Intl.DateTimeFormat('en-US', {\n    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',\n    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'\n  });\n  const parts = Object.fromEntries(formatter.formatToParts(date).map(({type, value}) => [type, value]));\n  return `更新至${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;\n}\n\nfunction updateStatsUI(stats) {")
+    edit(web/"app.js", "function updateStatsUI(stats) {", "const FRT_TAIPEI_DATETIME_FMT = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', hourCycle: 'h23'\n});\nconst FRT_TAIPEI_SHORT_DATE_FMT = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric'\n});\nfunction formatDiscoveryUpdateTime(value) {\n  if (!value || !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$/.test(String(value))) return '更新時間尚未記錄';\n  const date = new Date(value);\n  if (Number.isNaN(date.getTime())) return '更新時間尚未記錄';\n  const parts = Object.fromEntries(FRT_TAIPEI_DATETIME_FMT.formatToParts(date).map(({type, value}) => [type, value]));\n  return `更新至${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;\n}\n\nfunction updateStatsUI(stats) {")
+    edit(web/"app.js", "  return new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric'}).format(date);", "  return FRT_TAIPEI_SHORT_DATE_FMT.format(date);")
+    edit(web/"app.js", "  lucide.createIcons();", "  if (window.lucide) lucide.createIcons();")
     edit(web/"app.js", "  document.getElementById('batch-time-text').textContent = formatDisplayBatchTime(stats.latest_batch_formatted || stats.latest_batch);", "  document.getElementById('batch-time-text').textContent = stats.intelligence_unavailable ? '資料載入失敗' : formatDiscoveryUpdateTime(stats.discovery_started_at);")
     edit(web/"app.js", "  initEventListeners();\n  if (frtHasLocation()", "  initEventListeners();\n  initFRTLocation();\n  if (frtHasLocation()")
     edit(web/"app.js", "client.metadata(), client.fastSummary()", "client.metadata(APP_STATE.locationFilter), client.fastSummary(APP_STATE.locationFilter)")
@@ -523,7 +692,7 @@ def main():
     sys.path.insert(0,str(ROOT/"scripts"))
     from apply_fresh_dashboard import apply_fresh_dashboard
     apply_fresh_dashboard(web,canonical_app)
-    edit(web/"app.js", "  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    window.location.reload();\n  });", "  // Never leave an old batch timestamp visible during refresh or BFCache restore.\n  const clearUpdateTime = () => {\n    const el = document.getElementById('batch-time-text');\n    if (el) el.textContent = '讀取中…';\n  };\n  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    clearUpdateTime();\n    window.location.reload();\n  });\n  window.addEventListener('pagehide', clearUpdateTime);\n  window.addEventListener('pageshow', event => {\n    if (!event.persisted) return;\n    clearUpdateTime();\n    window.location.reload();\n  });")
+    edit(web/"app.js", "  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    window.location.reload();\n  });", "  const clearUpdateTime = () => {\n    const el = document.getElementById('batch-time-text');\n    if (el) el.textContent = '讀取中…';\n  };\n  document.getElementById('btn-refresh')?.addEventListener('click', () => {\n    clearUpdateTime();\n    window.location.reload();\n  });\n  window.addEventListener('pageshow', event => {\n    if (!event.persisted || !frtHasLocation()) return;\n    getCatalogClient().then(client => client.checkLatestGeneration?.()).then(hasUpdate => {\n      if (hasUpdate) frtRefreshDashboardScope(true).catch(() => {});\n    }).catch(() => {});\n  });")
     edit(web/"app.js", "  initFRTLocation();\n", "  try { initFRTLocation(); } finally { if(typeof frtFinishLocationStartup==='function')frtFinishLocationStartup(); }\n")
     # Copy the rendered table, never the prior in-memory discount result.
     app_path=web/"app.js"
@@ -564,12 +733,44 @@ def main():
     window[onPageChange]?.(page);
   });
 }""")
+    edit(ui, "function formatListingDate(value) {", """const FRT_LISTING_DATE_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'
+});
+const FRT_BATCH_DATETIME_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit',
+  day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+});
+function formatListingDate(value) {""")
+    edit(ui, """  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(date).map(p => [p.type, p.value]));""", """  const parts = Object.fromEntries(FRT_LISTING_DATE_FMT.formatToParts(date).map(p => [p.type, p.value]));""")
+    edit(ui, """  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit',
+      day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    }).formatToParts(date).map(part => [part.type, part.value])
+  );""", """  const parts = Object.fromEntries(FRT_BATCH_DATETIME_FMT.formatToParts(date).map(part => [part.type, part.value]));""")
     with (web/"style.css").open("a",encoding="utf-8") as style:
         style.write("\n@media(max-width:767px) {[data-frt-page-jump] :is(input,button) {min-height:44px}}\n")
 
-    # Scope dialog interaction to FRT; fetching/parsing the price history is unchanged.
+    # Scope dialog interaction to FRT; lazy-load Chart.js and avoid redundant parsing.
     history=web/"app-history.js"
     edit(history, "let priceHistorySequence = 0;", """let priceHistorySequence = 0;
+let frtChartJsPromise = null;
+function frtEnsureChartJs() {
+  if (typeof window.Chart === 'function') return Promise.resolve(window.Chart);
+  if (!frtChartJsPromise) {
+    frtChartJsPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/chart.js';
+      s.async = true;
+      s.onload = () => typeof window.Chart === 'function' ? resolve(window.Chart) : reject(new Error('Chart.js unavailable'));
+      s.onerror = () => reject(new Error('Failed to load Chart.js'));
+      document.head.appendChild(s);
+    }).catch(err => { frtChartJsPromise = null; throw err; });
+  }
+  return frtChartJsPromise;
+}
 let frtHistoryInteraction=null;
 function frtOpenHistoryInteraction(modal,opener){
   if(!frtHistoryInteraction){
@@ -605,11 +806,65 @@ function frtTrapHistoryTab(event){
 }""")
     edit(history, "storeName, orderUrl, storeAddress = '') {", "storeName, orderUrl, storeAddress = '', opener = null) {")
     edit(history, "  modal.classList.add('flex');", "  modal.classList.add('flex');\n  frtOpenHistoryInteraction(modal,opener);")
+    edit(history, """      const currentProduct = await client.packedCurrentProduct(storeUuid, productId);
+      const events = await client.packedHistory(storeUuid, productId);""", """      const [currentProduct, events] = await Promise.all([
+        client.packedCurrentProduct(storeUuid, productId),
+        client.packedHistory(storeUuid, productId)
+      ]);""")
+    edit(history, """      if (events.length) {
+        history = events
+          .filter(e => {
+            const state = JSON.parse(e.new_state || e.old_state || '{}');
+            return state.price_evidence_status === 'VERIFIED_MENU'
+              && (state.menu_quote_valid === true ||
+                (state.price_valid === true && (state.is_open === 1 || state.is_open === true)));
+          })
+          .map(e => {
+            const state = JSON.parse(e.new_state || e.old_state || '{}');
+            const unitOnly = state.effective_unit_only === true;
+            const p = unitOnly ? null : Number(state.price || 0);
+            const eff = unitOnly ? Number(state.price || 0)
+              : (state.price_evidence_status === 'VERIFIED_MENU'
+                  ? Number(state.effective_price || 0) : null);
+            return {
+              crawled_time: e.event_time,
+              price: p,
+              eff_price: eff,
+              quantity: unitOnly ? null : Number(state.quantity || 1),
+              promo_type: unitOnly ? '未記錄' : (state.promo_type || '無'),
+              unit_only: unitOnly
+            };
+          })
+          .filter(h => Number(h.eff_price) > 0 && (h.unit_only || h.price > 0));
+      }""", """      if (events.length) {
+        history = [];
+        for (const e of events) {
+          const state = e.parsed_state || JSON.parse(e.new_state || e.old_state || '{}');
+          if (state.price_evidence_status !== 'VERIFIED_MENU') continue;
+          if (!(state.menu_quote_valid === true || (state.price_valid === true && (state.is_open === 1 || state.is_open === true)))) continue;
+          const unitOnly = state.effective_unit_only === true;
+          const p = unitOnly ? null : Number(state.price || 0);
+          const eff = unitOnly ? Number(state.price || 0) : Number(state.effective_price || 0);
+          if (!(Number(eff) > 0 && (unitOnly || p > 0))) continue;
+          history.push({
+            crawled_time: e.event_time,
+            price: p,
+            eff_price: eff,
+            quantity: unitOnly ? null : Number(state.quantity || 1),
+            promo_type: unitOnly ? '未記錄' : (state.promo_type || '無'),
+            unit_only: unitOnly
+          });
+        }
+      }""")
     edit(history, """      modal.classList.add('hidden');
       modal.classList.remove('flex');
       return;""", """      hidePriceHistoryModal();
       return;""")
     edit(history, "  modal.classList.remove('flex');", "  modal.classList.remove('flex');\n  frtCloseHistoryInteraction();")
+    edit(history, "  APP_STATE.chartInstance = new Chart(ctx, {", """  try { await frtEnsureChartJs(); } catch (_) { return; }
+  if (sequence !== priceHistorySequence) return;
+  APP_STATE.chartInstance = new Chart(ctx, {""")
+    edit(history, "  lucide.createIcons();", "  if (window.lucide) lucide.createIcons();")
     edit(html, 'id="price-history-modal" role="dialog"', 'id="price-history-modal" role="dialog" tabindex="-1"')
     edit(web/"app.js", "    if (e.key === 'Escape') hidePriceHistoryModal();",
          "    if (e.key === 'Escape') hidePriceHistoryModal();\n    else frtTrapHistoryTab(e);")
@@ -681,6 +936,34 @@ function frtTrapHistoryTab(event){
         for tab,page_field in (("tab-stores","storesPage"),("tab-products","productsPage")):
             edit(app_path, f"    APP_STATE.loadedTabs.delete('{tab}');\n    switchTab('{tab}');",
                  f"    APP_STATE.{page_field}=1;\n    APP_STATE.loadedTabs.delete('{tab}');\n    frtPanelLoads.delete('{tab}');\n    switchTab('{tab}');")
+        for input_id, filter_key, loader_fn, orig_delay in (
+            ("discount-search-input", "discountSearch", "fetchDiscounts", 100),
+            ("store-search-input", "storeSearch", "fetchNewStores", 150),
+            ("product-search-input", "productSearch", "fetchNewProducts", 150),
+            ("promo-search-input", "promoSearch", "fetchPromotions", 150),
+        ):
+            edit(app_path, f"""  document.getElementById('{input_id}')?.addEventListener('input', debounce(e => {{
+    APP_STATE.filters.{filter_key} = e.target.value;
+    {loader_fn}(1);
+  }}, {orig_delay}));""", f"""  (() => {{
+    const el = document.getElementById('{input_id}');
+    if (!el) return;
+    let t = null;
+    const run = () => {{
+      clearTimeout(t);
+      if (APP_STATE.filters.{filter_key} === el.value) return;
+      APP_STATE.filters.{filter_key} = el.value;
+      {loader_fn}(1);
+    }};
+    const schedule = e => {{
+      clearTimeout(t);
+      if (!e.isComposing) t = setTimeout(run, 250);
+    }};
+    el.addEventListener('input', schedule);
+    el.addEventListener('compositionstart', () => clearTimeout(t));
+    el.addEventListener('compositionend', schedule);
+    el.addEventListener('keydown', e => {{ if (e.key === 'Enter' && !e.isComposing) run(); }});
+  }})();""")
         edit(app_path, """    globalInput.addEventListener('input', debounce(e => {
       APP_STATE.filters.globalSearch = e.target.value;
       fetchGlobalProducts(1);
@@ -824,16 +1107,18 @@ async function frtRefreshDashboardScope(forceRefresh=false){
     # FRT grouped deal rows: keep each store's own map, order and history identity.
     if True:
         edit(web/"app.js", "function renderDiscountCard(item) {", r'''function frtRenderDealMember(item,m,actions=false) {
-  if(!actions){
-    const date=swissShortDate(m.discount_started_at);
-    return '<div class="frt-group-member"><div class="frt-member-content">'+storeMapLink(m)+(date?' <small>('+escapeHtml(date)+')</small>':'')+'</div></div>';
-  }
   const orderUrl=m.order_action_url||'#';
   const historyArgs=escapeHtml(JSON.stringify([m.store_uuid,m.product_uuid,item.product_name,m.store_name,orderUrl,storeMapAddress(m)]));
   const orderArgs=escapeHtml(JSON.stringify([orderUrl,item.product_name,m.store_name]));
   const label=escapeHtml(m.store_name);
-  return '<div class="frt-group-member"><div class="frt-member-content frt-member-actions"><button type="button" aria-label="價格歷史：'+label+'" data-action="history" data-args=\''+historyArgs+'\'>價格歷史</button>'+
-    '<a aria-label="前往下單：'+label+'" href="'+escapeHtml(safeOrderUrl(orderUrl))+'" target="_blank" rel="noopener noreferrer" data-action="order" data-args=\''+orderArgs+'\'>前往下單</a></div></div>';
+  const actionButtons='<button type="button" aria-label="價格歷史：'+label+'" data-action="history" data-args=\''+historyArgs+'\'>價格歷史</button>'+
+    '<a aria-label="前往下單：'+label+'" href="'+escapeHtml(safeOrderUrl(orderUrl))+'" target="_blank" rel="noopener noreferrer" data-action="order" data-args=\''+orderArgs+'\'>前往下單</a>';
+  if(!actions){
+    const date=swissShortDate(m.discount_started_at);
+    return '<div class="frt-group-member"><div class="frt-member-content">'+storeMapLink(m)+(date?' <small>('+escapeHtml(date)+')</small>':'')+
+      '<div class="frt-mobile-member-actions">'+actionButtons+'</div></div></div>';
+  }
+  return '<div class="frt-group-member"><div class="frt-member-content frt-member-actions">'+actionButtons+'</div></div>';
 }
 function renderDiscountCard(item) {
   const members=item.group_members;
@@ -858,10 +1143,18 @@ function renderDiscountCard(item) {
     '<td class="deal-actions"><div class="frt-group-list">'+list(true)+(count>1?tail(true):'')+'</div></td></tr>';
 }
 let frtDealAlignmentFrame=0;
+let frtDealResizeTimer=0;
 function frtScheduleDealAlignment(){
   if(frtDealAlignmentFrame)return;
   frtDealAlignmentFrame=requestAnimationFrame(()=>{
     frtDealAlignmentFrame=0;
+    const isMobile=typeof window.matchMedia==='function'&&window.matchMedia('(max-width: 900px)').matches;
+    if(isMobile){
+      for(const el of document.querySelectorAll('#discounts-grid .frt-grouped-deal .frt-group-member')){
+        if(el.style.minHeight)el.style.minHeight='';
+      }
+      return;
+    }
     const pairs=[];
     for(const row of document.querySelectorAll('#discounts-grid .frt-grouped-deal')){
       const stores=Array.from(row.querySelectorAll('.deal-store .frt-group-member')).filter(el=>!el.closest('[hidden]'));
@@ -875,7 +1168,10 @@ function frtScheduleDealAlignment(){
     pairs.forEach(([a,b],i)=>{a.style.minHeight=b.style.minHeight=heights[i]+'px';});
   });
 }
-window.addEventListener('resize',frtScheduleDealAlignment);
+window.addEventListener('resize',()=>{
+  clearTimeout(frtDealResizeTimer);
+  frtDealResizeTimer=setTimeout(frtScheduleDealAlignment,150);
+});
 document.fonts?.ready.then(frtScheduleDealAlignment);
 document.addEventListener('click',async event=>{
   const button=event.target.closest?.('button.frt-group-extra');
