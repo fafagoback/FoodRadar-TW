@@ -41,7 +41,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -56,7 +56,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -147,7 +212,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -162,7 +227,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -184,7 +314,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -263,7 +393,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -278,7 +408,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -300,7 +495,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -379,7 +574,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -394,7 +589,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -416,7 +676,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -495,7 +755,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -510,7 +770,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -532,7 +857,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -611,7 +936,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -626,7 +951,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -648,7 +1038,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -727,7 +1117,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -742,7 +1132,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -764,7 +1219,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -843,7 +1298,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -858,7 +1313,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -880,7 +1400,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -959,7 +1479,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -974,7 +1494,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -996,7 +1581,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -1075,7 +1660,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -1090,7 +1675,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -1112,7 +1762,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -1191,7 +1841,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -1206,7 +1856,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -1228,7 +1943,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -1307,7 +2022,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -1322,7 +2037,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -1344,7 +2124,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -1423,7 +2203,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -1438,7 +2218,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -1460,7 +2305,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -1539,7 +2384,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -1554,7 +2399,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -1576,7 +2486,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -1655,7 +2565,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -1670,7 +2580,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -1692,7 +2667,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -1771,7 +2746,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
+      retry: ${{ steps.nat_precheck.outputs.ok == 'false' && steps.nat_fail.outputs.retry || (steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry) || 'false' }}
       slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
@@ -1786,7 +2761,72 @@ jobs:
       FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: 開機 2 秒 STUN 預檢（對稱 NAT 立即換機）
+        id: nat_precheck
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, struct, time
+          COOKIE = 0x2112A442
+          SERVERS = (("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478), ("stun.nextcloud.com", 3478), ("stun1.l.google.com", 19302))
+          eps, srvs = set(), set()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              try: s.bind(("0.0.0.0", int(os.getenv("FR_RUNNER_POOL_PORT", "45873"))))
+              except OSError: s.bind(("0.0.0.0", 0))
+              for idx, (h, p) in enumerate(SERVERS):
+                  if idx >= 3 and len(srvs) >= 2: break
+                  try:
+                      addr = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+                      tx = os.urandom(12)
+                      s.sendto(struct.pack("!HHI", 1, 0, COOKIE) + tx, addr)
+                      end = time.monotonic() + 1.2
+                      while time.monotonic() < end:
+                          s.settimeout(max(0.01, end - time.monotonic()))
+                          data, src = s.recvfrom(2048)
+                          if src != addr or len(data) < 20 or data[8:20] != tx: continue
+                          i = 20; found = False
+                          while i + 4 <= len(data):
+                              t, n = struct.unpack("!HH", data[i:i+4]); a = data[i+4:i+4+n]
+                              if t in (1, 0x20) and len(a) >= 8 and a[1] == 1:
+                                  mp = struct.unpack("!H", a[2:4])[0]; mip = struct.unpack("!I", a[4:8])[0]
+                                  if t == 0x20: mp ^= COOKIE >> 16; mip ^= COOKIE
+                                  eps.add((socket.inet_ntoa(struct.pack("!I", mip)), mp)); srvs.add(addr); found = True; break
+                              i += 4 + ((n + 3) // 4) * 4
+                          if found: break
+                  except OSError: continue
+          finally:
+              s.close()
+          ok = not (os.getenv("FR_RUNNER_POOL_DIRECT_ONLY") == "1" and len(srvs) >= 2 and len(eps) > 1)
+          print("RUNNER_POOL_WORKER_NAT_PRECHECK=" + json.dumps({"ok": ok, "public_candidates": len(eps), "stun_services": len(srvs)}), flush=True)
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: 對稱式 NAT 快速退出並請求替補
+        id: nat_fail
+        if: ${{ steps.nat_precheck.outputs.ok == 'false' }}
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if marker empty || marker drain; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "::warning::工作機位於對稱式 NAT 後方，快速退出交由下一代替補。"
+          exit 1
       - name: 取得程式碼
+        if: ${{ steps.nat_precheck.outputs.ok != 'false' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
@@ -1808,7 +2848,7 @@ jobs:
             if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
           coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("'"$coordinator"'")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end' 2>/dev/null || true
           }
           if marker empty; then
             echo "active=false" >> "$GITHUB_OUTPUT"
