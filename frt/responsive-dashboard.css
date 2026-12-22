@@ -63,16 +63,22 @@ html #tab-discounts .frt-discount-sort[data-rank="6"] .frt-sort-icon{background:
  .frt-preset-btn{min-height:36px;padding:0 10px;border:1px solid var(--swiss-line);border-radius:6px;background:var(--frt-surface);color:var(--swiss-ink);font-size:12px;font-weight:600;cursor:pointer}
  .frt-preset-btn[aria-pressed="true"]{background:#2563eb;border-color:#2563eb;color:#fff}
  .frt-compact-rows{display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--swiss-line)}
- .frt-compact-row{display:flex;align-items:center;gap:6px}
- .frt-compact-row label{width:48px;flex:none;color:var(--swiss-muted);font-size:12px;font-weight:600;white-space:nowrap}
- .frt-compact-row select,.frt-compact-row button{min-height:44px;border:1px solid var(--swiss-line);border-radius:6px;background:var(--frt-surface);padding:0 8px;color:inherit;font-size:13px}
+ .frt-compact-empty{padding:8px 4px;color:var(--swiss-muted);font-size:12px;text-align:center}
+ .frt-compact-row{display:flex;align-items:center;gap:5px}
+ .frt-compact-rank{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;flex:none;border-radius:999px;background:#2563eb;color:#fff;font-size:11px;font-weight:700}
+ .frt-compact-row select,.frt-compact-row button{min-height:42px;border:1px solid var(--swiss-line);border-radius:6px;background:var(--frt-surface);padding:0 7px;color:inherit;font-size:13px}
  .frt-compact-row select{min-width:0;flex:1}
  .frt-compact-row button{white-space:nowrap;font-weight:600;cursor:pointer}
- .frt-compact-row button:disabled{opacity:.4;cursor:not-allowed}
- .frt-compact-panel-footer{display:flex;align-items:center;justify-content:space-between;padding-top:4px}
- .frt-compact-swap{min-height:40px;padding:0 10px;border:0;background:transparent;color:#2563eb;font-size:13px;font-weight:600;cursor:pointer}
- .frt-compact-swap:disabled{opacity:.4;cursor:not-allowed}
- .frt-compact-done{min-height:40px;padding:0 16px;border:0;border-radius:6px;background:#111;color:#fff;font-size:13px;font-weight:700;cursor:pointer}
+ .frt-compact-move,.frt-compact-del{min-width:36px;padding:0!important;text-align:center}
+ .frt-compact-del{color:#b91c1c}
+ .frt-compact-row button:disabled{opacity:.35;cursor:not-allowed}
+ .frt-compact-panel-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid var(--swiss-line)}
+ .frt-compact-footer-left{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+ .frt-compact-add,.frt-compact-clear{min-height:40px;padding:0 10px;border:1px solid var(--swiss-line);border-radius:6px;background:var(--frt-surface);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+ .frt-compact-add{color:#2563eb;border-color:#93c5fd}
+ .frt-compact-clear{color:var(--swiss-ink)}
+ .frt-compact-add:disabled,.frt-compact-clear:disabled{opacity:.38;cursor:not-allowed}
+ .frt-compact-done{min-height:40px;padding:0 16px;border:0;border-radius:6px;background:#111;color:#fff;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}
  html #tab-discounts #discounts-grid>tr.swiss-deal-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;padding:10px 12px;border:1px solid var(--swiss-line)!important;background:var(--frt-surface)}
  html #tab-discounts #discounts-grid .deal-store{grid-area:1/1;overflow-wrap:anywhere}
  html #tab-discounts #discounts-grid .deal-product{grid-area:2/1/3/-1;overflow-wrap:anywhere}

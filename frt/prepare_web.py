@@ -530,21 +530,13 @@ def apply_responsive_dashboard(web):
                 <button type="button" class="frt-preset-btn" data-frt-preset="discount_desc,savings_desc">🔥 降幅最大</button>
                 <button type="button" class="frt-preset-btn" data-frt-preset="savings_desc,discount_desc">💰 省最多</button>
               </div>
-              <div class="frt-compact-rows">
-                <div class="frt-compact-row">
-                  <label for="frt-compact-primary-field">第1順位</label>
-                  <select id="frt-compact-primary-field"></select>
-                  <button type="button" id="frt-compact-primary-dir">↓ 降冪</button>
+              <div id="frt-compact-rows" class="frt-compact-rows"></div>
+              <div class="frt-compact-panel-footer">
+                <div class="frt-compact-footer-left">
+                  <button type="button" id="frt-compact-add" class="frt-compact-add">+ 新增順位</button>
+                  <button type="button" id="frt-compact-clear" class="frt-compact-clear">清除排序</button>
                 </div>
-                <div class="frt-compact-row">
-                  <label for="frt-compact-secondary-field">第2順位</label>
-                  <select id="frt-compact-secondary-field"></select>
-                  <button type="button" id="frt-compact-secondary-dir">↓ 降冪</button>
-                </div>
-                <div class="frt-compact-panel-footer">
-                  <button type="button" id="frt-compact-swap" class="frt-compact-swap">⇅ 主次對調</button>
-                  <button type="button" id="frt-compact-done" class="frt-compact-done">完成</button>
-                </div>
+                <button type="button" id="frt-compact-done" class="frt-compact-done">完成</button>
               </div>
             </div>
           </div>
