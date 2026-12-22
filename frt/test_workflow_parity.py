@@ -1,4 +1,4 @@
-"""FRT workflow & zero-DB architecture contract tests."""
+"""FRT standalone workflow & zero-DB architecture contract tests."""
 import json
 import unittest
 from pathlib import Path
@@ -13,18 +13,22 @@ def load(filename):
 
 
 class WorkflowContractTests(unittest.TestCase):
-    def test_project_workflows(self):
+    def test_project_workflows_are_standalone(self):
         self.assertEqual(
             sorted(f.name for f in WORKFLOWS.glob("*.yml")),
-            ["04_keepalive.yml", "crawl.yml", "fr-retention.yml", "pages.yml"],
+            ["04_keepalive.yml", "crawl.yml", "fr-retention.yml", "pages.yml", "pool-worker.yml"],
         )
         self.assertNotIn("push", load("04_keepalive.yml")["on"])
+        for wf in WORKFLOWS.glob("*.yml"):
+            text = wf.read_text(encoding="utf-8")
+            self.assertNotIn("bootstrap.py", text, f"{wf.name} must not invoke removed bootstrap.py")
+            self.assertNotIn("FoodRadar.git", text, f"{wf.name} must not fetch external FoodRadar repo")
 
-    def test_config_has_zero_supabase_or_v10_flags(self):
+    def test_config_is_standalone_and_has_zero_supabase_or_fr_shas(self):
         cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-        self.assertNotIn("sql_serving", cfg)
-        self.assertNotIn("v10_reader", cfg)
-        self.assertNotIn("serving_format", cfg)
+        for forbidden in ("sql_serving", "v10_reader", "serving_format", "fr_core_sha", "fr_web_sha", "fr_reader_sha"):
+            self.assertNotIn(forbidden, cfg)
+        self.assertEqual(cfg["crawl_rate"]["initial_req_s"], 8)
 
     def test_01_builds_static_shards_directly_without_sql_spool(self):
         crawl = load("crawl.yml")
@@ -33,6 +37,7 @@ class WorkflowContractTests(unittest.TestCase):
         merge_str = str(crawl["jobs"]["db_merge"])
         self.assertIn("frt-static-shards", merge_str)
         self.assertIn("--shards-out data/frt-static-shards", merge_str)
+        self.assertIn("--delivery-cache data/verified-delivery.json", merge_str)
         self.assertNotIn("frt-sql-staging", merge_str)
         self.assertNotIn("frt-native-checkpoint", merge_str)
         self.assertNotIn("resume_sql", str(crawl))
@@ -52,7 +57,7 @@ class WorkflowContractTests(unittest.TestCase):
         smoke_idx = next(i for i, s in enumerate(data_steps) if s.get("id") == "data_smoke")
         preflight = next(i for i, s in enumerate(data_steps) if "--check-only" in s.get("run", ""))
         deploy = next(i for i, s in enumerate(data_steps) if "wrangler@3 pages deploy" in s.get("run", ""))
-        self.assertLess(preflight,deploy)
+        self.assertLess(preflight, deploy)
         commit_idx = next(i for i, s in enumerate(data_steps) if "commit_live_state.py" in s.get("run", "") and "--check-only" not in s["run"])
         self.assertLess(smoke_idx, commit_idx, "HF State/current must only be committed after live data-site verification")
         self.assertGreater(len(web_steps), 5)
@@ -71,10 +76,11 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("/data/:gen/*", src)
         self.assertNotIn('"/data/*\\n', src)
 
-    def test_prepare_web_seo_defaults_to_production_without_release_branch(self):
-        src = (ROOT / "frt/prepare_web.py").read_text(encoding="utf-8")
-        self.assertNotIn('CF_PAGES_BRANCH") == "release"', src)
-        self.assertIn('FRT_SEO_PRODUCTION', src)
+    def test_standalone_web_assets_exist(self):
+        self.assertTrue((ROOT / "web/index.html").is_file())
+        self.assertTrue((ROOT / "web/monster-share-v1.png").is_file())
+        self.assertTrue((ROOT / "web/robots.txt").is_file())
+        self.assertTrue((ROOT / "web/sitemap.xml").is_file())
         pages_src = (WORKFLOWS / "pages.yml").read_text(encoding="utf-8")
         self.assertIn("dist-gh", pages_src)
         self.assertIn('content="noindex, follow"', pages_src)

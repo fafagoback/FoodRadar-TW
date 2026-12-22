@@ -147,9 +147,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -328,9 +325,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -509,9 +503,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -690,9 +681,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -871,9 +859,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -1052,9 +1037,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -1233,9 +1215,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -1414,9 +1393,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -1595,9 +1571,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -1776,9 +1749,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -1957,9 +1927,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -2138,9 +2105,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -2319,9 +2283,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -2500,9 +2461,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -2681,9 +2639,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}
@@ -2862,9 +2817,6 @@ jobs:
             exit 1
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
         id: worker
         if: ${{ steps.gate.outputs.active == 'true' }}

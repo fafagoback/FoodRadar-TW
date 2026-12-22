@@ -76,8 +76,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 frt/schedule.py capacity
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
       - name: 驗證掃描點設定及三角網格（爬取前）
         run: node frt/sql-serving/seed_mesh.mjs
       - name: 預先準備爬蟲及 Artifact 共用套件包
@@ -131,8 +129,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -177,8 +173,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -295,8 +289,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -397,8 +389,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -447,8 +437,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -549,8 +537,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -599,8 +585,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -701,8 +685,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -751,8 +733,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -864,8 +844,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1014,8 +992,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
       - name: 下載本次統計指標
         uses: actions/download-artifact@v4
         continue-on-error: true
@@ -1048,8 +1024,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 預先準備爬蟲及 Artifact 共用套件包
         uses: ./.github/actions/fr-runtime
         with:
@@ -1169,8 +1143,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1212,8 +1184,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1319,8 +1289,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1424,8 +1392,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1484,8 +1450,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1589,8 +1553,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1649,8 +1611,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1757,7 +1717,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
       - uses: ./.github/actions/fr-runtime
         with:
           profile: db
@@ -1814,14 +1773,14 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 驗證掃描點設定及三角網格（DB16 合併前）
         run: node frt/sql-serving/seed_mesh.mjs
       - name: 準備 Python 執行環境
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
       - name: 安裝所需套件
         run: python3 -m pip install -r requirements.txt
       - name: 接手前確認舊 Run 已停止且來源正確
@@ -1911,7 +1870,7 @@ jobs:
           PY
       - name: 下載成果前先驗證外送覆蓋名冊與三角網格
         timeout-minutes: 5
-        run: python frt/sql-serving/validate_delivery.py data/frt-db-plan.json
+        run: python frt/sql-serving/validate_delivery.py data/frt-db-plan.json --output data/verified-delivery.json
       - name: 依已提交工作池名冊下載實際成果（15 並行）
         timeout-minutes: 100
         env:
@@ -1946,7 +1905,7 @@ jobs:
         with:
           node-version: '22'
       - name: DB16 直接產出靜態地理分片
-        run: python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release --shards-out data/frt-static-shards
+        run: python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release --shards-out data/frt-static-shards --delivery-cache data/verified-delivery.json
       - name: 保存靜態分片 Artifact 供 02 雙站部署
         uses: actions/upload-artifact@v4
         with:

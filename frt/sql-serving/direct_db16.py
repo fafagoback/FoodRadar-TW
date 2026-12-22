@@ -27,14 +27,17 @@ from price_retention import retention_cutoff
 from release_policy import require_failure_budget
 from state_pack import FORMAT, load_shop
 
+try:
+    import orjson
+    _loads = orjson.loads
+except ImportError:
+    _loads = json.loads
+
 FIELDS = ("product_name", "category", "description")
 TW = timezone(timedelta(hours=8))
 DOWNLOAD_WORKERS = 15
 # Large-shop JSON parsing is CPU/RAM-bound; don't run fifteen decoders on four cores.
 VALIDATION_WORKERS = min(4, max(1, os.cpu_count() or 1))
-# Keep comfortable disk headroom while writing optional local row-cache for release.py.
-ROW_CACHE_RESERVE = 4 * 1024**3
-ROW_CACHE_FORMAT = "frt-db16-row-cache-v1"
 
 
 def validate_shop(sid, shop):
@@ -45,7 +48,6 @@ def validate_shop(sid, shop):
     sc = set(store) - {"store_uuid", "state_hash"}
     pc = set()
     tokens = {k: set() for k in FIELDS}
-    parsed_catalogs = []
     for product in products:
         pid = product["product_uuid"]
         if not pid or pid in ids or product["store_uuid"] != sid:
@@ -59,10 +61,9 @@ def validate_shop(sid, shop):
             value = product.get(key)
             if isinstance(value, str):
                 tokens[key].add(value)
-        catalog = json.loads(product.get("catalog_web") or "{}")
+        catalog = _loads(product.get("catalog_web") or "{}")
         if not isinstance(catalog, dict) or "image_url" in catalog:
             raise ValueError("Worker catalog is not normalized")
-        parsed_catalogs.append(catalog)
     keys, observations = set(), set()
     for q in quotes:
         batch, store_id, pid, at, menu, kind, buy, free, received, original, payable, _ = q
@@ -72,44 +73,28 @@ def validate_shop(sid, shop):
             raise ValueError("Duplicate store price observation")
         observations.add((batch, pid))
         keys.add((batch, at))
-    return sc, pc, tokens, keys, parsed_catalogs
+    return sc, pc, tokens, keys
 
 
-def _pack_projected_rows(store, products, parsed_catalogs, sc_sorted, pc_sorted):
-    order = sorted(range(len(products)), key=lambda i: products[i]["product_uuid"])
-    store_row = [store[c] for c in sc_sorted]
-    prod_rows = [
-        [parsed_catalogs[i] if c == "catalog_web" else products[i][c] for c in pc_sorted]
-        for i in order
-    ]
-    return msgpack.packb([store_row, prod_rows], use_bin_type=True)
-
-
-def scan_artifact(path, expected, cutoff, selected, row_cache_dir=None):
+def scan_artifact(path, expected, cutoff, selected):
     artifact = path.name
     counts = Counter()
     by_batch = {batch: Counter() for batch in selected}
     seen, frames, keys = set(), [], set()
     prepared = {}
-    row_cache_entries = {}
-    row_cache_name = artifact + ".bin"
-    row_cache_ok = row_cache_dir is not None and shutil.disk_usage(row_cache_dir).free > ROW_CACHE_RESERVE
     tokens = {k: set() for k in FIELDS}
     sc, pc = set(), set()
-    sc_sorted, pc_sorted = None, None
     source = path / "state.frames.zst"
     sidecar = path / "serving.frames.zst"
     with source.open("rb") as frame_fp, (path / "stores.jsonl.zst").open("rb") as record_fp, (
         sidecar.open("rb") if sidecar.is_file() else nullcontext(None)
-    ) as serving_fp, (
-        (row_cache_dir / row_cache_name).open("xb") if row_cache_ok else nullcontext(None)
-    ) as row_fp:
+    ) as serving_fp:
         length = source.stat().st_size
         sidecar_length = sidecar.stat().st_size if serving_fp is not None else 0
         with zstd.ZstdDecompressor().stream_reader(record_fp) as stream:
             with io.TextIOWrapper(stream, encoding="utf-8") as records:
                 for line in records:
-                    record = json.loads(line)
+                    record = _loads(line)
                     sid = record["store_uuid"]
                     if sid not in expected:
                         # Stale/uncommitted recovery records are not published.
@@ -131,13 +116,9 @@ def scan_artifact(path, expected, cutoff, selected, row_cache_dir=None):
                         if len(frame) != size or hashlib.sha256(frame).hexdigest() != compressed_sha:
                             raise ValueError("Corrupted worker State frame")
                         shop = load_shop(sid, {sid: [0, size, sha]}, lambda a, b: frame[a:a+b])
-                        s_cols, p_cols, local_tokens, local_keys, parsed_catalogs = validate_shop(sid, shop)
+                        s_cols, p_cols, local_tokens, local_keys = validate_shop(sid, shop)
                         if (sc and sc != s_cols) or (pc and p_cols and pc != p_cols):
                             raise ValueError("Inconsistent committed State schema")
-                        if not sc:
-                            sc_sorted = sorted(s_cols)
-                        if not pc and p_cols:
-                            pc_sorted = sorted(p_cols)
                         sc.update(s_cols)
                         pc.update(p_cols)
                         for k in FIELDS:
@@ -152,17 +133,6 @@ def scan_artifact(path, expected, cutoff, selected, row_cache_dir=None):
                             if len(payload) != n or hashlib.sha256(payload).hexdigest() != digest:
                                 raise ValueError("Corrupted worker serving frame")
                             prepared[sid] = [pos, n, digest]
-                        if row_fp is not None and row_cache_ok:
-                            if len(row_cache_entries) % 256 == 0 and shutil.disk_usage(row_cache_dir).free <= ROW_CACHE_RESERVE:
-                                row_cache_ok = False
-                            else:
-                                try:
-                                    packed = _pack_projected_rows(shop[0], shop[1], parsed_catalogs, sc_sorted, pc_sorted or [])
-                                    rc_pos = row_fp.tell()
-                                    row_fp.write(packed)
-                                    row_cache_entries[sid] = [row_cache_name, rc_pos, len(packed), sha, len(shop[1]), len(shop[2])]
-                                except OSError:
-                                    row_cache_ok = False
                         frames.append((sid, offset, size, sha, compressed_sha))
                         counts["stores"] += 1
                         counts["products"] += len(shop[1])
@@ -176,9 +146,7 @@ def scan_artifact(path, expected, cutoff, selected, row_cache_dir=None):
                     seen.add(sid)
     if seen != set(expected):
         raise ValueError("Committed artifact store roster incomplete: " + artifact)
-    if row_cache_dir is not None and not row_cache_entries:
-        (row_cache_dir / row_cache_name).unlink(missing_ok=True)
-    return source, frames, counts, by_batch, sc, pc, tokens, keys, prepared, row_cache_entries
+    return source, frames, counts, by_batch, sc, pc, tokens, keys, prepared
 
 
 def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORKERS, fallback=None, failures=()):
@@ -218,10 +186,6 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
     sc, pc, cursor, verified = set(), set(), 0, 0
     prepared_index = {}
     prepared_dir = sd / "serving-workers"
-    row_cache_index = {}
-    row_cache_dir = sd / "row-cache"
-    row_cache_dir.mkdir()
-    cache_destination = row_cache_dir if shutil.disk_usage(row_cache_dir).free > ROW_CACHE_RESERVE else None
 
     names = sorted(groups)
     # Independent worker files can decode Python records on different cores.
@@ -234,15 +198,13 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
         it = iter(names)
         for _ in range(min(workers, len(names))):
             name = next(it)
-            pending.append(pool.submit(scan_artifact, directory/name, groups[name], cutoff, selected,
-                                       row_cache_dir=cache_destination))
+            pending.append(pool.submit(scan_artifact, directory/name, groups[name], cutoff, selected))
         while pending:
             future = pending.popleft()
             next_name = next(it, None)
             if next_name is not None:
-                pending.append(pool.submit(scan_artifact, directory/next_name, groups[next_name], cutoff, selected,
-                                           row_cache_dir=cache_destination))
-            source, frames, local, batch_counts, s_cols, p_cols, ts, ks, prepared, rc_entries = future.result()
+                pending.append(pool.submit(scan_artifact, directory/next_name, groups[next_name], cutoff, selected))
+            source, frames, local, batch_counts, s_cols, p_cols, ts, ks, prepared = future.result()
             if (sc and s_cols and sc != s_cols) or (pc and p_cols and pc != p_cols):
                 raise ValueError("Cross-worker schema mismatch")
             sc.update(s_cols)
@@ -261,11 +223,6 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
                     if sid in prepared_index:
                         raise ValueError("Duplicate worker serving record")
                     prepared_index[sid] = [filename, *span]
-            if rc_entries:
-                for sid, span in rc_entries.items():
-                    if sid in row_cache_index:
-                        raise ValueError("Duplicate row-cache record")
-                    row_cache_index[sid] = span
             jobs = []
             for sid, offset, size, sha, compressed_sha in frames:
                 if sid in index:
@@ -367,19 +324,8 @@ def merge_verified(directory, registry, output, plan, *, workers=VALIDATION_WORK
     write_zst(sd/"verified.json.zst", manifest)
     if prepared_index:
         write_zst(sd/"serving-index.json.zst", prepared_index)
-    if row_cache_index:
-        write_zst(sd/"row-cache-index.json.zst", {
-            "format": ROW_CACHE_FORMAT,
-            "store_columns": manifest["store_columns"],
-            "product_columns": manifest["product_columns"],
-            "stores": row_cache_index,
-        })
-    else:
-        row_cache_dir.rmdir()
     report["worker_preprocessed_stores"] = len(prepared_index)
-    report["worker_preprocessed_bytes"] = sum(p.stat().st_size for p in prepared_dir.glob("*.zst"))
-    report["row_cache_stores"] = len(row_cache_index)
-    report["row_cache_bytes"] = sum(p.stat().st_size for p in row_cache_dir.glob("*.bin")) if row_cache_dir.is_dir() else 0
+    report["worker_preprocessed_bytes"] = sum(p.stat().st_size for p in prepared_dir.glob("*.zst")) if prepared_dir.is_dir() else 0
     (output/"report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
     print(f"DB16 完成：{verified:,} 間已核對；{committed_count:,} 間成功提交，{len(failed_ids):,} 間保留歷史；{workers} 路驗證、15 路平行合併", flush=True)
     return report
