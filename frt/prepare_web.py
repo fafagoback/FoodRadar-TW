@@ -214,8 +214,9 @@ def apply_discount_header_sort(web):
         pressed = 'true' if active else 'false'
         headings.append(
             f'<th scope="col"{aria_sort}><button type="button" class="frt-discount-sort" '
-            f'data-frt-discount-sort="{key}" data-direction="desc" aria-pressed="{pressed}">'
+            f'data-frt-discount-sort="{key}" data-direction="desc" data-rank="{"1" if active else ""}" aria-pressed="{pressed}">'
             f'<span class="frt-sort-label">{label}</span><span class="frt-sort-icon" aria-hidden="true">'
+            '<span class="frt-sort-rank"></span>'
             '<svg viewBox="0 0 12 12" focusable="false"><path d="M1 3.5h10L6 9z" fill="currentColor"/></svg>'
             '</span></button></th>')
     edit(html, old, '<thead><tr>' + ''.join(headings) + '<th scope="col">操作</th></tr></thead>')
@@ -224,30 +225,167 @@ def apply_discount_header_sort(web):
          '<colgroup><col class="col-store"><col class="col-product"><col class="col-prices"><col class="col-time"><col class="col-discount"><col class="col-saving"><col class="col-actions"></colgroup>')
     app = web / "app.js"
     edit(app, "function bindSortControl(prefix, filter, reload) {", r'''function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) {
+  const STORAGE_KEY='frt_discount_sort_v1';
   const buttons=Array.from(root.querySelectorAll('#tab-discounts [data-frt-discount-sort]'));
+  const validKeys=new Set(buttons.map(b=>b.dataset.frtDiscountSort));
+  const labelMap=new Map(buttons.map(b=>[b.dataset.frtDiscountSort, b.querySelector('.frt-sort-label')?.textContent||'']));
+  const multiToggle=root.getElementById('frt-multi-toggle');
+  const clearBtn=root.getElementById('frt-multi-clear');
+  const readoutEl=root.getElementById('frt-multi-readout');
+  const listeners=new Set();
+
+  function parseRuleString(raw){
+    const out=[], seen=new Set();
+    for(const part of String(raw||'').split(',')){
+      const t=part.trim();
+      const m=t.match(/^(.+)_(asc|desc)$/);
+      if(!m||!validKeys.has(m[1])||seen.has(m[1]))continue;
+      seen.add(m[1]);
+      out.push({key:m[1], dir:m[2]});
+    }
+    return out;
+  }
+
+  let rules=parseRuleString(state.discountSort||'discount_desc');
+  if(!rules.length)rules=[{key:'discount', dir:'desc'}];
+  let multiMode=rules.length>1;
+
+  try{
+    const saved=JSON.parse(window.localStorage?.getItem(STORAGE_KEY)||'null');
+    if(saved&&Array.isArray(saved.rules)){
+      const restored=saved.rules.filter(r=>r&&validKeys.has(r.key)&&(r.dir==='asc'||r.dir==='desc'));
+      if(restored.length){
+        rules=restored;
+        multiMode=Boolean(saved.multiMode)||restored.length>1;
+      }
+    }
+  }catch(_){}
+
+  function serialize(list){
+    return list.length?list.map(r=>r.key+'_'+r.dir).join(','):'discount_desc';
+  }
+
+  function persist(){
+    state.discountSort=serialize(rules);
+    try{
+      if(rules.length){
+        window.localStorage?.setItem(STORAGE_KEY, JSON.stringify({rules, multiMode}));
+      }else{
+        window.localStorage?.removeItem(STORAGE_KEY);
+      }
+    }catch(_){}
+  }
+
   function sync(){
+    state.discountSort=serialize(rules);
     for(const button of buttons){
       const key=button.dataset.frtDiscountSort;
-      const current=state.discountSort;
-      const active=current===key+'_asc'||current===key+'_desc';
-      const direction=active&&current.endsWith('_asc')?'asc':'desc';
+      const idx=rules.findIndex(r=>r.key===key);
+      const active=idx>=0;
+      const direction=active?rules[idx].dir:'desc';
       button.dataset.direction=direction;
+      button.dataset.rank=active?String(idx+1):'';
       button.setAttribute('aria-pressed',String(active));
+      const rankEl=button.querySelector('.frt-sort-rank');
+      if(rankEl)rankEl.textContent=(active&&(multiMode||rules.length>1))?String(idx+1):'';
       const th=button.closest('th');
       if(active)th.setAttribute('aria-sort',direction==='asc'?'ascending':'descending');
       else th.removeAttribute('aria-sort');
-      const label=button.querySelector('.frt-sort-label').textContent;
-      button.setAttribute('aria-label',label+'：'+(active?'目前'+(direction==='asc'?'升冪':'降冪')+'，切換為'+(direction==='asc'?'降冪':'升冪'):'降冪排序'));
+      const label=labelMap.get(key)||'';
+      const dirText=direction==='asc'?'升冪':'降冪';
+      const nextText=direction==='asc'?'降冪':'升冪';
+      button.setAttribute('aria-label',label+'：'+(active?(multiMode?'第'+(idx+1)+'順位，':'')+'目前'+dirText+'，切換為'+nextText:'降冪排序'));
     }
+    if(multiToggle){
+      multiToggle.setAttribute('aria-pressed', String(multiMode));
+      const textEl=multiToggle.querySelector('.frt-multi-text');
+      if(textEl)textEl.textContent=multiMode?'多欄排序：開':'多欄排序：關';
+    }
+    if(clearBtn){
+      clearBtn.disabled=rules.length===0;
+    }
+    if(readoutEl){
+      if(!rules.length){
+        readoutEl.textContent='已清除排序 — 請依序點擊表頭設定第 1、2… 順位';
+        readoutEl.classList.add('is-empty');
+      }else{
+        readoutEl.classList.remove('is-empty');
+        readoutEl.textContent=rules.map((r,i)=>(i+1)+'. '+(labelMap.get(r.key)||r.key)+' '+(r.dir==='asc'?'↑':'↓')).join(' → ');
+      }
+    }
+    for(const fn of listeners){try{fn(getSnapshot());}catch(_){}}
   }
+
+  function getSnapshot(){
+    return {
+      rules: rules.map(r=>({...r})),
+      multiMode,
+      columns: buttons.map(b=>({key:b.dataset.frtDiscountSort, label:labelMap.get(b.dataset.frtDiscountSort)||''})),
+    };
+  }
+
+  function applyAndReload(nextRules, nextMultiMode){
+    rules=nextRules.map(r=>({key:r.key, dir:r.dir==='asc'?'asc':'desc'})).filter(r=>validKeys.has(r.key));
+    if(typeof nextMultiMode==='boolean')multiMode=nextMultiMode;
+    else if(rules.length>1)multiMode=true;
+    persist();
+    sync();
+    reload(1);
+  }
+
   for(const button of buttons){
     button.addEventListener('click',()=>{
       const key=button.dataset.frtDiscountSort;
-      state.discountSort=key+(state.discountSort===key+'_desc'?'_asc':'_desc');
+      const idx=rules.findIndex(r=>r.key===key);
+      if(multiMode){
+        if(idx>=0){
+          rules[idx].dir=rules[idx].dir==='desc'?'asc':'desc';
+        }else{
+          rules.push({key, dir:'desc'});
+        }
+      }else{
+        if(idx===0&&rules.length===1){
+          rules[0].dir=rules[0].dir==='desc'?'asc':'desc';
+        }else{
+          rules=[{key, dir:'desc'}];
+        }
+      }
+      persist();
       sync();
       reload(1);
     });
   }
+
+  if(multiToggle){
+    multiToggle.addEventListener('click',()=>{
+      multiMode=!multiMode;
+      let shouldReload=false;
+      if(!multiMode){
+        if(rules.length>1){rules=[rules[0]]; shouldReload=true;}
+        else if(!rules.length){rules=[{key:'discount', dir:'desc'}]; shouldReload=true;}
+      }
+      persist();
+      sync();
+      if(shouldReload)reload(1);
+    });
+  }
+
+  if(clearBtn){
+    clearBtn.addEventListener('click',()=>{
+      if(!rules.length)return;
+      rules=[];
+      persist();
+      sync();
+      reload(1);
+    });
+  }
+
+  window.__FRT_DISCOUNT_SORT__={
+    getSnapshot,
+    setRules(nextRules, nextMultiMode){applyAndReload(nextRules, nextMultiMode);},
+    subscribe(fn){listeners.add(fn); fn(getSnapshot()); return ()=>listeners.delete(fn);},
+  };
+
   sync();
 }
 
@@ -368,10 +506,47 @@ def apply_responsive_dashboard(web):
     html = html[:start] + html[end:refresh_end] + '\n\n' + global_button + html[refresh_end:]
     html = html.replace('<form id="frt-location-form"', '<h2 class="frt-location-title">搜尋位置</h2>\n      <form id="frt-location-form"',1)
     marker = '      <!-- 特價卡片展示區 -->'
-    html = html.replace(marker,'''      <div class="frt-compact-sort">
-            <label for="frt-compact-field">排序依據</label>
-            <select id="frt-compact-field"></select>
-            <button type="button" id="frt-compact-direction">↓ 降冪</button>
+    html = html.replace(marker,'''      <div class="frt-desktop-multisort" id="frt-desktop-multisort">
+            <div class="frt-desktop-multisort-actions">
+              <button type="button" id="frt-multi-toggle" class="frt-multi-btn" aria-pressed="false">
+                <span class="frt-multi-dot" aria-hidden="true"></span>
+                <span class="frt-multi-text">多欄排序：關</span>
+              </button>
+              <button type="button" id="frt-multi-clear" class="frt-clear-btn">清除排序</button>
+            </div>
+            <div id="frt-multi-readout" class="frt-multi-readout" aria-live="polite"></div>
+          </div>
+          <div class="frt-compact-sort" id="frt-compact-sort">
+            <div class="frt-compact-summary-bar">
+              <div class="frt-compact-summary-text">
+                <span class="frt-compact-summary-label">排序：</span>
+                <span id="frt-compact-summary-value"></span>
+              </div>
+              <button type="button" id="frt-compact-toggle" class="frt-compact-toggle" aria-expanded="false" aria-controls="frt-compact-panel">調整 ▾</button>
+            </div>
+            <div id="frt-compact-panel" class="frt-compact-panel" hidden>
+              <div class="frt-compact-presets">
+                <button type="button" class="frt-preset-btn" data-frt-preset="discount_started_desc,discount_desc">⚡ 最新超殺</button>
+                <button type="button" class="frt-preset-btn" data-frt-preset="discount_desc,savings_desc">🔥 降幅最大</button>
+                <button type="button" class="frt-preset-btn" data-frt-preset="savings_desc,discount_desc">💰 省最多</button>
+              </div>
+              <div class="frt-compact-rows">
+                <div class="frt-compact-row">
+                  <label for="frt-compact-primary-field">第1順位</label>
+                  <select id="frt-compact-primary-field"></select>
+                  <button type="button" id="frt-compact-primary-dir">↓ 降冪</button>
+                </div>
+                <div class="frt-compact-row">
+                  <label for="frt-compact-secondary-field">第2順位</label>
+                  <select id="frt-compact-secondary-field"></select>
+                  <button type="button" id="frt-compact-secondary-dir">↓ 降冪</button>
+                </div>
+                <div class="frt-compact-panel-footer">
+                  <button type="button" id="frt-compact-swap" class="frt-compact-swap">⇅ 主次對調</button>
+                  <button type="button" id="frt-compact-done" class="frt-compact-done">完成</button>
+                </div>
+              </div>
+            </div>
           </div>
     '''+marker,1)
     html = html.replace('<span id="frt-location-status"', '<p id="frt-location-label" hidden></p>\n        <span id="frt-location-status"', 1)

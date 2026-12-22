@@ -1,29 +1,143 @@
 (() => {
-  const headings = [...document.querySelectorAll('#tab-discounts [data-frt-discount-sort]')];
-  const select = document.getElementById('frt-compact-field');
-  const direction = document.getElementById('frt-compact-direction');
-  for (const heading of headings) {
-    select.add(new Option(heading.querySelector('.frt-sort-label').textContent, heading.dataset.frtDiscountSort));
+  const summaryValue = document.getElementById('frt-compact-summary-value');
+  const toggleBtn = document.getElementById('frt-compact-toggle');
+  const panel = document.getElementById('frt-compact-panel');
+  const primarySelect = document.getElementById('frt-compact-primary-field');
+  const primaryDir = document.getElementById('frt-compact-primary-dir');
+  const secondarySelect = document.getElementById('frt-compact-secondary-field');
+  const secondaryDir = document.getElementById('frt-compact-secondary-dir');
+  const swapBtn = document.getElementById('frt-compact-swap');
+  const doneBtn = document.getElementById('frt-compact-done');
+  const presetBtns = [...document.querySelectorAll('#frt-compact-panel [data-frt-preset]')];
+  if (!summaryValue || !toggleBtn || !panel || !primarySelect || !secondarySelect) return;
+
+  let panelOpen = false;
+  function setPanelOpen(next) {
+    panelOpen = Boolean(next);
+    panel.hidden = !panelOpen;
+    toggleBtn.setAttribute('aria-expanded', String(panelOpen));
+    toggleBtn.textContent = panelOpen ? '收合 ▴' : '調整 ▾';
   }
-  function sync() {
-    const active = headings.find(heading => heading.getAttribute('aria-pressed') === 'true');
-    if (!active) return;
-    select.value = active.dataset.frtDiscountSort;
-    const ascending = active.dataset.direction === 'asc';
-    direction.textContent = ascending ? '↑ 升冪' : '↓ 降冪';
-    direction.setAttribute('aria-label', ascending ? '目前升冪，切換降冪' : '目前降冪，切換升冪');
+  toggleBtn.addEventListener('click', () => setPanelOpen(!panelOpen));
+  doneBtn?.addEventListener('click', () => setPanelOpen(false));
+
+  function initWithController(ctrl) {
+    let snap = ctrl.getSnapshot();
+    const labelOf = (key) => snap.columns.find(c => c.key === key)?.label || key;
+
+    function fillSelect(el, selectedKey, includeNone, excludeKey) {
+      el.innerHTML = '';
+      if (includeNone) el.add(new Option('（無）', ''));
+      for (const col of snap.columns) {
+        if (col.key === excludeKey) continue;
+        el.add(new Option(col.label, col.key));
+      }
+      el.value = selectedKey || '';
+    }
+
+    function render(nextSnap) {
+      snap = nextSnap;
+      const effective = snap.rules.length ? snap.rules : [{ key: 'discount', dir: 'desc' }];
+      const primary = effective[0];
+      const secondary = effective[1] || null;
+
+      summaryValue.textContent = effective
+        .slice(0, 2)
+        .map(r => `${labelOf(r.key)} ${r.dir === 'asc' ? '↑' : '↓'}`)
+        .join(' · ');
+
+      fillSelect(primarySelect, primary.key, false, null);
+      fillSelect(secondarySelect, secondary ? secondary.key : '', true, primary.key);
+
+      const pAsc = primary.dir === 'asc';
+      primaryDir.textContent = pAsc ? '↑ 升冪' : '↓ 降冪';
+      primaryDir.setAttribute('aria-label', pAsc ? '第1順位目前升冪，切換降冪' : '第1順位目前降冪，切換升冪');
+
+      if (secondary) {
+        const sAsc = secondary.dir === 'asc';
+        secondaryDir.disabled = false;
+        secondaryDir.textContent = sAsc ? '↑ 升冪' : '↓ 降冪';
+        secondaryDir.setAttribute('aria-label', sAsc ? '第2順位目前升冪，切換降冪' : '第2順位目前降冪，切換升冪');
+      } else {
+        secondaryDir.disabled = true;
+        secondaryDir.textContent = '—';
+        secondaryDir.setAttribute('aria-label', '尚未設定第2順位');
+      }
+      if (swapBtn) swapBtn.disabled = !secondary;
+
+      const serialized = effective.map(r => `${r.key}_${r.dir}`).join(',');
+      for (const btn of presetBtns) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.frtPreset === serialized));
+      }
+    }
+
+    primarySelect.addEventListener('change', () => {
+      const key = primarySelect.value;
+      const cur = snap.rules.length ? snap.rules.map(r => ({ ...r })) : [{ key: 'discount', dir: 'desc' }];
+      if (cur[1]?.key === key) {
+        ctrl.setRules([cur[1], cur[0], ...cur.slice(2)], true);
+      } else {
+        cur[0] = { key, dir: cur[0].dir };
+        ctrl.setRules(cur, cur.length > 1 ? true : snap.multiMode);
+      }
+    });
+
+    primaryDir.addEventListener('click', () => {
+      const cur = snap.rules.length ? snap.rules.map(r => ({ ...r })) : [{ key: 'discount', dir: 'desc' }];
+      cur[0].dir = cur[0].dir === 'asc' ? 'desc' : 'asc';
+      ctrl.setRules(cur, snap.multiMode);
+    });
+
+    secondarySelect.addEventListener('change', () => {
+      const key = secondarySelect.value;
+      const cur = snap.rules.length ? snap.rules.map(r => ({ ...r })) : [{ key: 'discount', dir: 'desc' }];
+      if (!key) {
+        ctrl.setRules([cur[0]], false);
+      } else if (key !== cur[0].key) {
+        const next = [cur[0], { key, dir: cur[1]?.dir || 'desc' }];
+        ctrl.setRules(next, true);
+      }
+    });
+
+    secondaryDir.addEventListener('click', () => {
+      if (snap.rules.length < 2) return;
+      const cur = snap.rules.map(r => ({ ...r }));
+      cur[1].dir = cur[1].dir === 'asc' ? 'desc' : 'asc';
+      ctrl.setRules(cur, true);
+    });
+
+    swapBtn?.addEventListener('click', () => {
+      if (snap.rules.length < 2) return;
+      const cur = snap.rules.map(r => ({ ...r }));
+      ctrl.setRules([cur[1], cur[0], ...cur.slice(2)], true);
+    });
+
+    for (const btn of presetBtns) {
+      btn.addEventListener('click', () => {
+        const next = String(btn.dataset.frtPreset || '')
+          .split(',')
+          .map(part => {
+            const m = part.trim().match(/^(.+)_(asc|desc)$/);
+            return m ? { key: m[1], dir: m[2] } : null;
+          })
+          .filter(Boolean);
+        if (next.length) ctrl.setRules(next, next.length > 1);
+      });
+    }
+
+    ctrl.subscribe(render);
   }
-  select.addEventListener('change', () => {
-    headings.find(heading => heading.dataset.frtDiscountSort === select.value)?.click();
-  });
-  direction.addEventListener('click', () => {
-    headings.find(heading => heading.dataset.frtDiscountSort === select.value)?.click();
-  });
-  const observer = new MutationObserver(sync);
-  for (const heading of headings) {
-    observer.observe(heading, {attributes:true, attributeFilter:['aria-pressed','data-direction']});
+
+  function boot() {
+    if (window.__FRT_DISCOUNT_SORT__) {
+      initWithController(window.__FRT_DISCOUNT_SORT__);
+    } else {
+      window.addEventListener('DOMContentLoaded', () => {
+        if (window.__FRT_DISCOUNT_SORT__) initWithController(window.__FRT_DISCOUNT_SORT__);
+      }, { once: true });
+    }
   }
-  sync();
+  boot();
 })();
 
 // Route FRT pagination through the original loaders and keep the results in view as each page loads.
