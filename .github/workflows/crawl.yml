@@ -298,9 +298,15 @@ jobs:
           profile: crawl
           artifact-tools: 'true'
       - name: 取得本 Run 最新可復原工作池快照
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: load-pool
+          index: '0'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 0
+          FR_LOAD_POOL_PHASE: crawl
+          FR_LOAD_POOL_OUTPUT: data/pool.sqlite
+          FR_LOAD_POOL_WAVE: '0'
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -319,7 +325,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@5a72c9b7156daa0fd587ae9cebc0715fdeb6a8a6
+    uses: ./.github/workflows/pool-worker.yml
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -393,9 +399,15 @@ jobs:
           profile: crawl
           artifact-tools: 'true'
       - name: 取得本 Run 最新可復原工作池快照
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: load-pool
+          index: '0'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 1
+          FR_LOAD_POOL_PHASE: crawl
+          FR_LOAD_POOL_OUTPUT: data/pool.sqlite
+          FR_LOAD_POOL_WAVE: '1'
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -414,7 +426,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@5a72c9b7156daa0fd587ae9cebc0715fdeb6a8a6
+    uses: ./.github/workflows/pool-worker.yml
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -488,9 +500,15 @@ jobs:
           profile: crawl
           artifact-tools: 'true'
       - name: 取得本 Run 最新可復原工作池快照
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: load-pool
+          index: '0'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 2
+          FR_LOAD_POOL_PHASE: crawl
+          FR_LOAD_POOL_OUTPUT: data/pool.sqlite
+          FR_LOAD_POOL_WAVE: '2'
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -509,7 +527,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@5a72c9b7156daa0fd587ae9cebc0715fdeb6a8a6
+    uses: ./.github/workflows/pool-worker.yml
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -583,9 +601,15 @@ jobs:
           profile: crawl
           artifact-tools: 'true'
       - name: 取得本 Run 最新可復原工作池快照
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: load-pool
+          index: '0'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 3
+          FR_LOAD_POOL_PHASE: crawl
+          FR_LOAD_POOL_OUTPUT: data/pool.sqlite
+          FR_LOAD_POOL_WAVE: '3'
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -604,7 +628,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@5a72c9b7156daa0fd587ae9cebc0715fdeb6a8a6
+    uses: ./.github/workflows/pool-worker.yml
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -1094,9 +1118,15 @@ jobs:
           profile: crawl
           artifact-tools: 'true'
       - name: 取得本 Run 最新可復原工作池快照
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: load-pool
+          index: '0'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --wave 0
+          FR_LOAD_POOL_PHASE: db
+          FR_LOAD_POOL_OUTPUT: data/pool.sqlite
+          FR_LOAD_POOL_WAVE: '0'
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -1116,7 +1146,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@303151766c1f86d9c7417765a52c973d91d9359b
+    uses: ./.github/workflows/pool-worker.yml
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -1202,9 +1232,15 @@ jobs:
           profile: crawl
           artifact-tools: 'true'
       - name: 取得本 Run 最新可復原工作池快照
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: load-pool
+          index: '0'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --wave 2
+          FR_LOAD_POOL_PHASE: db
+          FR_LOAD_POOL_OUTPUT: data/pool.sqlite
+          FR_LOAD_POOL_WAVE: '2'
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -1224,7 +1260,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@303151766c1f86d9c7417765a52c973d91d9359b
+    uses: ./.github/workflows/pool-worker.yml
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -1310,9 +1346,15 @@ jobs:
           profile: crawl
           artifact-tools: 'true'
       - name: 取得本 Run 最新可復原工作池快照
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: load-pool
+          index: '0'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --wave 3
+          FR_LOAD_POOL_PHASE: db
+          FR_LOAD_POOL_OUTPUT: data/pool.sqlite
+          FR_LOAD_POOL_WAVE: '3'
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -1332,7 +1374,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: fafagoback/FoodRadar/.github/workflows/pool-worker.yml@303151766c1f86d9c7417765a52c973d91d9359b
+    uses: ./.github/workflows/pool-worker.yml
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -1362,13 +1404,19 @@ jobs:
       - uses: ./.github/actions/fr-runtime
         with:
           profile: db
-          artifact-tools: 'false'
+          artifact-tools: 'true'
       - uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan
           path: data
       - name: 讀取最後一輪持久化任務池
-        run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: load-pool
+          index: '0'
+        env:
+          FR_LOAD_POOL_PHASE: db
+          FR_LOAD_POOL_OUTPUT: data/pool.sqlite
       - name: 核對所有已提交與待處理任務
         id: check
         env:

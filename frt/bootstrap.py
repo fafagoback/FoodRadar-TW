@@ -362,7 +362,7 @@ def main():
              '                and isinstance(getattr(self.node,"public_candidates",None),int)\n'
              '                and self.node.stun_services>=2 and self.node.public_candidates>1):\n'
              '            raise RuntimeError(f"Worker behind symmetric NAT ({self.node.public_candidates}/{self.node.stun_services}); requesting replacement")\n'
-             '        if not _prechecked or _saved_eps is None or list(self.node.endpoints)!=_saved_eps:publish_signal(self.prefix,self.physical,self.node.dir)'),
+             '        if not _prechecked:publish_signal(self.prefix,self.physical,self.node.dir)'),
             ("(900 if recovery else 60)", "(900 if recovery else 180)"),
             ('        while time.monotonic()<deadline:\n'
              '            try:\n'
@@ -380,16 +380,67 @@ def main():
             ('timeout=8)\n        if a.get("terminal")', 'timeout=30)\n        if a.get("terminal")'),
         ])
         replace_file("scripts/load_runner_pool.py", [
-            ('    raw=subprocess.check_output(["gh","api",f"repos/{repo}/actions/runs/{source}/artifacts?per_page=100",\n'
-             '                                  "--paginate","--jq",".artifacts[]"],text=True)',
-             '    for _retry in range(4):\n'
-             '        try:\n'
-             '            raw=subprocess.check_output(["gh","api",f"repos/{repo}/actions/runs/{source}/artifacts?per_page=100",\n'
-             '                                          "--paginate","--jq",".artifacts[]"],text=True)\n'
-             '            break\n'
-             '        except (subprocess.CalledProcessError,subprocess.TimeoutExpired):\n'
-             '            if _retry==3:raise\n'
-             '            time.sleep(5*(2**_retry))'),
+            ('def load(phase,source,output,kind,wave=None):\n'
+             '    if not source.isdecimal():raise ValueError("Invalid source run")\n'
+             '    repo=os.environ["GITHUB_REPOSITORY"]\n'
+             '    raw=subprocess.check_output(["gh","api",f"repos/{repo}/actions/runs/{source}/artifacts?per_page=100",\n'
+             '                                  "--paginate","--jq",".artifacts[]"],text=True)\n'
+             '    rows=[json.loads(line) for line in raw.splitlines() if line.strip()]\n'
+             '    chosen=choose(rows,phase,kind,wave)\n'
+             '    output=Path(output);output.parent.mkdir(parents=True,exist_ok=True)\n'
+             '    with tempfile.TemporaryDirectory() as tmp:\n'
+             '        for retry in range(5):\n'
+             '            try:\n'
+             '                subprocess.run(["gh","run","download",source,"--repo",repo,"-n",chosen["name"],"-D",tmp],check=True,timeout=180)\n'
+             '                break',
+             'def _runtime_helper():\n'
+             '    helper=Path(__file__).resolve().parents[1]/".github/actions/fr-dynamic-crawl/artifact.cjs"\n'
+             '    return helper if os.environ.get("ACTIONS_RUNTIME_TOKEN") and helper.is_file() else None\n'
+             '\n'
+             'def _list_runtime():\n'
+             '    helper=_runtime_helper()\n'
+             '    if not helper:return None\n'
+             '    p=subprocess.run(["node",str(helper),"list","","."],capture_output=True,text=True,timeout=120)\n'
+             '    if p.returncode:return None\n'
+             '    for line in reversed(p.stdout.splitlines()):\n'
+             '        if line.startswith("FR_ARTIFACT_RESULT="):\n'
+             '            return json.loads(line.split("=",1)[1])\n'
+             '    return None\n'
+             '\n'
+             'def _download_runtime(name,tmp):\n'
+             '    helper=_runtime_helper()\n'
+             '    if not helper:return False\n'
+             '    p=subprocess.run(["node",str(helper),"recover",name,str(tmp)],capture_output=True,text=True,timeout=180)\n'
+             '    if p.returncode:return False\n'
+             '    for line in reversed(p.stdout.splitlines()):\n'
+             '        if line.startswith("FR_ARTIFACT_RESULT="):\n'
+             '            return json.loads(line.split("=",1)[1]) is not None\n'
+             '    return False\n'
+             '\n'
+             'def load(phase,source,output,kind,wave=None):\n'
+             '    if not source.isdecimal():raise ValueError("Invalid source run")\n'
+             '    repo=os.environ["GITHUB_REPOSITORY"]\n'
+             '    same_run=source==os.environ.get("GITHUB_RUN_ID","")\n'
+             '    rows=_list_runtime() if same_run else None\n'
+             '    if rows is None:\n'
+             '        for _retry in range(4):\n'
+             '            try:\n'
+             '                raw=subprocess.check_output(["gh","api",f"repos/{repo}/actions/runs/{source}/artifacts?per_page=100",\n'
+             '                                              "--paginate","--jq",".artifacts[]"],text=True)\n'
+             '                break\n'
+             '            except (subprocess.CalledProcessError,subprocess.TimeoutExpired):\n'
+             '                if _retry==3:raise\n'
+             '                time.sleep(5*(2**_retry))\n'
+             '        rows=[json.loads(line) for line in raw.splitlines() if line.strip()]\n'
+             '    chosen=choose(rows,phase,kind,wave)\n'
+             '    output=Path(output);output.parent.mkdir(parents=True,exist_ok=True)\n'
+             '    with tempfile.TemporaryDirectory() as tmp:\n'
+             '        for retry in range(5):\n'
+             '            try:\n'
+             '                if same_run and _download_runtime(chosen["name"],tmp):\n'
+             '                    break\n'
+             '                subprocess.run(["gh","run","download",source,"--repo",repo,"-n",chosen["name"],"-D",tmp],check=True,timeout=180)\n'
+             '                break'),
         ])
         # A bad or truncated worker input is re-downloaded from the exact
         # original Artifact and checked against the seeded plan before use.
@@ -416,21 +467,72 @@ def main():
              '            return repair_input(INPUT_ROOT, item)\n'
              '        raise error'),
         ])
+        replace_file("src/runner_pool/runtime.py", [
+            ('    if p.returncode:raise RuntimeError("Runner pool signaling Artifact operation failed")',
+             '    if p.returncode:\n'
+             '        _detail=(p.stderr or p.stdout or "").strip().splitlines()\n'
+             '        _msg=_detail[-1][:300] if _detail else f"exit {p.returncode}"\n'
+             '        raise RuntimeError(f"Runner pool signaling Artifact operation failed: {_msg}")'),
+        ])
+        shutil.copy2(ROOT / "frt/wait_retry.cjs", ROOT / ".github/actions/fr-dynamic-crawl/wait_retry.cjs")
+        replace_file(".github/actions/fr-dynamic-crawl/action.yml", [
+            ("runs:\n  using: node20\n",
+             "outputs:\n"
+             "  empty:\n"
+             "    description: Pool already empty\n"
+             "  retry:\n"
+             "    description: Whether to spawn next replacement attempt\n"
+             "runs:\n"
+             "  using: node20\n"),
+        ])
+        replace_file(".github/actions/fr-dynamic-crawl/main.cjs", [
+            ("const {spawn}=require('node:child_process');\n"
+             "const index=process.env.INPUT_INDEX,phase=process.env.INPUT_PHASE;\n"
+             "if (!/^\\d+$/.test(index||'') || !['crawl','db','pool-crawl','pool-db'].includes(phase)) throw Error('Invalid worker inputs');\n"
+             "const coordinator=phase.startsWith('pool-');\n"
+             "const env={...process.env};\n"
+             "if(env.FR_RUNNER_POOL_REPLACEMENT==='1' && !coordinator && !/^[1-9]\\d*$/.test(env.FR_RUNNER_POOL_GENERATION||'')) throw Error('Missing Runner generation');\n"
+             "if (env.FR_QUEUE_BACKEND==='runner' && !coordinator) env.FR_RUNNER_POOL_WORKER=String(phase==='crawl'?Number(index)+1:Number(index));\n"
+             "if (coordinator) env.PYTHONPATH='src'+(env.PYTHONPATH?':'+env.PYTHONPATH:'');\n"
+             "const args=coordinator ? ['-m','runner_pool.service','--phase',phase.slice(5),'--pool',env.FR_RUNNER_POOL_FILE||'data/pool.sqlite'] : phase==='crawl' ? ['src/batch_crawl.py','live','--index',index,'--discovery-file','data/discovery/worker-roster.json.zst'] : ['src/fr_db/db_worker.py','live','--index',index,'--plan','data/frt-input/frt-db-plan.json'];",
+             "const {spawn}=require('node:child_process');\n"
+             "const index=process.env.INPUT_INDEX,phase=process.env.INPUT_PHASE;\n"
+             "if (phase==='wait-retry') { require('./wait_retry.cjs'); return; }\n"
+             "if (!/^\\d+$/.test(index||'') || !['crawl','db','db-precheck','load-pool','pool-crawl','pool-db'].includes(phase)) throw Error('Invalid worker inputs');\n"
+             "const coordinator=phase.startsWith('pool-');\n"
+             "const utility=phase==='load-pool';\n"
+             "const env={...process.env};\n"
+             "if(env.FR_RUNNER_POOL_REPLACEMENT==='1' && !coordinator && !utility && !/^[1-9]\\d*$/.test(env.FR_RUNNER_POOL_GENERATION||'')) throw Error('Missing Runner generation');\n"
+             "if (env.FR_QUEUE_BACKEND==='runner' && !coordinator && !utility) env.FR_RUNNER_POOL_WORKER=String(phase==='crawl'?Number(index)+1:Number(index));\n"
+             "if (coordinator) env.PYTHONPATH='src'+(env.PYTHONPATH?':'+env.PYTHONPATH:'');\n"
+             "if (phase==='db-precheck') env.PYTHONPATH='src:src/fr_db'+(env.PYTHONPATH?':'+env.PYTHONPATH:'');\n"
+             "let args;\n"
+             "if (coordinator) args=['-m','runner_pool.service','--phase',phase.slice(5),'--pool',env.FR_RUNNER_POOL_FILE||'data/pool.sqlite'];\n"
+             "else if (phase==='db-precheck') args=['-m','runner_pool.precheck_db','--plan','data/frt-input/frt-db-plan.json','--index',index];\n"
+             "else if (phase==='load-pool') {\n"
+             "  args=['scripts/load_runner_pool.py','--phase',env.FR_LOAD_POOL_PHASE||'db','--output',env.FR_LOAD_POOL_OUTPUT||'data/pool.sqlite'];\n"
+             "  if (env.FR_LOAD_POOL_WAVE) args.push('--wave',env.FR_LOAD_POOL_WAVE);\n"
+             "  if (env.FR_LOAD_POOL_SOURCE_RUN) args.push('--source-run',env.FR_LOAD_POOL_SOURCE_RUN);\n"
+             "  if (env.FR_LOAD_POOL_KIND) args.push('--kind',env.FR_LOAD_POOL_KIND);\n"
+             "  if (env.FR_LOAD_POOL_OPTIONAL==='1') args.push('--optional');\n"
+             "  if (env.FR_LOAD_POOL_FALLBACK_SOURCE) args.push('--fallback-source',env.FR_LOAD_POOL_FALLBACK_SOURCE);\n"
+             "} else if (phase==='crawl') args=['src/batch_crawl.py','live','--index',index,'--discovery-file','data/discovery/worker-roster.json.zst'];\n"
+             "else args=['src/fr_db/db_worker.py','live','--index',index,'--plan','data/frt-input/frt-db-plan.json'];"),
+        ])
         replace_file(".github/actions/fr-pool-worker/action.yml", [
             ("    - name: 下載歷史 DB Artifact\n"
              "      if: ${{ inputs.phase == 'db' }}\n",
              "    - name: 下載大檔前先確認能直連中央伺服器\n"
              "      if: ${{ inputs.phase == 'db' }}\n"
              "      id: db_precheck\n"
-             "      shell: bash\n"
-             "      env:\n"
-             "        FR_RUNNER_POOL_WORKER: ${{ inputs.index }}\n"
-             "        PYTHONPATH: src:src/fr_db\n"
-             "      run: python -m runner_pool.precheck_db --plan data/frt-input/frt-db-plan.json --index ${{ inputs.index }}\n"
+             "      uses: ./.github/actions/fr-dynamic-crawl\n"
+             "      with:\n"
+             "        phase: db-precheck\n"
+             "        index: ${{ inputs.index }}\n"
              "    - name: 下載歷史 DB Artifact\n"
              "      if: ${{ inputs.phase == 'db' && steps.db_precheck.outputs.empty != 'true' }}\n"),
             ("      if: ${{ !cancelled() && inputs.phase == 'db' && steps.db_history_first.outcome != 'success' }}\n",
-             "      if: ${{ !cancelled() && inputs.phase == 'db' && steps.db_precheck.outputs.empty != 'true' && steps.db_history_first.outcome != 'success' }}\n"),
+             "      if: ${{ !cancelled() && inputs.phase == 'db' && steps.db_precheck.outcome == 'success' && steps.db_precheck.outputs.empty != 'true' && steps.db_history_first.outcome != 'success' }}\n"),
             ("      if: ${{ inputs.phase == 'db' && inputs.has_current_raw == 'true' }}\n",
              "      if: ${{ inputs.phase == 'db' && steps.db_precheck.outputs.empty != 'true' && inputs.has_current_raw == 'true' }}\n"),
             ("      if: ${{ inputs.phase == 'db' && inputs.has_legacy_index == 'true' }}\n",
