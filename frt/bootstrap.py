@@ -226,8 +226,44 @@ def main():
              '    seen, end = observed_time(store.get("last_seen")), observed_time(latest)\n'
              '    return bool(seen and end and end - SCOPED_RETENTION <= seen < end and not store.get("missing_streak"))\n\n'
              'def is_old_store_new_item('),
+            ('        store_full_rows.append((\n'
+             '            store_id, binary_uuid(sid), store.get("name"), store.get("city"),\n'
+             '            store.get("locality"), store.get("latitude"), store.get("longitude"),\n'
+             '            store.get("rating"), store.get("review_count"),\n'
+             '            int(store.get("status") == "active"),\n'
+             '        ))\n'
+             '        quick_store = [\n'
+             '            store_id, store.get("name"), store.get("city"),\n'
+             '            store.get("locality"), store.get("latitude"),\n'
+             '            store.get("longitude"), store.get("rating"),\n'
+             '            store.get("review_count"),\n'
+             '            int(store.get("status") == "active"),',
+             '        store_current = bool(store.get("last_seen") == latest or (getattr(collection, "scoped", False) and _scoped_recent(store, latest)))\n'
+             '        store_active = int(store.get("status") == "active" and store_current)\n'
+             '        store_full_rows.append((\n'
+             '            store_id, binary_uuid(sid), store.get("name"), store.get("city"),\n'
+             '            store.get("locality"), store.get("latitude"), store.get("longitude"),\n'
+             '            store.get("rating"), store.get("review_count"),\n'
+             '            store_active,\n'
+             '        ))\n'
+             '        quick_store = [\n'
+             '            store_id, store.get("name"), store.get("city"),\n'
+             '            store.get("locality"), store.get("latitude"),\n'
+             '            store.get("longitude"), store.get("rating"),\n'
+             '            store.get("review_count"),\n'
+             '            store_active,'),
             ('store.get("last_seen") == latest and item.get("last_seen") == latest',
-             'item.get("last_seen") == store.get("last_seen") and (store.get("last_seen") == latest or (getattr(collection, "scoped", False) and _scoped_recent(store, latest)))'),
+             'store_current and item.get("last_seen") == store.get("last_seen")'),
+            ('            searchable = (store.get("status") == "active"\n'
+             '                          and item.get("status") == "active" and effective > 0\n'
+             '                          and int(store.get("is_open") or 0) == 1\n'
+             '                          and int(item.get("is_open") or 0) == 1)',
+             '            searchable = (store_active == 1\n'
+             '                          and item.get("status") == "active"\n'
+             '                          and item.get("last_seen") == store.get("last_seen")\n'
+             '                          and effective > 0\n'
+             '                          and int(store.get("is_open") or 0) == 1\n'
+             '                          and int(item.get("is_open") or 0) == 1)'),
             ('stock = json.loads(item.get("catalog_web") or "{}")',
              'stock = item.get("catalog_web") or {}\n            if isinstance(stock, str): stock = json.loads(stock)'),
         ])

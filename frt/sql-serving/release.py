@@ -156,6 +156,10 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
                 "stores": summary["stores"],
                 "products": summary["products"],
                 "cells": summary["cells"],
+                "cell_bytes": summary["cell_bytes"],
+                "link_bytes": summary.get("link_bytes", 0),
+                "hist_bytes": summary["hist_bytes"],
+                "max_file_bytes": summary.get("max_file_bytes", 0),
                 "total_bytes": summary["total_bytes"],
                 "source_bytes": summary["source_bytes"],
             }, ensure_ascii=False, indent=2),
@@ -164,7 +168,9 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
         print("FRT_STATIC_RELEASE_READY=" + json.dumps(meta, ensure_ascii=False), flush=True)
         print(
             f"【靜態分片產出完成】批次 {batch}；{summary['stores']:,} 家店、{summary['products']:,} 筆商品、"
-            f"{summary['cells']:,} 格，分片總計 {summary['total_bytes'] / 1048576:,.2f} MiB。",
+            f"{summary['cells']:,} 格，分片總計 {summary['total_bytes'] / 1048576:,.2f} MiB"
+            f"（Cell {summary['cell_bytes'] / 1048576:,.2f} / Links {summary.get('link_bytes', 0) / 1048576:,.2f} / "
+            f"Hist {summary['hist_bytes'] / 1048576:,.2f} / 最大單檔 {summary.get('max_file_bytes', 0) / 1048576:,.2f} MiB）。",
             flush=True,
         )
     finally:

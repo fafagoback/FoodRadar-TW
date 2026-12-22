@@ -12,11 +12,13 @@ function dataUrl(rel) {
 const collator = new Intl.Collator("zh-Hant-TW", { numeric: true, sensitivity: "base" });
 let manifestPromise = null;
 const cellCache = new Map();
+const linkCache = new Map();
 const histCache = new Map();
 
 export function resetGeneration() {
   manifestPromise = null;
   cellCache.clear();
+  linkCache.clear();
   histCache.clear();
 }
 
@@ -32,16 +34,85 @@ function kmDistance(a, b, c, d) {
   return 12742 * Math.asin(Math.min(1.0, Math.sqrt(v)));
 }
 
-async function fetchGzJson(url) {
+async function fetchGzBytes(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
   if (!res.ok) throw Error(`Static shard HTTP ${res.status}: ${url}`);
   const buf = await res.arrayBuffer();
   const bytes = new Uint8Array(buf);
   if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
     const decompressed = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
-    return new Response(decompressed).json();
+    return new Uint8Array(await new Response(decompressed).arrayBuffer());
   }
+  return bytes;
+}
+
+async function fetchGzJson(url) {
+  const bytes = await fetchGzBytes(url);
   return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function bytesToUuid(bytes, offset) {
+  let hex = "";
+  for (let i = 0; i < 16; i++) hex += bytes[offset + i].toString(16).padStart(2, "0");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function decodeLinkBlock(bytes) {
+  if (bytes.length < 5 || bytes[0] !== 0x46 || bytes[1] !== 0x52 || bytes[2] !== 0x54 || bytes[3] !== 0x4c || bytes[4] !== 1) {
+    throw Error("Invalid FRTL link block header");
+  }
+  let pos = 5;
+  const readVarint = () => {
+    let result = 0, shift = 0;
+    while (pos < bytes.length) {
+      const b = bytes[pos++];
+      result += (b & 0x7f) * (2 ** shift);
+      if (!(b & 0x80)) return result;
+      shift += 7;
+    }
+    throw Error("Truncated varint in FRTL link block");
+  };
+  const uuidCount = readVarint();
+  const uuidBase = pos;
+  pos += uuidCount * 16;
+  const uuidStrs = new Array(uuidCount);
+  const getUuid = (idx) => {
+    if (idx < 0 || idx >= uuidCount) return null;
+    let s = uuidStrs[idx];
+    if (s === undefined) {
+      s = bytesToUuid(bytes, uuidBase + idx * 16);
+      uuidStrs[idx] = s;
+    }
+    return s;
+  };
+  const storeCount = readVarint();
+  const stores = new Map();
+  for (let si = 0; si < storeCount; si++) {
+    const sid = readVarint();
+    const entryCount = readVarint();
+    const entries = new Map();
+    let ord0 = 0;
+    for (let ei = 0; ei < entryCount; ei++) {
+      ord0 += readVarint();
+      const secIdx = readVarint();
+      const subIdx = readVarint();
+      const itemOffset = pos;
+      pos += 16;
+      entries.set(ord0, [itemOffset, secIdx, subIdx]);
+    }
+    stores.set(sid, entries);
+  }
+  return { bytes, getUuid, stores };
+}
+
+function lookupBlockLink(block, sid, ord0) {
+  const rec = block?.stores?.get(sid)?.get(ord0);
+  if (!rec) return null;
+  const itemUuid = bytesToUuid(block.bytes, rec[0]);
+  const sectionUuid = block.getUuid(rec[1]);
+  const subsectionUuid = block.getUuid(rec[2]);
+  if (!itemUuid || !sectionUuid || !subsectionUuid) return null;
+  return { itemUuid, sectionUuid, subsectionUuid };
 }
 
 async function getManifest() {
@@ -66,6 +137,14 @@ async function getManifest() {
         m._sevenDays = [];
       }
       m._catNorms = (m.categories || []).map(normText);
+      m._leafMeta = new Map();
+      for (const [ck, info] of Object.entries(m.cells || {})) {
+        if (Array.isArray(info?.sub)) {
+          for (const leaf of info.sub) m._leafMeta.set(leaf.k, leaf);
+        } else if (info) {
+          m._leafMeta.set(ck, info);
+        }
+      }
       return m;
     })().catch(err => {
       manifestPromise = null;
@@ -75,11 +154,58 @@ async function getManifest() {
   return manifestPromise;
 }
 
+function mergeCellParts(parts) {
+  const names = [];
+  const descs = [];
+  const stores = [];
+  const seenStore = new Set();
+  const items = {};
+  for (const part of parts) {
+    const nameOff = names.length;
+    const descOff = descs.length;
+    if (part.names) for (const n of part.names) names.push(n);
+    if (part.descs) for (const d of part.descs) descs.push(d);
+    if (part.stores) {
+      for (const st of part.stores) {
+        if (!seenStore.has(st[0])) {
+          seenStore.add(st[0]);
+          stores.push(st);
+        }
+      }
+    }
+    if (part.items) {
+      for (const [sidStr, list] of Object.entries(part.items)) {
+        const dest = items[sidStr] || (items[sidStr] = []);
+        for (const it of list) {
+          if (nameOff || descOff) {
+            const copy = it.slice();
+            copy[1] += nameOff;
+            if (copy[10] >= 0) copy[10] += descOff;
+            dest.push(copy);
+          } else {
+            dest.push(it);
+          }
+        }
+      }
+    }
+  }
+  return { names, descs, stores, items };
+}
+
 function loadCell(m, ck) {
-  if (!m.cells[ck]) return Promise.resolve(null);
+  const meta = m._leafMeta?.get(ck) || m.cells?.[ck];
+  if (!meta) return Promise.resolve(null);
   const fullKey = m.generation + ":" + ck;
   if (!cellCache.has(fullKey)) {
-    const p = fetchGzJson(dataUrl(`data/${m.generation}/cells/${ck}.json.gz`)).then(cell => {
+    const parts = meta.parts || 1;
+    const req = parts > 1
+      ? Promise.all(
+          Array.from({ length: parts }, (_, i) =>
+            fetchGzJson(dataUrl(`data/${m.generation}/cells/${ck}_p${i}.json.gz`))
+          )
+        ).then(mergeCellParts)
+      : fetchGzJson(dataUrl(`data/${m.generation}/cells/${ck}.json.gz`));
+    const p = req.then(cell => {
       cell._nameNorms = (cell.names || []).map(normText);
       cell._storeMap = new Map(cell.stores.map(s => [s[0], s]));
       return cell;
@@ -92,11 +218,59 @@ function loadCell(m, ck) {
   return cellCache.get(fullKey);
 }
 
+function loadLinkBlock(m, blockIdx) {
+  const fullKey = `${m.generation}:l:${blockIdx}`;
+  if (!linkCache.has(fullKey)) {
+    const pad = String(blockIdx).padStart(3, "0");
+    const p = fetchGzBytes(dataUrl(`data/${m.generation}/links/${pad}.bin.gz`))
+      .then(decodeLinkBlock)
+      .catch(e => {
+        linkCache.delete(fullKey);
+        throw e;
+      });
+    linkCache.set(fullKey, p);
+  }
+  return linkCache.get(fullKey);
+}
+
+async function loadLinksForStores(m, sids) {
+  const blocks = new Map();
+  const map = m.store_link_block;
+  if (!map) return blocks;
+  const needed = new Set();
+  for (const sid of sids) {
+    const bi = map[String(sid)];
+    if (bi != null) needed.add(bi);
+  }
+  if (!needed.size) return blocks;
+  const arr = [...needed];
+  const loaded = await Promise.all(arr.map(bi => loadLinkBlock(m, bi).catch(() => null)));
+  for (let i = 0; i < arr.length; i++) {
+    if (loaded[i]) blocks.set(arr[i], loaded[i]);
+  }
+  return blocks;
+}
+
+function resolveStoreItemLink(m, linkBlocks, sid, ord0, legacyLinkInfo) {
+  if (legacyLinkInfo) return legacyLinkInfo;
+  const bi = m.store_link_block?.[String(sid)];
+  if (bi == null) return null;
+  return lookupBlockLink(linkBlocks?.get(bi), sid, ord0);
+}
+
 function loadHistBucket(m, bucket) {
   const fullKey = `${m.generation}:h:${bucket}`;
   if (!histCache.has(fullKey)) {
     const pad = String(bucket).padStart(3, "0");
-    const p = fetchGzJson(dataUrl(`data/${m.generation}/hist/${pad}.json.gz`)).catch(e => {
+    const parts = m.hist_parts?.[String(bucket)] || 1;
+    const req = parts > 1
+      ? Promise.all(
+          Array.from({ length: parts }, (_, i) =>
+            fetchGzJson(dataUrl(`data/${m.generation}/hist/${pad}_p${i}.json.gz`))
+          )
+        ).then(chunks => Object.assign({}, ...chunks))
+      : fetchGzJson(dataUrl(`data/${m.generation}/hist/${pad}.json.gz`));
+    const p = req.catch(e => {
       histCache.delete(fullKey);
       throw e;
     });
@@ -128,14 +302,27 @@ async function resolveScope(m, loc) {
   const g = m.grid_deg;
   const dLat = r / 110.0;
   const dLon = r / (111.32 * Math.max(0.1, Math.cos((a * Math.PI) / 180)));
-  const rMin = Math.floor((a - dLat) / g), rMax = Math.floor((a + dLat) / g);
-  const cMin = Math.floor((b - dLon) / g), cMax = Math.floor((b + dLon) / g);
+  const latMin = a - dLat, latMax = a + dLat;
+  const lonMin = b - dLon, lonMax = b + dLon;
+  const rMin = Math.floor(latMin / g), rMax = Math.floor(latMax / g);
+  const cMin = Math.floor(lonMin / g), cMax = Math.floor(lonMax / g);
 
   const cellKeys = new Set();
   for (let ri = rMin; ri <= rMax; ri++) {
     for (let ci = cMin; ci <= cMax; ci++) {
       const ck = `${ri}_${ci}`;
-      if (m.cells[ck]) cellKeys.add(ck);
+      const info = m.cells[ck];
+      if (!info) continue;
+      if (Array.isArray(info.sub)) {
+        for (const leaf of info.sub) {
+          const [lLat0, lLat1, lLon0, lLon1] = leaf.b;
+          if (lLat1 >= latMin && lLat0 <= latMax && lLon1 >= lonMin && lLon0 <= lonMax) {
+            cellKeys.add(leaf.k);
+          }
+        }
+      } else {
+        cellKeys.add(ck);
+      }
     }
   }
 
@@ -197,15 +384,21 @@ function b64ToUuid(b64) {
 }
 
 function buildItemOrderUrl(baseUrl, storeUuid, cell, linkInfo) {
-  if (!baseUrl || !storeUuid || !Array.isArray(linkInfo) || linkInfo.length < 3) return baseUrl || "";
+  if (!baseUrl || !storeUuid || !linkInfo) return baseUrl || "";
   if (!/^https:\/\/(?:www\.)?ubereats\.com\/(?:[^/]+\/)?store\//i.test(baseUrl) || /[?&]mod=quickView(?:&|$)/i.test(baseUrl)) {
     return baseUrl;
   }
-  const uuids = cell?.uuids;
-  if (!Array.isArray(uuids)) return baseUrl;
-  const itemUuid = b64ToUuid(linkInfo[0]);
-  const sectionUuid = uuids[linkInfo[1]];
-  const subsectionUuid = uuids[linkInfo[2]];
+  let itemUuid, sectionUuid, subsectionUuid;
+  if (Array.isArray(linkInfo)) {
+    if (linkInfo.length < 3 || !Array.isArray(cell?.uuids)) return baseUrl;
+    itemUuid = b64ToUuid(linkInfo[0]);
+    sectionUuid = cell.uuids[linkInfo[1]];
+    subsectionUuid = cell.uuids[linkInfo[2]];
+  } else {
+    itemUuid = linkInfo.itemUuid;
+    sectionUuid = linkInfo.sectionUuid;
+    subsectionUuid = linkInfo.subsectionUuid;
+  }
   if (!itemUuid || !sectionUuid || !subsectionUuid) return baseUrl;
   const modctx = JSON.stringify({
     storeUuid,
@@ -218,12 +411,12 @@ function buildItemOrderUrl(baseUrl, storeUuid, cell, linkInfo) {
   return `${baseUrl}${sep}mod=quickView&modctx=${encodeURIComponent(modctx)}&ps=1`;
 }
 
-function buildProductCard(m, st, cell, it, outside, dist) {
+function buildProductCard(m, st, cell, it, outside, dist, linkBlocks = null) {
   const [
     ord0, nameIdx, catId, priceId, flags, discPct, savAmt, _verPct, seenId, firstId, descIdx,
     price0, mqPrice, mqEff, eff, qty, mqQty, ptype, mqPtype, uOv, firstTsId, lastTsId,
     bf, evId, ref0, sdRef, sdPct, sdAmt, vdPctRaw, dispOrigCents, npromoId, availId, clabelId,
-    smFirst, smLast, smActive, dealInfo, linkInfo
+    smFirst, smLast, smActive, dealInfo, legacyLinkInfo
   ] = it;
 
   const sid = st[0], suid = st[1];
@@ -257,6 +450,7 @@ function buildProductCard(m, st, cell, it, outside, dist) {
   }
 
   const desc0 = descIdx === -1 ? null : descIdx === -2 ? "" : (cell.descs[descIdx] ?? "");
+  const resolvedLink = resolveStoreItemLink(m, linkBlocks, sid, ord0, legacyLinkInfo);
   const card = {
     product_id: puid, product_uuid: puid, store_id: suid, store_uuid: suid,
     store_name: st[2], product_name: cell.names[nameIdx] || "", category_name: m.categories[catId] || "",
@@ -269,7 +463,7 @@ function buildProductCard(m, st, cell, it, outside, dist) {
     eff_price: verified || null, effective_price: verified || null,
     verified_discount_pct: native ? (vdPct || 0) : 0,
     price_evidence_status: ev,
-    order_action_url: buildItemOrderUrl(uOv || st[23], suid, cell, linkInfo),
+    order_action_url: buildItemOrderUrl(uOv || st[23], suid, cell, resolvedLink),
     rating_value: st[7], review_count: st[8], locality: st[4], street_address: st[22], city: st[3],
     latitude: st[5], longitude: st[6],
     crawled_time: last0 || storeLast || null, first_seen: first0, listing_started_at: first0,
@@ -301,17 +495,18 @@ function buildProductCard(m, st, cell, it, outside, dist) {
   return card;
 }
 
-function buildDealCard(m, st, cell, it, outside, dist) {
+function buildDealCard(m, st, cell, it, outside, dist, linkBlocks = null) {
   const dealInfo = it[36];
-  if (!dealInfo) return buildProductCard(m, st, cell, it, outside, dist);
+  if (!dealInfo) return buildProductCard(m, st, cell, it, outside, dist, linkBlocks);
   const [ord0, nameIdx, catId, _priceId, _flags, discPct, savAmt, _verPct, _seenId, firstId] = it;
   const sid = st[0], suid = st[1], puid = `${sid}:${ord0}`;
+  const resolvedLink = resolveStoreItemLink(m, linkBlocks, sid, ord0, it[37]);
   return {
     product_id: puid, product_uuid: puid, store_id: suid, store_uuid: suid,
     store_name: st[2], product_name: cell.names[nameIdx] || "", category_name: m.categories[catId] || "",
     city: st[3], locality: st[4], street_address: st[22], latitude: st[5], longitude: st[6],
     original_price: dealInfo[1], current_price: dealInfo[2], price: dealInfo[3],
-    order_action_url: buildItemOrderUrl(dealInfo[4] || st[23], suid, cell, it[37]), crawled_time: dealInfo[5] || tok(m, "ts", it[21]) || null,
+    order_action_url: buildItemOrderUrl(dealInfo[4] || st[23], suid, cell, resolvedLink), crawled_time: dealInfo[5] || tok(m, "ts", it[21]) || null,
     quantity: dealInfo[6] || 1,
     first_seen: tok(m, "ts", firstId) || "",
     discount_pct: discPct, savings_amount: savAmt,
@@ -613,16 +808,26 @@ async function runProductSearch(opts = {}) {
   const page = Math.max(1, Number(opts.page) || 1);
   const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 50));
   const start = (page - 1) * pageSize;
-  const rows = list.slice(start, start + pageSize).map((c, idx) => {
+  const pageSlice = list.slice(start, start + pageSize);
+  const neededSids = new Set();
+  for (const c of pageSlice) {
+    neededSids.add(c.st[0]);
+    if (c._members) {
+      const limit = opts.expandGroup ? c._members.length : 3;
+      for (const x of c._members.slice(0, limit)) neededSids.add(x.st[0]);
+    }
+  }
+  const linkBlocks = await loadLinksForStores(m, neededSids);
+  const rows = pageSlice.map((c, idx) => {
     const card = kind === "discounts"
-      ? buildDealCard(m, c.st, c.cell, c.it, c.outside, c.dist)
-      : buildProductCard(m, c.st, c.cell, c.it, c.outside, c.dist);
+      ? buildDealCard(m, c.st, c.cell, c.it, c.outside, c.dist, linkBlocks)
+      : buildProductCard(m, c.st, c.cell, c.it, c.outside, c.dist, linkBlocks);
     if (c._members) {
       const limit = opts.expandGroup ? c._members.length : 3;
       card.group_count = c._members.length;
       card.group_store_names = c._members.map(x => x.st[2]);
       card.group_members = c._members.slice(0, limit).map(x => {
-        const mc = buildDealCard(m, x.st, x.cell, x.it, x.outside, x.dist);
+        const mc = buildDealCard(m, x.st, x.cell, x.it, x.outside, x.dist, linkBlocks);
         return {
           store_name: mc.store_name, store_uuid: mc.store_uuid, product_uuid: mc.product_uuid,
           city: mc.city, locality: mc.locality, street_address: mc.street_address,
@@ -676,14 +881,14 @@ export async function packedCurrentProduct(storeUuid, productUuid) {
   if (!sid) return null;
   const ck = m.store_cell[String(sid)];
   if (!ck) return null;
-  const cell = await loadCell(m, ck);
+  const [cell, linkBlocks] = await Promise.all([loadCell(m, ck), loadLinksForStores(m, [sid])]);
   const st = cell?._storeMap?.get(sid);
   const items = cell?.items?.[String(sid)];
   if (!st || !items) return null;
   const ord0 = match ? Number(match[2]) : -1;
   const it = items.find(x => x[0] === ord0);
   if (!it) return null;
-  return buildProductCard(m, st, cell, it, false, null);
+  return buildProductCard(m, st, cell, it, false, null, linkBlocks);
 }
 
 export async function packedHistory(storeUuid, productUuid) {

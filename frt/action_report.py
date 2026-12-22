@@ -89,8 +89,15 @@ def main(stage):
             ("有效商品數", count(report.get("products"))),
             ("地理分片格數", count(report.get("cells"))),
             ("靜態分片總大小", size(report.get("total_bytes"))),
-            ("正式發布憑證", "已產生" if published else "未取得"),
         ])
+        if "cell_bytes" in report:
+            rows.extend([
+                ("地理分片（Cells）", size(report.get("cell_bytes"))),
+                ("商品連結（Links）", size(report.get("link_bytes"))),
+                ("價格歷史（Hist）", size(report.get("hist_bytes"))),
+                ("單檔最大體積", size(report.get("max_file_bytes"))),
+            ])
+        rows.append(("正式發布憑證", "已產生" if published else "未取得"))
     elif stage == "pages":
         v = read("dist-cf/version.json")
         rows.extend([
