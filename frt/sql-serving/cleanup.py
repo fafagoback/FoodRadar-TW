@@ -3,6 +3,7 @@ import argparse, json, os, re, sys, time, urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from huggingface_hub import HfApi, CommitOperationDelete, hf_hub_download
+from huggingface_hub.hf_api import RepoFile
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
@@ -114,7 +115,7 @@ def cleanup(apply=False, db_only=False):
         raise ValueError("State not ready for cf-static cleanup")
     tree = [
         x for x in api.list_repo_tree(REPO, repo_type="dataset", revision=rev, recursive=True)
-        if getattr(x, "path", "") and getattr(x, "type", None) != "directory"
+        if isinstance(x, RepoFile) and getattr(x, "path", "")
     ]
     sizes = {getattr(x, "path", ""): int(getattr(x, "size", 0) or 0) for x in tree}
     paths = set(sizes)
