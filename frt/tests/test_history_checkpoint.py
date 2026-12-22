@@ -2,9 +2,7 @@
 import json,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-ROOT=Path(__file__).resolve().parents[2]
-sys.path[:0]=[str(ROOT/p) for p in ("frt/sql-serving","frt/cf-static","frt/tests","src","src/fr_db")]
-from test_helpers import fixture,merge_verified
+from test_direct_db16 import fixture,merge_verified
 import history_checkpoint as h
 import state_recovery as r
 
@@ -12,9 +10,9 @@ class HistoryCheckpointTests(unittest.TestCase):
     def test_real_verified_state_saved_before_sql(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
-            artifacts,registry,plan,_=fixture(root)
+            plan,registry=fixture(root/"artifacts")
             verified=root/"verified"
-            merge_verified(artifacts,registry,verified,plan,workers=2)
+            merge_verified(root/"artifacts",registry,verified,plan,workers=2)
             files={}
             class API:
                 def repo_info(self,**kwargs):return type("Info",(),{"sha":str(len(files))})()
@@ -41,9 +39,9 @@ class HistoryCheckpointTests(unittest.TestCase):
     def test_rebuild_db_reuses_committed_state(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
-            artifacts,registry,plan,_=fixture(root)
+            plan,registry=fixture(root/"artifacts")
             verified=root/"verified"
-            merge_verified(artifacts,registry,verified,plan,workers=2)
+            merge_verified(root/"artifacts",registry,verified,plan,workers=2)
             prior={
                 "format":"frt-incremental-state-v1",
                 "batch_id":plan["batch_id"],
@@ -74,6 +72,6 @@ class HistoryCheckpointTests(unittest.TestCase):
                 self.assertEqual(receipt,prior)
                 self.assertEqual(uploads,[])
                 # A normal crawl with selected_batches must still reject same-batch checksum mismatch.
-                with self.assertRaisesRegex(ValueError,"Conflicting historical State|Same-batch State checksum mismatch"):
+                with self.assertRaisesRegex(ValueError,"Same-batch State checksum mismatch"):
                     h.persist(verified,{**plan,"previous":prior},api)
 if __name__=="__main__":unittest.main()

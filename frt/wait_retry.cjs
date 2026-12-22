@@ -53,16 +53,10 @@ function coordinatorCompleted(coordinator) {
     const attempt = process.env.GITHUB_RUN_ATTEMPT || '1';
     const out = execFileSync(
       'gh',
-      [
-        'api',
-        '--paginate',
-        `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`,
-        '--jq',
-        `[.jobs[] | select(.name | startswith("${coordinator}")) | .status] | if length > 0 and all(. == "completed") then "completed" else "active" end`
-      ],
+      ['api', '--paginate', `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`, '--jq', `.jobs[] | select(.name == "${coordinator}") | .status`],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 }
     ).trim();
-    return out === 'completed';
+    return out.split(/\r?\n/).includes('completed');
   } catch {
     return false;
   }

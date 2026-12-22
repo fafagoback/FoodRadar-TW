@@ -32,10 +32,10 @@ for(const [whole,attrs,name] of matches){
  }).trim();
  html=html.replace(whole,svg);
 }
-const lucideTag=/<script defer src="https:\/\/unpkg\.com\/lucide@latest"><\/script>\s*/;
+await mkdir(path.join(dir,'vendor'),{recursive:true});
+await copyFile(path.resolve('node_modules/lucide/dist/umd/lucide.min.js'),path.join(dir,'vendor/lucide.min.js'));
+const lucideTag=/<script defer src="https:\/\/unpkg\.com\/lucide@latest"><\/script>/;
 if(!lucideTag.test(html))throw Error('Lucide CDN script tag not found');
-html=html.replace(lucideTag,'');
-const chartTag=/<script defer src="https:\/\/cdn\.jsdelivr\.net\/npm\/chart\.js"><\/script>\s*/;
-if(chartTag.test(html))html=html.replace(chartTag,'');
+html=html.replace(lucideTag,'<script defer src="vendor/lucide.min.js"></script>');
 await writeFile(htmlPath,html);
-console.log('Compiled utility CSS and '+matches.length+' fixed icons (removed runtime lucide and eager Chart.js)');
+console.log('Compiled utility CSS and '+matches.length+' fixed icons');

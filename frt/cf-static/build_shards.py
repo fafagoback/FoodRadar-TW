@@ -1,43 +1,18 @@
-"""Build Cloudflare Pages static geo-grid shards directly from verified DB16 State.
+"""Build Cloudflare Pages static geo-grid shards directly from DB16 native rows + projection.
 
-Zero Supabase, zero SQLite, zero V10/CJK/sql_native_codec round-trip.
-Reads precomputed per-store frt-shard-prep-v1 frames produced by the 15 DB workers
-and builds immutable, gzip-compressed geo cells, binary FRTL item-link blocks, and
-lossless price history buckets in parallel across DB16 CPU cores.
+Zero Supabase, zero Postgres spool, zero hex/adaptive round-trips.
+Produces immutable, gzip-compressed geo cells and lossless price history buckets
+ready for Cloudflare Pages (`wrangler pages deploy`) and GitHub Pages.
 """
-import argparse
-import gzip
-import hashlib
-import json
-import math
-import os
-import subprocess
-import sys
-import tempfile
-import time
-import uuid
-from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor
+import argparse, base64, gzip, hashlib, json, math, sys, urllib.parse, uuid
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import msgpack
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "src/fr_db"), str(ROOT / "frt/sql-serving"), str(ROOT / "frt/cf-static")]
-
-try:
-    import orjson as _orjson
-
-    def _json_bytes(obj):
-        return _orjson.dumps(obj, option=_orjson.OPT_NON_STR_KEYS)
-
-    def _json_loads(raw):
-        return _orjson.loads(raw)
-except ImportError:
-    def _json_bytes(obj):
-        return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-    def _json_loads(raw):
-        return json.loads(raw)
-
+sys.path.insert(0, str(ROOT / "frt/sql-serving"))
+from sql_native_codec import decode as native_decode
 
 GRID_DEG = 0.04
 HIST_BUCKETS = 256
@@ -45,11 +20,30 @@ HIST_BUCKETS = 256
 MAX_FILE_BYTES = 25 * 1024 * 1024
 LINK_BLOCK_TARGET_BYTES = 1_500_000
 MAX_QUAD_DEPTH = 3
-GZIP_LEVEL = 6
 
 
 def cell_key(lat, lon):
     return f"{math.floor(lat / GRID_DEG)}_{math.floor(lon / GRID_DEG)}"
+
+
+def _b64_to_uuid_bytes(b64):
+    if not isinstance(b64, str) or not b64:
+        return None
+    pad = "=" * ((4 - (len(b64) % 4)) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(b64 + pad)
+    except Exception:
+        return None
+    return raw if len(raw) == 16 else None
+
+
+def _str_to_uuid_bytes(u):
+    if not isinstance(u, str) or not u:
+        return None
+    try:
+        return uuid.UUID(u).bytes
+    except ValueError:
+        return None
 
 
 def _put_varint(buf, value):
@@ -107,12 +101,112 @@ def encode_link_block(stores_entries):
     return bytes(buf)
 
 
+def jsonlines(path):
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                yield json.loads(line)
+
+
+def read_bin_table(native_dir, table, manifest):
+    spec = manifest["tables"][table]
+    key_col = "id" if table in ("shop_chunks", "history_chunks", "uuid_chunks") else "key"
+    h = hashlib.sha256()
+    offset = 0
+    rows = []
+    with (native_dir / f"{table}.jsonl").open(encoding="utf-8") as f, (native_dir / f"{table}.bin").open("rb") as blob:
+        for line in f:
+            d = json.loads(line)
+            start, size = d["payload"]
+            if type(start) is not int or type(size) is not int or start != offset or size <= 0:
+                raise ValueError(f"Invalid binary payload range in {table}")
+            raw = blob.read(size)
+            if len(raw) != size:
+                raise ValueError(f"Truncated binary payload in {table}")
+            offset += size
+            h.update(raw)
+            rows.append((d[key_col], raw))
+        if blob.read(1) or offset != spec["payload_bytes"] or h.hexdigest() != spec["payload_sha256"]:
+            raise ValueError(f"Binary payload checksum mismatch in {table}")
+    return rows
+
+
+def unpack_mp(raw):
+    return msgpack.unpackb(raw, raw=False, strict_map_key=False)
+
+
+def expand_store_url(rem, name, uuid_bytes):
+    prefix = "https://www.ubereats.com/tw/store/"
+    if isinstance(rem, list):
+        v = rem[0]
+        return None if v is None else "" if v == "" else v[1:] if v.startswith("!") else prefix + v
+    slug = urllib.parse.quote((name or "") if rem is None else rem, safe="~!*'()")
+    return prefix + slug + "/" + base64.urlsafe_b64encode(uuid_bytes).decode("ascii").rstrip("=")
+
+
+def unpack_col(c, n):
+    k, v = c
+    if k == 0:
+        return v
+    if k == 1:
+        return [v] * n
+    if k == 3:
+        b = v
+        return [(b[i >> 3] >> (i & 7)) & 1 for i in range(n)]
+    if k == 5:
+        return list(v)
+    if k == 6:
+        d, idx, vals = v
+        out = [d] * n
+        for i, x in zip(idx, vals):
+            out[i] = x
+        return out
+    raise ValueError(f"Unsupported native col kind {k}")
+
+
+def decompact_float(v):
+    if v is None:
+        return None
+    if isinstance(v, list):
+        return float(v[0])
+    return float(v) if v >= 0 else -float(v) / 100.0
+
+
+def decompact_cents(v):
+    if v is None:
+        return None
+    if isinstance(v, list):
+        return int(math.floor(float(v[0]) * 100.0 + 0.5))
+    return int(round(float(v) * 100.0)) if v >= 0 else int(-v)
+
+
+def num_dec(v):
+    if v is None:
+        return None
+    if isinstance(v, list):
+        return float(v[0])
+    return float(v) / 100.0
+
+
+def short_url(v, store_url):
+    if v is None:
+        return store_url
+    if isinstance(v, list):
+        return None
+    if v == "":
+        return ""
+    if v.startswith("!"):
+        return v[1:]
+    return "https://www.ubereats.com/tw/store/" + v
+
+
 def compress_gz_json(obj):
-    return gzip.compress(_json_bytes(obj), compresslevel=GZIP_LEVEL, mtime=0)
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return gzip.compress(raw, compresslevel=9, mtime=0)
 
 
 def write_gz_bytes(path, raw):
-    gz = gzip.compress(raw, compresslevel=GZIP_LEVEL, mtime=0)
+    gz = gzip.compress(raw, compresslevel=9, mtime=0)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gz)
     return len(gz)
@@ -181,6 +275,7 @@ def _bisect_cell_chunks(parent_names, parent_descs, store_records, max_file_byte
             _bisect_cell_chunks(parent_names, parent_descs, store_records[:mid], max_file_bytes)
             + _bisect_cell_chunks(parent_names, parent_descs, store_records[mid:], max_file_bytes)
         )
+    # Pathological single store exceeding max_file_bytes: split its items list across parts.
     sid, lat, lon, st_row, items = store_records[0]
     if len(items) <= 1:
         raise ValueError(f"Single item in store {sid} exceeds max_file_bytes ({len(gz)} >= {max_file_bytes})")
@@ -253,6 +348,7 @@ def _split_cell_recursive(cells_dir, key, lat0, lat1, lon0, lon1, parent_names, 
                 updates.update(sub_updates)
             return leaves, updates
 
+    # All stores fell into one quadrant or reached max quadtree depth -> multi-part split.
     mp_meta = _write_cell_multiparts(cells_dir, key, parent_names, parent_descs, store_records, max_file_bytes)
     leaf = {
         "k": key,
@@ -293,6 +389,7 @@ def write_cell_shard(cells_dir, ck, local_names, local_descs, cell_store_arr, ce
         local_names, local_descs, store_records, max_file_bytes, depth=0,
     )
     if len(leaves) == 1 and leaves[0]["k"] == ck:
+        # Did not quadtree-subdivide (fell back directly to multi-part on ck)
         meta = {
             "stores": len(cell_store_arr),
             "products": total_products,
@@ -331,327 +428,173 @@ def write_hist_bucket(hist_dir, bi, bdata, max_file_bytes):
         return bi, len(gz), 1
     items_sorted = sorted(bdata.items(), key=lambda kv: int(kv[0]))
     chunks = _bisect_hist_chunks(items_sorted, max_file_bytes)
-    total = 0
-    for pi, chunk in enumerate(chunks):
-        (hist_dir / f"{bi:03d}_p{pi}.json.gz").write_bytes(chunk)
-        total += len(chunk)
-    return bi, total, len(chunks)
+    total_bytes = 0
+    for pi, chunk_gz in enumerate(chunks):
+        (hist_dir / f"{bi:03d}_p{pi}.json.gz").write_bytes(chunk_gz)
+        total_bytes += len(chunk_gz)
+    return bi, total_bytes, len(chunks)
 
 
-# ---------------------------------------------------------------------------
-# Parallel worker state for ProcessPoolExecutor (zero IPC of large payloads)
-# ---------------------------------------------------------------------------
-_W = {}
+def build_from_native(native_dir, proj_dir, out_dir, *, max_file_bytes=MAX_FILE_BYTES):
+    with ThreadPoolExecutor(max_workers=4) as writers:
+        return _build(native_dir, proj_dir, out_dir, writers, max_file_bytes=max_file_bytes)
 
 
-def _init_worker(state_dir_str, plan, globals_ctx):
-    from direct_state import StateCollection
-    _W["state"] = StateCollection(Path(state_dir_str), plan)
-    _W["ctx"] = globals_ctx
-
-
-def _remap_opt(idx, local_list, global_map):
-    return idx if idx < 0 else global_map[local_list[idx]]
-
-
-def _build_cell_worker(task):
-    ck, entries = task
-    state = _W["state"]
-    ctx = _W["ctx"]
-    cells_dir = Path(ctx["cells_dir"])
-    max_file_bytes = ctx["max_file_bytes"]
-    cat_map = ctx["cat_map"]
-    price_map = ctx["price_map"]
-    ts_map = ctx["ts_map"]
-    ev_map = ctx["ev_map"]
-    npromo_map = ctx["npromo_map"]
-    avail_map = ctx["avail_map"]
-    clabel_map = ctx["clabel_map"]
-    store_search = ctx["store_search"]
-
-    local_names = []
-    local_name_map = {}
-    local_descs = []
-    local_desc_map = {}
-
-    def intern_name(text):
-        idx = local_name_map.get(text)
-        if idx is None:
-            idx = len(local_names)
-            local_name_map[text] = idx
-            local_names.append(text)
-        return idx
-
-    def intern_desc(text):
-        idx = local_desc_map.get(text)
-        if idx is None:
-            idx = len(local_descs)
-            local_desc_map[text] = idx
-            local_descs.append(text)
-        return idx
-
-    cell_store_arr = []
-    cell_items = {}
-    cell_links = []
-    cell_products = 0
-
-    for sid, uuid_str in entries:
-        prep = state.shard_prep(uuid_str)
-        st = prep["store"]
-        name_rank, search_norm = store_search[str(sid)]
-        sm_ts = prep["ts"]
-        h_first = _remap_opt(st["h_first"], sm_ts, ts_map)
-        h_last = _remap_opt(st["h_last"], sm_ts, ts_map)
-        summ = st["summary"]
-        cell_store_arr.append([
-            sid, uuid_str, st["name"], st["city"], st["locality"],
-            st["lat"], st["lon"], st["rating"], st["review_count"], name_rank, search_norm,
-            summ[0], summ[1], summ[2], summ[3],
-            summ[4], summ[5], summ[6], summ[7],
-            h_first, h_last, st["total_products"], st["address"], st["store_url"],
-        ])
-
-        p_items = prep["items"]
-        if not p_items:
-            continue
-
-        # Local-to-global remapping arrays for this store
-        s_names = [intern_name(s) for s in prep["names"]]
-        s_descs = [intern_desc(s) for s in prep["descs"]]
-        s_cats = [cat_map[s] for s in prep["cats"]]
-        s_prices = [price_map[tuple(pr)] for pr in prep["prices"]]
-        s_ts = [ts_map[s] for s in sm_ts]
-        s_ev = [ev_map[s] for s in prep["ev"]]
-        s_npromo = [npromo_map[s] for s in prep["npromo"]]
-        s_avail = [avail_map[s] for s in prep["avail"]]
-        s_clabel = [clabel_map[s] for s in prep["clabel"]]
-
-        remapped_items = []
-        for row in p_items:
-            r = list(row)
-            r[1] = s_names[r[1]]
-            r[2] = -1 if r[2] < 0 else s_cats[r[2]]
-            r[3] = s_prices[r[3]]
-            r[8] = -1 if r[8] < 0 else s_ts[r[8]]
-            r[9] = -1 if r[9] < 0 else s_ts[r[9]]
-            r[10] = r[10] if r[10] < 0 else s_descs[r[10]]
-            r[20] = -1 if r[20] < 0 else s_ts[r[20]]
-            r[21] = -1 if r[21] < 0 else s_ts[r[21]]
-            r[23] = -1 if r[23] < 0 else s_ev[r[23]]
-            r[30] = r[30] if r[30] < 0 else s_npromo[r[30]]
-            r[31] = r[31] if r[31] < 0 else s_avail[r[31]]
-            r[32] = r[32] if r[32] < 0 else s_clabel[r[32]]
-            r[33] = -1 if r[33] < 0 else s_ts[r[33]]
-            r[34] = -1 if r[34] < 0 else s_ts[r[34]]
-            remapped_items.append(r)
-
-        cell_items[str(sid)] = remapped_items
-        cell_products += len(remapped_items)
-
-        if prep["links"]:
-            cell_links.append((sid, [(int(o), bytes(ib), bytes(sb), bytes(subb)) for o, ib, sb, subb in prep["links"]]))
-
-    meta, sc_updates = write_cell_shard(
-        cells_dir, ck, local_names, local_descs, cell_store_arr, cell_items, max_file_bytes
-    )
-    return ck, meta, sc_updates, cell_links, len(cell_store_arr), cell_products
-
-
-def _remap_mask_hex(mask_bytes, mapping, cache):
-    cached = cache.get(mask_bytes)
-    if cached is not None:
-        return cached
-    bits = int.from_bytes(mask_bytes, "little")
-    value = 0
-    while bits:
-        bit = bits & -bits
-        i = bit.bit_length() - 1
-        value |= mapping[i]
-        bits ^= bit
-    out = value.to_bytes((value.bit_length() + 7) // 8, "little").hex()
-    cache[mask_bytes] = out
-    return out
-
-
-def _build_hist_worker(task):
-    bi, entries = task
-    state = _W["state"]
-    ctx = _W["ctx"]
-    hist_dir = Path(ctx["hist_dir"])
-    max_file_bytes = ctx["max_file_bytes"]
-    batch_key_index = ctx["batch_key_index"]
-
-    bdata = {}
-    for sid, uuid_str in entries:
-        prep = state.shard_prep(uuid_str)
-        ph = prep["hist"]
-        if not ph:
-            continue
-        mapping = [1 << batch_key_index[tuple(k)] for k in prep["keys"]]
-        cache = {}
-        store_hist = {}
-        for ord0, variants in ph.items():
-            out_vars = [
-                [_remap_mask_hex(bytes(v[0]), mapping, cache), v[1], v[2], v[3], v[4], v[5], v[6]]
-                for v in variants
-            ]
-            if out_vars:
-                store_hist[str(ord0)] = out_vars
-        if store_hist:
-            bdata[str(sid)] = store_hist
-
-    return write_hist_bucket(hist_dir, bi, bdata, max_file_bytes)
-
-
-def build_from_state(state_dir: Path, plan: dict, roster: dict, out_dir: Path, *, max_file_bytes: int = MAX_FILE_BYTES, workers: int | None = None) -> dict:
-    """Build static geo-grid shards directly from verified DB16 State + worker shard-prep frames."""
-    from direct_state import StateCollection
-    from fr_db.delivery_projection import build_delivery_index
-
-    t0 = time.monotonic()
-    state_dir = Path(state_dir)
+def _build(native_dir, proj_dir, out_dir, writers, *, max_file_bytes=MAX_FILE_BYTES):
+    native_dir = Path(native_dir)
+    proj_dir = Path(proj_dir)
     out_dir = Path(out_dir)
-    if workers is None:
-        workers = min(4, max(1, os.cpu_count() or 1))
 
-    state = StateCollection(state_dir, plan)
-    try:
-        batch = state.meta["latest_batch"]
-        crawl_batches = [list(r) for r in state.batch_rows()]
-        batch_keys = [list(k) for k in state.manifest["batch_keys"]]
-        batch_key_index = {tuple(k): i for i, k in enumerate(batch_keys)}
-        metadata_obj = dict(state.meta)
-        source_bytes = state.pack.stat().st_size
+    manifest_src = json.loads((native_dir / "manifest.json").read_text(encoding="utf-8"))
+    if (
+        manifest_src.get("format") != "frt-native-transient-msgpack-v1"
+        or manifest_src.get("detail_codec") != "native-indexed-v2"
+        or manifest_src.get("dictionary_codec") != "plain-text-msgpack-v1"
+        or manifest_src.get("search_codec") != "sql-store-columns-v1"
+    ):
+        raise ValueError("Unsupported native row format for direct static shard build")
 
-        cats_set, ts_set, ev_set = set(), set(), set()
-        npromo_set, avail_set, clabel_set = set(), set(), set()
-        prices_map_rev = {}
-
-        geo_stores_input = []
-        uuid_bytes_to_sid = {}
-        store_uuid_to_id = {}
-        store_cell = {}
-        cells_store_ids = defaultdict(list)
-        hist_bucket_ids = defaultdict(list)
-
-        content_hash = hashlib.sha256()
-        content_hash.update(batch.encode("utf-8"))
-        all_uuids = state.ids()
-        total_stores = len(all_uuids)
-
-        for sid, uuid_str in enumerate(all_uuids, 1):
-            prep = state.shard_prep(uuid_str)
-            st = prep["store"]
-            raw_sha = state.index[uuid_str][2]
-            content_hash.update(uuid_str.encode("ascii") + raw_sha.encode("ascii"))
-
-            uuid_bytes_to_sid[uuid.UUID(uuid_str).bytes] = sid
-            geo_stores_input.append([sid, st["name"], st["locality"], st["address"]])
-
-            cats_set.update(prep["cats"])
-            ts_set.update(prep["ts"])
-            ev_set.update(prep["ev"])
-            npromo_set.update(prep["npromo"])
-            avail_set.update(prep["avail"])
-            clabel_set.update(prep["clabel"])
-            for pr in prep["prices"]:
-                t = tuple(pr)
-                if t not in prices_map_rev:
-                    prices_map_rev[t] = len(prices_map_rev) + 1
-
-            if st["active"] and st["lat"] is not None and st["lon"] is not None:
-                ck = cell_key(st["lat"], st["lon"])
-                store_cell[str(sid)] = ck
-                store_uuid_to_id[uuid_str] = sid
-                cells_store_ids[ck].append((sid, uuid_str))
-                hist_bucket_ids[sid % HIST_BUCKETS].append((sid, uuid_str))
-
-        t_scan = time.monotonic()
-        print(f"FRT_DIRECT_SCAN stores={total_stores} active={len(store_cell)} cells={len(cells_store_ids)} frame_decodes={state.frame_decodes} sec={t_scan - t0:.2f}", flush=True)
-    finally:
-        state.close()
-
-    cat_arr = sorted(cats_set)
-    cat_map = {s: i for i, s in enumerate(cat_arr)}
-    ts_arr = sorted(ts_set)
-    ts_map = {s: i for i, s in enumerate(ts_arr)}
-    ev_arr = sorted(ev_set)
-    ev_map = {s: i for i, s in enumerate(ev_arr)}
-    npromo_arr = sorted(npromo_set)
-    npromo_map = {s: i for i, s in enumerate(npromo_arr)}
-    avail_arr = sorted(avail_set)
-    avail_map = {s: i for i, s in enumerate(avail_arr)}
-    clabel_arr = sorted(clabel_set)
-    clabel_map = {s: i for i, s in enumerate(clabel_arr)}
-
-    tokens = {
-        "ts": ts_arr,
-        "ptype": [],
-        "ev": ev_arr,
-        "pdir": [],
-        "avail": avail_arr,
-        "npromo": npromo_arr,
-        "clabel": clabel_arr,
-    }
-    prices_map = {pid: list(pr) for pr, pid in prices_map_rev.items()}
-
-    # Build delivery index & run local Node geo_rank.mjs (~2s, zero git fetch / zero npm install)
-    delivery = build_delivery_index(roster, roster["source"], uuid_bytes_to_sid)
-    if delivery["source"]["batch_id"] != batch:
-        raise ValueError("Delivery source and serving batch differ")
-    content_hash.update(delivery["roster_sha256"].encode("ascii"))
-    sha = content_hash.hexdigest()
+    meta_map = {r["key"]: json.loads(r["value"]) for r in jsonlines(native_dir / "relational_meta.jsonl")}
+    batch = meta_map["batch"]
+    sha = manifest_src["sha256"]
     gen = f"{batch}_{sha[:16]}"
 
-    with tempfile.TemporaryDirectory(prefix="frt-geo-rank-") as tmp:
-        geo_in = Path(tmp) / "in.json"
-        geo_out = Path(tmp) / "out.json"
-        geo_in.write_bytes(_json_bytes({
-            "stores": geo_stores_input,
-            "delivery_points": delivery["points"],
-            "timestamps": ts_arr,
-        }))
-        subprocess.run(
-            ["node", "--max-old-space-size=2048", str(ROOT / "frt/cf-static/geo_rank.mjs"), str(geo_in), str(geo_out)],
-            check=True,
-            timeout=300,
-        )
-        geo_res = _json_loads(geo_out.read_bytes())
+    # Load geo projection & store search metadata
+    geo = json.loads((proj_dir / "geo.json").read_text(encoding="utf-8"))
+    geo_cols = [
+        "id", "lat", "lon", "active", "products", "current_count", "ref_count",
+        "promos", "new_stores", "new_products", "deals", "max_savings", "rating",
+    ]
+    geo_by_id = {}
+    for raw in geo["geo"]:
+        if len(raw) != len(geo_cols):
+            raise ValueError("Geo projection width mismatch")
+        v = dict(zip(geo_cols, raw))
+        v["active"] = bool(v["active"])
+        geo_by_id[v["id"]] = v
+    master = {r["id"]: r for r in jsonlines(proj_dir / "store-search.jsonl")}
+    if set(geo_by_id) != set(master):
+        raise ValueError("Store and geo ID mismatch")
+    kept_stores = {sid for sid, q in geo_by_id.items() if q["active"] or q["products"] > 0}
+    delivery_triangles = geo["triangles"]
+    delivery_points = {
+        str(r[0]): [r[1], r[2], [i for i in r[3] if i in kept_stores]]
+        for r in geo["points"]
+    }
+    times_arr = json.loads((proj_dir / "timestamps.json").read_text(encoding="utf-8"))
 
-    t_geo = time.monotonic()
-    delivery_triangles = geo_res["triangles"]
-    delivery_points = geo_res["points"]
-    store_search = geo_res["store_search"]
-    times_arr = geo_res["times"]
+    # Dictionary tables (direct MessagePack)
+    dict_rows = read_bin_table(native_dir, "dictionary", manifest_src)
+    tokens = None
+    metadata_obj = {}
+    crawl_batches = []
+    batch_keys = []
+    prod_names = {}
+    cat_names = {}
+    shared_descs = {}
+    for k, raw in dict_rows:
+        val = unpack_mp(raw)
+        if k == "__tokens":
+            tokens = val
+        elif k == "__metadata":
+            metadata_obj = {mk: mv for mk, mv in val}
+        elif k == "__crawl_batches":
+            crawl_batches = val
+        elif k == "__batch_keys":
+            batch_keys = val
+        elif k == "shared_descs":
+            for i, s in enumerate(val):
+                shared_descs[i] = s
+        elif k.startswith("product_name:"):
+            seg = int(k.split(":")[1])
+            for i, s in enumerate(val):
+                prod_names[seg * 2048 + i] = s
+        elif k.startswith("category:"):
+            seg = int(k.split(":")[1])
+            for i, s in enumerate(val):
+                cat_names[seg * 2048 + i] = s
+
+    max_cat = max(cat_names.keys(), default=-1)
+    cat_arr = [cat_names.get(i, "") for i in range(max_cat + 1)]
+
+    # Store base rows (needed before expanding header URLs)
+    stores_raw = list(jsonlines(native_dir / "relational_stores.jsonl"))
+    store_lookup = {}
+    for st in stores_raw:
+        uhex = st["uuid"][2:] if isinstance(st["uuid"], str) and st["uuid"].startswith("\\x") else bytes(st["uuid"]).hex()
+        store_lookup[st["id"]] = (st["name"], bytes.fromhex(uhex), uhex)
+
+    # Frontend index: store headers + direct deal cards
+    idx_rows = read_bin_table(native_dir, "relational_frontend_index", manifest_src)
+    idx_map = dict(idx_rows)
+    geo_manifest = unpack_mp(idx_map["geo_manifest"])
+    header_keys = {x[0] for x in geo_manifest["headers"]}
+    headers = {}
+    deals_by_store = {}
+    for k, raw in idx_rows:
+        if k in header_keys:
+            for h in unpack_mp(raw):
+                h = list(h)
+                sid = h[0]
+                sname, ubytes, _ = store_lookup[sid]
+                h[5] = expand_store_url(h[5], sname, ubytes)
+                headers[sid] = h
+        elif k.startswith("sql-deal:"):
+            sid = int(k.split(":")[1])
+            deals_by_store[sid] = {row[0]: (row[1], row[2]) for row in native_decode(raw)}
+
+    # Prices
+    prices_map = {
+        r["id"]: [r["original_cents"], r["effective_cents"], r["quantity"], r["promotion"]]
+        for r in jsonlines(native_dir / "relational_prices.jsonl")
+    }
+
+    # Search rows (columnar per store from projection/search.jsonl)
+    search_by_store = {}
+    for r in jsonlines(proj_dir / "search.jsonl"):
+        search_by_store[r[0]] = r
+
+    # Shop chunks (native-indexed-v2 binary)
+    shop_chunks_decoded = {cid: native_decode(raw) for cid, raw in read_bin_table(native_dir, "shop_chunks", manifest_src)}
+
+    # Optional per-item Uber Eats deep-link metadata (item_b64, section_uuid, subsection_uuid)
+    item_links_by_store = {}
+    links_path = native_dir / "item-links.jsonl"
+    if links_path.is_file():
+        for sid, uuids, entries in jsonlines(links_path):
+            item_links_by_store[sid] = {ord0: (item_b64, uuids[si], uuids[sbi]) for ord0, item_b64, si, sbi in entries}
+
+    # Group active stores into geo-grid cells
+    cells_stores = defaultdict(list)
+    store_cell = {}
+    store_uuid_to_id = {}
+    store_price_cents_by_ord = {}
+
+    for st in stores_raw:
+        sid = st["id"]
+        if sid not in kept_stores:
+            continue
+        q = geo_by_id[sid]
+        m_sr = master[sid]
+        lat, lon, active, rating = q["lat"], q["lon"], q["active"], q["rating"]
+        if not active or lat is None or lon is None:
+            continue
+        ck = cell_key(lat, lon)
+        store_cell[str(sid)] = ck
+        _, _, uhex = store_lookup[sid]
+        uuid_str = f"{uhex[:8]}-{uhex[8:12]}-{uhex[12:16]}-{uhex[16:20]}-{uhex[20:]}"
+        store_uuid_to_id[uuid_str] = sid
+        h = headers.get(sid) or [sid, -1, -1, 0, "", "", 0, 0, 0, 0]
+        cells_stores[ck].append((st, q, m_sr, uuid_str, lat, lon, rating, h))
 
     data_root = out_dir / "data" / gen
     cells_dir = data_root / "cells"
     links_dir = data_root / "links"
     hist_dir = data_root / "hist"
-    cells_dir.mkdir(parents=True, exist_ok=True)
-    hist_dir.mkdir(parents=True, exist_ok=True)
-
-    globals_ctx = {
-        "cells_dir": str(cells_dir),
-        "hist_dir": str(hist_dir),
-        "max_file_bytes": max_file_bytes,
-        "cat_map": cat_map,
-        "price_map": prices_map_rev,
-        "ts_map": ts_map,
-        "ev_map": ev_map,
-        "npromo_map": npromo_map,
-        "avail_map": avail_map,
-        "clabel_map": clabel_map,
-        "store_search": store_search,
-        "batch_key_index": batch_key_index,
-    }
-
-    cell_tasks = sorted(cells_store_ids.items())
-    hist_tasks = [(bi, hist_bucket_ids.get(bi, [])) for bi in range(HIST_BUCKETS)]
-
     cells_meta = {}
     total_active_stores = 0
     total_active_products = 0
+
     store_link_block = {}
     link_block_sizes = []
     link_buf = []
@@ -662,7 +605,7 @@ def build_from_state(state_dir: Path, plan: dict, roster: dict, out_dir: Path, *
         if not stores_entries:
             return
         raw = encode_link_block(stores_entries)
-        gz = gzip.compress(raw, compresslevel=GZIP_LEVEL, mtime=0)
+        gz = gzip.compress(raw, compresslevel=9, mtime=0)
         if len(gz) >= max_file_bytes:
             if len(stores_entries) > 1:
                 mid = len(stores_entries) // 2
@@ -687,53 +630,282 @@ def build_from_state(state_dir: Path, plan: dict, roster: dict, out_dir: Path, *
         link_buf = []
         link_est_bytes = 0
 
-    use_pool = workers > 1 and (len(cell_tasks) > 1 or len(hist_tasks) > 1)
-    if use_pool:
-        with ProcessPoolExecutor(
-            max_workers=workers,
-            initializer=_init_worker,
-            initargs=(str(state_dir), plan, globals_ctx),
-        ) as pool:
-            for ck, meta, sc_updates, cell_links, n_st, n_pr in pool.map(_build_cell_worker, cell_tasks, chunksize=4):
-                cells_meta[ck] = meta
-                if sc_updates:
-                    store_cell.update(sc_updates)
-                total_active_stores += n_st
-                total_active_products += n_pr
-                for sid0, entries0 in cell_links:
-                    link_buf.append((sid0, entries0))
-                    link_est_bytes += len(entries0) * 18 + 8
-                    if link_est_bytes >= link_target_bytes:
-                        flush_links()
-            flush_links()
-            t_cells = time.monotonic()
-            hist_results = list(pool.map(_build_hist_worker, hist_tasks, chunksize=8))
-    else:
-        _init_worker(str(state_dir), plan, globals_ctx)
-        try:
-            for task in cell_tasks:
-                ck, meta, sc_updates, cell_links, n_st, n_pr = _build_cell_worker(task)
-                cells_meta[ck] = meta
-                if sc_updates:
-                    store_cell.update(sc_updates)
-                total_active_stores += n_st
-                total_active_products += n_pr
-                for sid0, entries0 in cell_links:
-                    link_buf.append((sid0, entries0))
-                    link_est_bytes += len(entries0) * 18 + 8
-                    if link_est_bytes >= link_target_bytes:
-                        flush_links()
-            flush_links()
-            t_cells = time.monotonic()
-            hist_results = [_build_hist_worker(task) for task in hist_tasks]
-        finally:
-            if "state" in _W:
-                _W["state"].close()
-            _W.clear()
+    pending_cells = deque()
 
-    t_hist = time.monotonic()
+    def finish_cell():
+        key, job = pending_cells.popleft()
+        meta, sc_updates = job.result()
+        cells_meta[key] = meta
+        if sc_updates:
+            store_cell.update(sc_updates)
+
+    for ck, entries in sorted(cells_stores.items()):
+        local_names = []
+        local_name_map = {}
+        local_descs = []
+        local_desc_map = {}
+
+        def intern_name(text):
+            if text is None:
+                text = ""
+            idx = local_name_map.get(text)
+            if idx is None:
+                idx = len(local_names)
+                local_name_map[text] = idx
+                local_names.append(text)
+            return idx
+
+        def intern_desc(text):
+            if text is None:
+                return -1
+            if text == "":
+                return -2
+            idx = local_desc_map.get(text)
+            if idx is None:
+                idx = len(local_descs)
+                local_desc_map[text] = idx
+                local_descs.append(text)
+            return idx
+
+        cell_store_arr = []
+        cell_items = {}
+        cell_products = 0
+
+        for st, q, m_sr, uuid_str, lat, lon, rating, h in entries:
+            sid = st["id"]
+            cell_store_arr.append([
+                sid, uuid_str, st["name"], st["city"] or "", st["locality"] or "",
+                lat, lon, rating, st["review_count"] or 0, m_sr["name_rank"], m_sr["search_norm"],
+                q["products"], q["current_count"], q["ref_count"], q["promos"],
+                q["new_stores"], q["new_products"], q["deals"], q["max_savings"],
+                h[1], h[2], h[3], h[4] or "", h[5] or "",
+            ])
+
+            sr = search_by_store.get(sid)
+            if not sr or not sr[1]:
+                continue
+            _, name_ids, category_ids, price_ids, flags_arr, disc_arr, sav_arr, ver_arr, seen_ids, first_ids = sr
+            n = len(name_ids)
+
+            chunk = shop_chunks_decoded.get(h[6])
+            rec = chunk[3][h[7]] if chunk and h[7] < len(chunk[3]) else None
+            chunk_descs = chunk[2] if chunk else []
+            sm = rec[0] if rec else [-1, -1, 0]
+            cols = rec[1] if rec else None
+
+            if cols:
+                c_dr = unpack_col(cols[3], n)
+                c_price = unpack_col(cols[4], n)
+                c_mq_price = unpack_col(cols[5], n)
+                c_mq_eff = unpack_col(cols[6], n)
+                c_eff = unpack_col(cols[7], n)
+                c_qty = unpack_col(cols[8], n)
+                c_mq_qty = unpack_col(cols[9], n)
+                c_ptype = unpack_col(cols[10], n)
+                c_mq_ptype = unpack_col(cols[11], n)
+                c_url = unpack_col(cols[12], n)
+                c_first = unpack_col(cols[13], n)
+                c_last = unpack_col(cols[15], n)
+                c_bf = unpack_col(cols[18], n)
+                c_ev = unpack_col(cols[19], n)
+                c_ref = unpack_col(cols[20], n)
+                c_sd_ref = unpack_col(cols[21], n)
+                c_sd_pct = unpack_col(cols[22], n)
+                c_sd_amt = unpack_col(cols[23], n)
+                c_vd_pct = unpack_col(cols[33], n)
+                c_disp_orig = unpack_col(cols[34], n)
+                c_npromo = unpack_col(cols[35], n)
+                c_avail = unpack_col(cols[36], n)
+                c_clabel = unpack_col(cols[37], n)
+            else:
+                c_dr = [-1] * n
+                c_price = c_mq_price = c_mq_eff = c_eff = c_qty = c_mq_qty = [0] * n
+                c_ptype = c_mq_ptype = c_first = c_last = c_bf = c_ev = [0] * n
+                c_url = [None] * n
+                c_ref = c_sd_ref = [-99] * n
+                c_sd_pct = c_sd_amt = c_vd_pct = [0] * n
+                c_disp_orig = c_npromo = c_avail = c_clabel = [-1] * n
+
+            s_deals = deals_by_store.get(sid, {})
+            s_links = item_links_by_store.pop(sid, None) or {}
+            store_url = h[5] or ""
+            items_out = []
+            price_cents_arr = []
+            active_store_links = []
+
+            for ord0 in range(n):
+                flags = flags_arr[ord0]
+                if not (flags & 1):
+                    price_cents_arr.append(0)
+                    continue
+                pr = prices_map[price_ids[ord0]]
+                has_vprice = bool((flags & 128) and pr[1] > 0)
+                price0 = pr[0] / 100.0 if c_price[ord0] == 0 else decompact_float(c_price[ord0][0])
+                price_cents_arr.append(int(math.floor((price0 or 0.0) * 100.0 + 0.5)))
+                mq_price = price0 if c_mq_price[ord0] == 0 else decompact_float(c_mq_price[ord0][0])
+                mq_eff = (pr[1] / 100.0 if has_vprice else None) if c_mq_eff[ord0] == 0 else decompact_float(c_mq_eff[ord0][0])
+                v_eff = c_eff[ord0]
+                eff = price0 if v_eff == 0 else (None if v_eff == -1 else (mq_eff if v_eff == 1 else decompact_float(v_eff[0])))
+                qty = pr[2] if c_qty[ord0] == 0 else int(c_qty[ord0][0])
+                mq_qty = (pr[2] if has_vprice else None) if c_mq_qty[ord0] == 0 else int(c_mq_qty[ord0][0])
+                ptype = pr[3] if c_ptype[ord0] == 0 else tokens["ptype"][c_ptype[ord0][0]]
+                mq_ptype = ptype if c_mq_ptype[ord0] == 0 else tokens["ptype"][c_mq_ptype[ord0][0]]
+                u0 = short_url(c_url[ord0], store_url)
+                u_ov = None if u0 == store_url else u0
+                first_ts_id = seen_ids[ord0] if c_first[ord0] == 0 else c_first[ord0][0]
+                last_ts_id = c_last[ord0]
+                dr = c_dr[ord0]
+                desc_val = None if dr == -1 else ("" if dr == -2 else (shared_descs.get(dr, "") if dr >= 0 else chunk_descs[-dr - 3]))
+                disp_orig = None if c_disp_orig[ord0] in (-1, -2) else decompact_cents(c_disp_orig[ord0][0])
+                ref0 = price0 if c_ref[ord0] == -99 else decompact_float(c_ref[ord0])
+                sd_ref = ref0 if c_sd_ref[ord0] == -99 else (price0 if c_sd_ref[ord0] == -98 else decompact_float(c_sd_ref[ord0]))
+                disc_val = disc_arr[ord0] or 0.0
+                sav_val = sav_arr[ord0] or 0.0
+                ver_val = ver_arr[ord0] or 0.0
+                sd_pct = disc_val if c_sd_pct[ord0] == 0 else num_dec(c_sd_pct[ord0][0])
+                sd_amt = sav_val if c_sd_amt[ord0] == 0 else num_dec(c_sd_amt[ord0][0])
+                vd_pct = None if c_vd_pct[ord0] == 0 else num_dec(c_vd_pct[ord0][0])
+
+                deal_info = None
+                if ord0 in s_deals:
+                    d_started, d_card = s_deals[ord0]
+                    deal_info = [
+                        d_started, num_dec(d_card[1]), num_dec(d_card[2]), num_dec(d_card[3]),
+                        d_card[4] or "", d_card[5] or "", int(d_card[6]) if d_card[6] else 1,
+                    ]
+
+                raw_link = s_links.get(ord0)
+                if raw_link:
+                    item_b = _b64_to_uuid_bytes(raw_link[0])
+                    sec_b = _str_to_uuid_bytes(raw_link[1])
+                    sub_b = _str_to_uuid_bytes(raw_link[2])
+                    if item_b and sec_b and sub_b:
+                        active_store_links.append((ord0, item_b, sec_b, sub_b))
+
+                row = [
+                    ord0,
+                    intern_name(prod_names.get(name_ids[ord0], "")),
+                    category_ids[ord0],
+                    price_ids[ord0],
+                    flags,
+                    disc_val,
+                    sav_val,
+                    ver_val,
+                    seen_ids[ord0],
+                    first_ids[ord0],
+                    intern_desc(desc_val),
+                    price0, mq_price, mq_eff, eff,
+                    qty, mq_qty, ptype, mq_ptype,
+                    u_ov, first_ts_id, last_ts_id,
+                    c_bf[ord0], c_ev[ord0],
+                    ref0, sd_ref, sd_pct, sd_amt, vd_pct, disp_orig,
+                    c_npromo[ord0], c_avail[ord0], c_clabel[ord0],
+                    sm[0], sm[1], sm[2],
+                ]
+                if deal_info is not None:
+                    row.append(deal_info)
+                items_out.append(row)
+            cell_products += len(items_out)
+            cell_items[str(sid)] = items_out
+            store_price_cents_by_ord[sid] = price_cents_arr
+            if active_store_links:
+                link_buf.append((sid, active_store_links))
+                link_est_bytes += len(active_store_links) * 18 + 8
+                if link_est_bytes >= link_target_bytes:
+                    flush_links()
+
+        # Keep a bounded number of immutable cell payloads while gzip runs.
+        if len(pending_cells) >= 4:
+            finish_cell()
+        job = writers.submit(
+            write_cell_shard, cells_dir, ck, local_names, local_descs,
+            cell_store_arr, cell_items, max_file_bytes,
+        )
+        pending_cells.append((ck, job))
+        total_active_stores += len(cell_store_arr)
+        total_active_products += cell_products
+
+    while pending_cells:
+        finish_cell()
+    flush_links()
     total_cell_bytes = sum(cell["bytes"] for cell in cells_meta.values())
     total_link_bytes = sum(link_block_sizes)
+
+    del shop_chunks_decoded
+    item_links_by_store.clear()
+
+    # Build lossless history buckets (all crawl batch observations preserved)
+    hist_chunks_decoded = {cid: native_decode(raw) for cid, raw in read_bin_table(native_dir, "history_chunks", manifest_src)}
+    buckets = [{} for _ in range(HIST_BUCKETS)]
+    for sid_str in store_cell:
+        sid = int(sid_str)
+        h = headers.get(sid)
+        if not h or len(h) < 10 or not h[8]:
+            continue
+        hc = hist_chunks_decoded.get(h[8])
+        if not hc or h[9] >= len(hc):
+            continue
+        rec = hc[h[9]]
+        if not rec:
+            continue
+        ids, offsets, mids_c, menus_c, masks, one, two, three, combined, exM_c, exP_c, exBuy_c, exFree_c, exRaw = rec
+        total = offsets[-1]
+        mids = unpack_col(mids_c, total)
+        menus = unpack_col(menus_c, total)
+        exM = unpack_col(exM_c, len(combined)) if combined else []
+        exP = unpack_col(exP_c, len(two)) if two else []
+        exBuy = unpack_col(exBuy_c, len(one)) if one else []
+        exFree = unpack_col(exFree_c, len(one)) if one else []
+        comb_idx = {v: i for i, v in enumerate(combined)}
+        one_idx = {v: i for i, v in enumerate(one)}
+        two_idx = {v: i for i, v in enumerate(two)}
+        three_idx = {v: i for i, v in enumerate(three)}
+        masks_hex = [bytes(m).hex() for m in masks]
+        cur_prices = store_price_cents_by_ord.get(sid, [])
+
+        store_hist = {}
+        for ix, ord0 in enumerate(ids):
+            cur_p = cur_prices[ord0] if ord0 < len(cur_prices) else 0
+            variants = []
+            for v in range(offsets[ix], offsets[ix + 1]):
+                m = menus[v]
+                if m in (-1, -2):
+                    menu = decompact_cents(exM[comb_idx[v]])
+                    if menu is None:
+                        menu = cur_p
+                    if m == -1:
+                        kind0 = 1
+                        buy0 = int(exBuy[one_idx[v]])
+                        free0 = int(exFree[one_idx[v]])
+                        received = buy0 + free0
+                        payable = menu * buy0
+                    else:
+                        kind0 = 2
+                        buy0, free0, received = 1, 0, 1
+                        payable = decompact_cents(exP[two_idx[v]]) or 0
+                elif m == -3:
+                    f = exRaw[three_idx[v]]
+                    menu, kind0, buy0, free0, received, payable = int(f[0]), int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[6])
+                else:
+                    kind0 = 0
+                    menu = decompact_cents(m)
+                    if menu is None:
+                        menu = cur_p
+                    buy0, free0, received, payable = 1, 0, 1, menu
+                if menu > 0 and received > 0 and payable > 0:
+                    variants.append([masks_hex[mids[v]], menu, kind0, buy0, free0, received, payable])
+            if variants:
+                store_hist[str(ord0)] = variants
+        if store_hist:
+            buckets[sid % HIST_BUCKETS][sid_str] = store_hist
+
+    del hist_chunks_decoded
+
+    def _write_history(pair):
+        bi, bdata = pair
+        return write_hist_bucket(hist_dir, bi, bdata, max_file_bytes)
+
+    hist_results = list(writers.map(_write_history, enumerate(buckets)))
     total_hist_bytes = sum(r[1] for r in hist_results)
     hist_parts = {str(r[0]): r[2] for r in hist_results if r[2] > 1}
 
@@ -766,6 +938,9 @@ def build_from_state(state_dir: Path, plan: dict, roster: dict, out_dir: Path, *
         json.dumps({"generation": gen, "batch": batch, "sha256": sha, "manifest": f"data/{gen}/manifest.json.gz"}, separators=(",", ":")),
         encoding="utf-8",
     )
+    # Scope immutable caching strictly to versioned shard directories so /data/latest.json
+    # never inherits conflicting immutable headers on Cloudflare Pages.
+    # Allow cross-origin reads from both CF Pages primary UI and GitHub Pages backup UI.
     (out_dir / "_headers").write_text(
         "/*\n  Access-Control-Allow-Origin: *\n"
         "/data/:gen/*\n  Cache-Control: public, max-age=31536000, immutable\n"
@@ -786,20 +961,10 @@ def build_from_state(state_dir: Path, plan: dict, roster: dict, out_dir: Path, *
                     f"{p.relative_to(data_root)} ({sz:,} B)"
                 )
 
-    t_end = time.monotonic()
-    timing = {
-        "scan": round(t_scan - t0, 2),
-        "geo_rank": round(t_geo - t_scan, 2),
-        "cells_and_links": round(t_cells - t_geo, 2),
-        "history": round(t_hist - t_cells, 2),
-        "manifest_and_gate": round(t_end - t_hist, 2),
-        "total": round(t_end - t0, 2),
-    }
     summary = {
         "generation": gen,
         "batch": batch,
         "sha256": sha,
-        "total_stores": total_stores,
         "stores": total_active_stores,
         "products": total_active_products,
         "cells": len(cells_meta),
@@ -810,8 +975,20 @@ def build_from_state(state_dir: Path, plan: dict, roster: dict, out_dir: Path, *
         "manifest_bytes": manifest_bytes,
         "max_file_bytes": max_emitted_bytes,
         "total_bytes": total_cell_bytes + total_link_bytes + total_hist_bytes + manifest_bytes,
-        "source_bytes": source_bytes,
-        "timing": timing,
+        "source_bytes": manifest_src.get("source_bytes", 0),
     }
     print("FRT_CF_SHARDS=" + json.dumps(summary), flush=True)
     return summary
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--native", type=Path, required=True)
+    p.add_argument("--projection", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    a = p.parse_args()
+    build_from_native(a.native, a.projection, a.out)
+
+
+if __name__ == "__main__":
+    main()

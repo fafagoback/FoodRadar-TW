@@ -1,208 +1,349 @@
-"""Regression tests for standalone DB16 direct shard pipeline, fast-path, NAT rate, and adaptive prefetch."""
-import copy
-import gzip
+"""Compare DB16 direct State to the old SQLite path without contacting SB/HF."""
+import csv
+import hashlib
 import json
-import sqlite3
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / p) for p in ("frt/sql-serving", "frt/cf-static", "frt/tests", "src", "src/fr_db")]
-
-from build_shards import build_from_state
-from crawl_rate_policy import install as install_rate_policy
+sys.path[:0] = [str(ROOT/p) for p in ("frt/sql-serving", "src", "src/fr_db", "tests", "scripts")]
+import zstandard as zstd
+from compact_direct import open_collection
+from compact_checkpoint import binary_uuid
+from db_16 import merge_artifacts
 from db_store_result import compute_store
 from direct_db16 import merge_verified
-from direct_state import StateCollection
-from live_pool_worker import execute
-from shard_prep import decode_shard_prep, encode_shard_prep, prepare_store_shard, scoped_for_plan
-from test_helpers import BATCHES, IDS, NOW, PID, document, fixture, production_points
-from validate_delivery import verified_delivery
+from direct_state import StateCollection, ServingCache, load_serving_source
+from fr_db.compact_web_adapter import load_serving_source as old_source
+from native import build_native, TRANSIENT_FORMAT, SqlStoreWriter
+from state_pack import encode_shop
+from test_packed_updates import document
+from verified_prices import quote_from_native_item
+
+BATCHES = ["20261124133219", "20261125133219"]
+NOW = "2026-11-25T13:32:19+08:00"
+IDS = ["ffffffff-ffff-4fff-8fff-ffffffffffff", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"]
+PID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 
-class DirectDB16PipelineTests(unittest.TestCase):
-    def test_direct_merge_and_parallel_shard_build(self):
+def production_points(ids):
+    cfg=json.loads((ROOT/'config.json').read_text())
+    with (ROOT/cfg['scan_points_csv']).open(encoding='utf-8',newline='') as f:
+        return [[row['id'],float(row['latitude']),float(row['longitude']),sorted(ids)] for row in csv.DictReader(f)]
+
+
+def fixture(root,ids=IDS,preprocessed=False):
+    root.mkdir()
+    plan = {"source_run_id":"123", "stores":len(ids), "weights":dict.fromkeys(ids,1),
+            "batch_id":BATCHES[-1], "selected_batches":BATCHES, "previous":None,
+            "retention_at":NOW}
+    registry = []
+    for i,sid in enumerate(ids):
+        snapshots=[]
+        for j,batch in enumerate(BATCHES):
+            doc=document(sid,[PID])
+            doc["geo"] = {"latitude":25.04, "longitude":121.52}
+            item=doc["hasMenu"]["hasMenuSection"][0]["hasMenuItem"][0]
+            price=100 if j==0 else 70
+            item["offers"]["price"]=price
+            item["verified_price"]=quote_from_native_item({
+                "uuid":PID,"title":item["name"],"price":price*100,
+                "catalogItemAnalyticsData":{"promoType":None}})
+            snapshots.append((batch,doc,False))
+        record=compute_store(sid,snapshots,retention_at=datetime.fromisoformat(NOW))
+        shop=record.pop("shop")
+        raw,frame=encode_shop(sid,shop)
+        record["frame"]=[0,len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]
+        if preprocessed:
+            from frt_serving_preprocess import prepare_shop, encode_prepared, latest_for_plan
+            payload=encode_prepared(prepare_shop(shop,latest_for_plan(plan),record["frame"][2]))
+            record["serving"]=[0,len(payload),hashlib.sha256(payload).hexdigest()]
+        line=(json.dumps(record,ensure_ascii=False,separators=(",",":"))+"\n").encode()
+        name=f"frt-db-output-123-{i:02d}"
+        path=root/name
+        path.mkdir()
+        (path/"state.frames.zst").write_bytes(frame)
+        if preprocessed:(path/"serving.frames.zst").write_bytes(payload)
+        (path/"stores.jsonl.zst").write_bytes(zstd.ZstdCompressor().compress(line))
+        registry.append({"status":"completed","store_uuid":sid,
+                         "result":{"artifact":name,"sha256":hashlib.sha256(line).hexdigest()}})
+    return plan, registry
+
+
+class DirectDB16Tests(unittest.TestCase):
+    def test_state_and_serving_parity(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            artifacts, registry, plan, roster = fixture(root, with_serving=True)
-            verified = root / "db16"
-            report = merge_verified(artifacts, registry, verified, plan, workers=2)
-            self.assertEqual(report["verified_tasks"], len(IDS))
-            self.assertEqual(report["worker_preprocessed_stores"], len(IDS))
-            self.assertFalse(list(verified.rglob("*.sqlite")))
+            root=Path(tmp)
+            plan,registry=fixture(root/"artifacts")
+            legacy=root/"old"/"working.sqlite"
+            old_report=merge_artifacts(root/"artifacts",registry,legacy,plan)
+            report=merge_verified(root/"artifacts",registry,root/"direct",plan,workers=2)
+            self.assertFalse(list((root/"direct").rglob("*.sqlite")))
+            for key in ("stores","products","history_prices","verified_tasks","retired_observations"):
+                self.assertEqual(old_report[key],report[key],key)
+            self.assertEqual((legacy.parent/"state"/"stores.pack.zst").read_bytes(),
+                             (root/"direct/state/stores.pack.zst").read_bytes())
+            self.assertEqual((legacy.parent/"state"/"stores.index.json.zst").read_bytes(),
+                             (root/"direct/state/stores.index.json.zst").read_bytes())
+            old=open_collection([legacy])
+            new=StateCollection(root/"direct/state",plan)
+            try:
+                a,arows=old_source(old)
+                b,brows=load_serving_source(new)
+                self.assertEqual(arows,brows)
+                self.assertEqual(a.f_shops,b.f_shops)
+                self.assertEqual(a.price_rows,b.price_rows)
+                self.assertEqual(a.dicts,b.dicts)
+                for sid in IDS:
+                    key=binary_uuid(sid)
+                    self.assertEqual(a.raw_ph[key],b.raw_ph[key])
+                    ah,ap=a.raw_stores[key];bh,bp=b.raw_stores[key]
+                    for col in a.s_idx:
+                        self.assertEqual(a.get_s(ah,col),b.get_s(bh,col),col)
+                    self.assertEqual(len(ap),len(bp))
+                    for x,y in zip(ap,bp):
+                        for col in a.p_idx:
+                            self.assertEqual(a.get_p(x,col),b.get_p(y,col),col)
+                source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
+                        "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
+                roster={"format":"delivery-roster-v1","source":source,
+                        "points":production_points(IDS)}
+                roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
+                                   separators=(",",":"),allow_nan=False).encode()).hexdigest()
+                aa,bb=root/"old-rows",root/"new-rows"
+                r1,r2=build_native(old,aa,roster),build_native(new,bb,roster)
+                self.assertEqual(r2['format'],TRANSIENT_FORMAT)
+                self.assertEqual(r2['detail_codec'],'native-indexed-v2')
+                self.assertEqual(r2['dictionary_codec'],'plain-text-msgpack-v1')
+                self.assertEqual(r2['search_codec'],'sql-store-columns-v1')
+                self.assertEqual((aa/'search.jsonl').read_bytes(),(bb/'search.jsonl').read_bytes())
+                self.assertEqual(r1["counts"],r2["counts"])
+                for path in aa.glob("*.jsonl"):
+                    other=bb/path.name
+                    if path.name=="relational_meta.jsonl":
+                        def metadata(p):
+                            return {r["key"]:r["value"] for r in map(json.loads,p.read_text().splitlines())
+                                    if r["key"]!="original_bytes"}
+                        self.assertEqual(metadata(path),metadata(other))
+                    else:
+                        self.assertEqual(path.read_bytes(),other.read_bytes(),path.name)
+                for path in aa.glob('*.bin'):
+                    self.assertEqual(path.read_bytes(),(bb/path.name).read_bytes(),path.name)
+                sys.path.insert(0,str(ROOT/"frt/cf-static"))
+                from build_shards import read_bin_table
+                read_bin_table(bb,"dictionary",r2)
+                bad=bb/'dictionary.bin'
+                blob=bad.read_bytes();bad.write_bytes(bytes([blob[0]^1])+blob[1:])
+                with self.assertRaisesRegex(ValueError,"Binary payload checksum mismatch"):
+                    read_bin_table(bb,"dictionary",r2)
+            finally:
+                old.close()
+                new.close()
 
-            out_single = root / "shards-single"
-            out_multi = root / "shards-multi"
-            s1 = build_from_state(verified / "state", plan, roster, out_single, workers=1)
-            s2 = build_from_state(verified / "state", plan, roster, out_multi, workers=2)
-
-            self.assertEqual(s1["stores"], len(IDS))
-            self.assertEqual(s1["products"], len(IDS))
-            self.assertEqual(s1["generation"], s2["generation"])
-            self.assertEqual(s1["cells"], s2["cells"])
-            self.assertEqual(s1["link_blocks"], 1)
-
-            m1 = json.loads(gzip.decompress((out_single / "data" / s1["generation"] / "manifest.json.gz").read_bytes()))
-            m2 = json.loads(gzip.decompress((out_multi / "data" / s2["generation"] / "manifest.json.gz").read_bytes()))
-            self.assertEqual(m1["format"], "cf-static-shards-v1")
-            self.assertEqual(m1["batch"], BATCHES[1])
-            self.assertEqual(m1["categories"], m2["categories"])
-            self.assertEqual(m1["prices"], m2["prices"])
-            self.assertEqual(m1["store_cell"], m2["store_cell"])
-            self.assertEqual(m1["store_link_block"], m2["store_link_block"])
-            self.assertGreater(len(m1["delivery_triangles"]), 3000)
-
-            # Verify cell payload & deal_info & history bucket
-            ck = next(iter(m1["cells"]))
-            cell = json.loads(gzip.decompress((out_single / "data" / s1["generation"] / "cells" / f"{ck}.json.gz").read_bytes()))
-            self.assertEqual(len(cell["stores"]), len(IDS))
-            items_s1 = cell["items"]["1"]
-            self.assertEqual(len(items_s1), 1)
-            row = items_s1[0]
-            self.assertEqual(len(row), 37)  # 36 base fields + deal_info (120 -> 84 is a 30% deal!)
-            self.assertEqual(row[5], 30)  # discount_pct = 30%
-            self.assertEqual(row[6], 36)  # savings = 36
-            self.assertIsNotNone(row[36][0])  # discount_started detected!
-
-            # Verify binary FRTL link block
-            link_raw = gzip.decompress((out_single / "data" / s1["generation"] / "links" / "000.bin.gz").read_bytes())
-            self.assertTrue(link_raw.startswith(b"FRTL\x01"))
-
-            # Verify lossless history bucket contains all 2 batch observations
-            hist_b = json.loads(gzip.decompress((out_single / "data" / s1["generation"] / "hist" / "001.json.gz").read_bytes()))
-            self.assertIn("1", hist_b)
-            self.assertEqual(len(hist_b["1"]["0"]), 2)
-
-    def test_fallback_without_worker_serving_frames(self):
+    def test_worker_token_missing_uses_global_empty_string(self):
+        from frt_serving_preprocess import prepare_shop, merge_projection, latest_for_plan, FIELDS
+        from relational_overlay_v9 import project_overlay_inventory
+        from types import SimpleNamespace
+        from state_pack import load_shop
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            artifacts, registry, plan, roster = fixture(root, with_serving=False)
-            verified = root / "db16"
-            report = merge_verified(artifacts, registry, verified, plan, workers=1)
-            self.assertEqual(report["worker_preprocessed_stores"], 0)
-            out = root / "shards"
-            summary = build_from_state(verified / "state", plan, roster, out, workers=1)
-            self.assertEqual(summary["stores"], len(IDS))
-            self.assertEqual(summary["products"], len(IDS))
+            root=Path(tmp)
+            plan,registry=fixture(root/"artifacts")
+            shops=[]
+            for i,row in enumerate(sorted(registry,key=lambda r:r["store_uuid"])):
+                sid=row["store_uuid"]
+                folder=root/"artifacts"/row["result"]["artifact"]
+                frame=(folder/"state.frames.zst").read_bytes()
+                raw=zstd.ZstdDecompressor().decompress(frame)
+                shop=json.loads(raw)["shop"]
+                shop[1][0]["description"]=None if i==0 else ""
+                shop[1][0]["category"]=None if i==0 else ""
+                shops.append(shop)
+            latest=latest_for_plan(plan)
+            tokens={f:sorted({p[f] for _,ps,_ in shops for p in ps if isinstance(p.get(f),str)}) for f in FIELDS}
+            counts={"stores":len(shops),"products":sum(len(s[1]) for s in shops),
+                    "observations":sum(len(s[2]) for s in shops)}
+            logical=SimpleNamespace(parts=[SimpleNamespace(d=tokens)],shops=lambda:iter(shops),
+                                    stats=lambda:counts,batch_rows=lambda:[(None,latest)])
+            original=project_overlay_inventory(logical)
+            distributed=merge_projection((prepare_shop(s,latest,"0"*64) for s in shops),tokens,counts)
+            for k in ("store_full_rows","fast_shops","price_by_id","counts"):
+                self.assertEqual(original[k],distributed[k],k)
 
-    def test_excluded_store_fast_path_matches_sqlite_exactly(self):
-        sid = IDS[0]
-        retention = datetime.fromisoformat(NOW)
-        prior_shop = compute_store(sid, [(BATCHES[0], document(sid, [PID], price_cents=10000), False)])["shop"]
-        fast = compute_store(
-            sid,
-            [(BATCHES[1], None, True)],
-            prior_shop=copy.deepcopy(prior_shop),
-            prior_metadata={"latest_batch": BATCHES[0]},
-            retention_at=retention,
-        )
-        # Compare against explicit SQLite path (single non-excluded batch with identical outcome or manual retain)
-        from frt_entity_retention import StrictRetentionStore, retain_shop
-        from compact_direct import CompactCollection, weekly_shop
-        part = StrictRetentionStore(":memory:", empty=True)
-        state = CompactCollection([part])
-        try:
-            part.put_shop(*copy.deepcopy(prior_shop))
-            state.lookup[sid] = part
-            state.meta["latest_batch"] = BATCHES[0]
-            state.apply_batch([], BATCHES[1], [sid])
-            slow_shop, slow_ret = retain_shop(state.shop(sid), retention)
-            weekly_shop(*slow_shop, BATCHES[1])
-        finally:
-            state.close()
-        self.assertEqual(fast["shop"], slow_shop)
-        self.assertEqual(fast["retention"], slow_ret)
-        self.assertEqual(fast["counts"], {BATCHES[1]: {}})
-
-    def test_nat_handoff_fresh_pool_keeps_8_req_s_while_mid_crawl_stays_conservative(self):
-        from menu_core import AdaptiveRateLimiter
-        from runner_pool.replacement import Registry, physical_id
-        from runner_pool.storage import Pool
-
+    def test_worker_preprocessing_exact_v3_parity_and_corruption(self):
+        from compact_web_v2 import _build_token_pools
         with tempfile.TemporaryDirectory() as tmp:
-            pool = Pool(Path(tmp) / "pool.sqlite", "100", 1, "crawl")
-            pool.command(0, "seed", {
-                "epoch": "e1",
-                "source_sha": "a" * 40,
-                "rows": [{"sid": IDS[0], "weight": 400}],
-            })
-            reg = Registry(pool)
-            phys = physical_id(1, 1)
-            proofs = [reg.dispatch(phys, f"p{i}", "slot_probe", {"nonce": f"{i:032x}"})["proof"] for i in range(3)]
-            reg.dispatch(phys, "c1", "slot_confirm", {"proofs": proofs, "rtt_ms": 12.0})
-            # Fresh pool (0 completed, 0 failed — e.g. Wave 0 died on Symmetric NAT): must return fresh_pool=True
-            st = reg.dispatch(phys, "r2", "crawl_rate_state", {})
-            self.assertTrue(st.get("fresh_pool"))
+            root=Path(tmp)
+            plan,registry=fixture(root/'original')
+            _,prepared_registry=fixture(root/'prepared',preprocessed=True)
+            merge_verified(root/'original',registry,root/'baseline',plan,workers=2)
+            report=merge_verified(root/'prepared',prepared_registry,root/'distributed',plan,workers=2)
+            self.assertEqual(report['worker_preprocessed_stores'],len(IDS))
+            a=StateCollection(root/'baseline/state',plan)
+            b=StateCollection(root/'distributed/state',plan)
+            try:
+                sa,ar=load_serving_source(a);sb,br=load_serving_source(b)
+                self.assertEqual(ar,br)
+                self.assertEqual(sa.f_shops,sb.f_shops)
+                self.assertEqual(sa.price_rows,sb.price_rows)
+                self.assertEqual(_build_token_pools(sa),_build_token_pools(sb))
+                for sid in IDS:
+                    key=binary_uuid(sid)
+                    self.assertEqual(sa.raw_ph[key],sb.raw_ph[key])
+                source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
+                        "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
+                roster={"format":"delivery-roster-v1","source":source,
+                        "points":production_points(IDS)}
+                roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
+                    separators=(",",":"),allow_nan=False).encode()).hexdigest()
+                build_native(a,root/'a',roster);build_native(b,root/'b',roster)
+                for p in (root/'a').iterdir():
+                    self.assertEqual(p.read_bytes(),(root/'b'/p.name).read_bytes(),p.name)
+            finally:a.close();b.close()
+            bad=next((root/'prepared').glob('*/serving.frames.zst'))
+            raw=bad.read_bytes();bad.write_bytes(bytes([raw[0]^1])+raw[1:])
+            with self.assertRaisesRegex(ValueError,"Corrupted worker serving frame"):
+                merge_verified(root/'prepared',prepared_registry,root/'bad',plan,workers=2)
 
-            cfg = {"initial_req_s": 8, "fallback_req_s": 6, "floor_req_s": 4.17, "cooldown_seconds": 0}
-            limiter1 = AdaptiveRateLimiter(0.24, 0.24)
-            fresh = bool(st.pop("fresh_pool", False))
-            p1 = install_rate_policy(limiter1, cfg, st, replacement=(True and not fresh))
-            self.assertEqual(p1.stage, 0)
-            self.assertAlmostEqual(limiter1.current_interval, 0.125)
-
-            # Now simulate mid-crawl completion (completed=1) without saved rate state: must stay conservative (stage=2)
-            pool.db.execute("UPDATE tasks SET status='completed' WHERE sid=?", (IDS[0],))
-            st2 = reg.dispatch(phys, "r3", "crawl_rate_state", {})
-            self.assertFalse(st2.get("fresh_pool"))
-            limiter2 = AdaptiveRateLimiter(0.24, 0.24)
-            p2 = install_rate_policy(limiter2, cfg, st2, replacement=True)
-            self.assertEqual(p2.stage, 2)
-            self.assertAlmostEqual(limiter2.current_interval, 1 / 4.17, places=4)
-            pool.db.close()
-
-    def test_adaptive_prefetch_and_retire_release(self):
-        # 500 pending tasks: with threads=4, prefetch=16, first claim should ask for > 4 (adaptive batch)
-        total = 500
-        pending = [{"sid": f"s{i}", "token": f"t{i}"} for i in range(total)]
-        claim_sizes = []
-        done_ids = []
-
-        def claim(n):
-            claim_sizes.append(n)
-            batch = pending[:n]
-            del pending[:n]
-            return batch
-
-        def pulse():
-            running = total - len(pending) - len(done_ids)
-            return {"pending": len(pending), "retry": 0, "running": running, "local_done": 0, "completed": len(done_ids), "failed": 0}
-
-        def process(lease):
-            return lease["sid"]
-
-        def publish(seq, rows):
-            done_ids.extend(r[1] for r in rows)
-            return len(rows)
-
-        report = execute(
-            expected=total,
-            threads=4,
-            claim=claim,
-            pulse=pulse,
-            process=process,
-            publish=publish,
-            retry=lambda l, e: None,
-            single_artifact=True,
-            prefetch=16,
-            pulse_interval=0.01,
-        )
-        self.assertEqual(report["committed"], total)
-        self.assertGreater(max(claim_sizes), 4, "Should claim adaptive batch > threads when queue is deep")
-        self.assertLessEqual(claim_sizes[-2], 4, "Should shrink back to <= threads near the tail")
-
-    def test_validate_delivery_cache_reuse(self):
+    def test_serving_cache_reads_verified_frame_once_and_falls_back(self):
+        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
-            cache = Path(tmp) / "verified-delivery.json"
-            plan = {"batch_id": BATCHES[1], "source_run_id": "100"}
-            cached_roster = {"source": {"batch_id": BATCHES[1]}, "points": [[100001, 25.0, 121.5, []]]}
-            cache.write_text(json.dumps({"batch_id": BATCHES[1], "source_run_id": "100", "roster": cached_roster}))
-            self.assertEqual(verified_delivery(plan, cache_path=cache), cached_roster)
+            root=Path(tmp)
+            ids=[str(uuid.UUID(int=i+1,version=4)) for i in range(12)]
+            plan,registry=fixture(root/'artifacts',ids)
+            merge_verified(root/'artifacts',registry,root/'direct',plan,workers=2)
+            source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
+                    "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
+            roster={"format":"delivery-roster-v1","source":source,
+                    "points":[["100001",25.03,121.56,sorted(ids)]]}
+            roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
+                               separators=(",",":"),allow_nan=False).encode()).hexdigest()
+            for label,cap in [('cached',0),('fallback',1<<62)]:
+                state=StateCollection(root/'direct/state',plan)
+                try:
+                    with patch.object(ServingCache,'RESERVE',cap):
+                        build_native(state,root/label,roster)
+                    cache=state._serving_caches[0]
+                    if label=='cached':
+                        self.assertEqual(state.frame_decodes,len(ids))
+                        self.assertEqual(cache.fallback_reads,0)
+                        self.assertEqual(len(cache.entries),len(ids))
+                    else:
+                        self.assertGreater(state.frame_decodes,len(ids))
+                        self.assertGreater(cache.fallback_reads,0)
+                finally:state.close()
+            for path in (root/'cached').iterdir():
+                self.assertEqual(path.read_bytes(),(root/'fallback'/path.name).read_bytes(),path.name)
+
+    def test_direct_store_writer_columns_and_deals(self):
+        from sql_native_codec import decode
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'search.jsonl'
+            writer=SqlStoreWriter(path)
+            writer.add('normal',[2,0,11,12,13,1,14,15,16,17,18,None,None])
+            writer.add('deal',[2,1,21,22,23,3,24,25,26,27,28,'date',['card']])
+            writer.add('normal',[3,0,31,32,33,1,34,35,36,37,38,None,None])
+            writer.finish()
+            self.assertEqual(list(map(json.loads,path.read_text().splitlines())),
+                             [[2,[11,21],[12,22],[13,23],[1,3],[.14,.24],[.15,.25],[.18,.28],[16,26],[17,27]],
+                              [3,[31],[32],[33],[1],[.34],[.35],[.38],[36],[37]]])
+            self.assertEqual(decode(writer.payloads['sql-deal:2']),[[1,'date',['card']]])
+            self.assertEqual((writer.products,writer.deal_count),(3,1))
+
+    def test_worker_writes_exact_frame_without_uncompressed_files(self):
+        from unittest.mock import patch,MagicMock
+        import live_db_worker as worker
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);sid=IDS[0]
+            plan={'source_run_id':'123','stores':1,'weights':{sid:1},
+                  'selected_batches':BATCHES,'retention_at':NOW}
+            lease={'sid':sid,'store_uuid':sid,'lease_token':'test-token'}
+            shop=[{'store_uuid':sid},[{'product_uuid':PID}],[]]
+            raw,frame=encode_shop(sid,shop)
+            result={'store_uuid':sid,'shop':shop}
+            captured={}
+            def artifact(_,name,folder):
+                captured['frame']=(folder/'state.frames.zst').read_bytes()
+                captured['row']=json.loads(zstd.ZstdDecompressor().decompress(
+                    (folder/'stores.jsonl.zst').read_bytes(),max_output_size=1000000))
+                captured['finalize']=json.loads((folder/'finalize.json').read_text())
+                return {'id':7}
+            def execute(**kw):
+                path,summary=kw['process'](lease)
+                self.assertEqual({x.name for x in path.iterdir()},{'shop.frame.zst'})
+                self.assertEqual((path/'shop.frame.zst').read_bytes(),frame)
+                self.assertEqual(kw['publish'](1,[(lease,(path,summary))]),1)
+                self.assertFalse(path.exists())
+                return {'committed':1}
+            pool=MagicMock()
+            with patch.multiple(worker,ROOT=root,identity=MagicMock(return_value=('123',1)),
+                    DBTaskPool=MagicMock(return_value=pool),load_inputs=MagicMock(return_value=({},{})),
+                    StoreInput=MagicMock(),compute_task=MagicMock(return_value=result),artifact=artifact,
+                    execute=execute,diagnostic=MagicMock()),patch.dict(os.environ,{'GITHUB_RUN_ID':'123'}):
+                self.assertEqual(worker.run(1,plan),{'committed':1})
+            self.assertEqual(captured['frame'],frame)
+            self.assertEqual(captured['row']['frame'],[0,len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()])
+            pool.finalize_batch.assert_called_once()
+
+    def test_shared_uuid_across_shop_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            ids=[str(uuid.UUID(int=i+1,version=4)) for i in range(120)]
+            plan,registry=fixture(root/'artifacts',ids)
+            merge_verified(root/'artifacts',registry,root/'direct',plan,workers=2)
+            state=StateCollection(root/'direct/state',plan)
+            try:
+                source={"batch_id":BATCHES[-1],"source_run_id":"123","source_sha":"a"*40,
+                        "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
+                roster={"format":"delivery-roster-v1","source":source,
+                        "points":production_points(ids)}
+                roster["sha256"]=hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
+                                   separators=(",",":"),allow_nan=False).encode()).hexdigest()
+                old,new=root/'old',root/'new'
+                report=build_native(state,new,roster)
+                build_native(state,old,roster,legacy_compressed=True)
+                self.assertGreater(report['counts']['shop_chunks'],1)
+                self.assertGreater(report['counts']['uuid_chunks'],0)
+                fast=root/"static"
+                result=build_native(state,fast,roster,static=True)
+                self.assertEqual(result["counts"]["uuid_chunks"],0)
+                self.assertEqual((new/"search.jsonl").read_bytes(),(fast/"search.jsonl").read_bytes())
+                reader=os.environ.get('FRT_TEST_READER_DIR')
+                if reader:
+                    for src,dest in ((old,root/'old-proj'),(new,root/'new-proj')):
+                        dest.mkdir()
+                        subprocess.run(['node',str(ROOT/'frt/sql-serving/project.mjs'),str(src),reader,str(dest)],check=True)
+                    for name in ('search.jsonl','expected.json','search-text.jsonl','store-search.jsonl'):
+                        self.assertEqual([json.loads(x) for x in (root/'old-proj'/name).read_text().splitlines()],
+                                         [json.loads(x) for x in (root/'new-proj'/name).read_text().splitlines()],name)
+            finally:
+                state.close()
+
+    def test_reject_duplicate_and_corrupted_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            plan,registry=fixture(root/"artifacts")
+            with self.assertRaisesRegex(ValueError,"duplicate"):
+                merge_verified(root/"artifacts",registry+[registry[0]],root/"duplicate",plan,workers=2)
+            registry[0]["result"]["sha256"]="0"*64
+            with self.assertRaisesRegex(ValueError,"corrupted"):
+                merge_verified(root/"artifacts",registry,root/"corrupt",plan,workers=2)
+
+    def test_reject_corrupted_frame(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            plan,registry=fixture(root/"artifacts")
+            path=root/"artifacts"/registry[0]["result"]["artifact"]/"state.frames.zst"
+            data=path.read_bytes()
+            path.write_bytes(bytes([data[0]^1])+data[1:])
+            with self.assertRaisesRegex(ValueError,"Corrupted"):
+                merge_verified(root/"artifacts",registry,root/"corrupt-frame",plan,workers=2)
 
 
-if __name__ == "__main__":
+if __name__=="__main__":
     unittest.main()

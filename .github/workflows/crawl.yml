@@ -76,6 +76,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 frt/schedule.py capacity
+      - name: 使用唯一 FR 核心程式
+        run: python3 frt/bootstrap.py
       - name: 驗證掃描點設定及三角網格（爬取前）
         run: node frt/sql-serving/seed_mesh.mjs
       - name: 預先準備爬蟲及 Artifact 共用套件包
@@ -129,6 +131,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 使用唯一 FR 核心程式
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -173,6 +177,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: 使用唯一 FR 核心程式
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -263,17 +269,12 @@ jobs:
 
 
   crawl_coordinator:
-    name: "爬蟲 工作池中央伺服器 00 #${{ matrix.candidate }}"
+    name: 爬蟲 工作池中央伺服器 00
     needs: discover_once
     if: ${{ !cancelled() && needs.discover_once.result == 'success' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        candidate: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     permissions:
       contents: read
       actions: read
@@ -289,25 +290,14 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
           profile: crawl
           artifact-tools: 'true'
-      - name: 競選 Cone NAT 中央伺服器
-        id: elect
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: elect-coordinator
-          index: ${{ matrix.candidate }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: crawl
-          FR_ELECT_WAVE: '0'
-          FR_ELECT_CANDIDATE: ${{ matrix.candidate }}
-          FR_ELECT_TOTAL: '15'
       - name: 取得本 Run 最新可復原工作池快照
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: load-pool
@@ -318,48 +308,15 @@ jobs:
           FR_LOAD_POOL_OUTPUT: data/pool.sqlite
           FR_LOAD_POOL_WAVE: '0'
       - name: 執行本機 SQLite 動態工作池
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: pool-crawl
           index: 0
 
-  crawl_coordinator_gate:
-    name: 爬蟲 工作池放行閘門 00
-    needs: discover_once
-    if: ${{ !cancelled() && needs.discover_once.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      ready: ${{ steps.gate.outputs.ready }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
-      - name: 使用已安裝的共用執行環境
-        uses: ./.github/actions/fr-runtime
-        with:
-          profile: crawl
-          artifact-tools: 'true'
-      - name: 等待中央伺服器鎖定並發布 signal-0
-        id: gate
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: coordinator-gate
-          index: '0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: crawl
-          FR_ELECT_WAVE: '0'
-
   crawl_shard:
     name: "爬蟲工作機 ${{ matrix.worker }}"
-    needs: [discover_once, crawl_coordinator_gate]
-    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl')) && needs.crawl_coordinator_gate.result == 'success' && needs.crawl_coordinator_gate.outputs.ready == 'true' }}
+    needs: discover_once
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
     strategy:
       fail-fast: false
       max-parallel: 15
@@ -389,6 +346,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -410,17 +369,12 @@ jobs:
           if-no-files-found: error
 
   crawl_recovery_coordinator:
-    name: "接手 爬蟲 工作池中央伺服器 00 #${{ matrix.candidate }}"
+    name: 接手 爬蟲 工作池中央伺服器 00
     needs: [discover_once, crawl_recovery_plan]
     if: ${{ !cancelled() && needs.crawl_recovery_plan.result == 'success' && needs.crawl_recovery_plan.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        candidate: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     permissions:
       contents: read
       actions: read
@@ -437,25 +391,14 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
           profile: crawl
           artifact-tools: 'true'
-      - name: 競選 Cone NAT 中央伺服器
-        id: elect
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: elect-coordinator
-          index: ${{ matrix.candidate }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: crawl
-          FR_ELECT_WAVE: '1'
-          FR_ELECT_CANDIDATE: ${{ matrix.candidate }}
-          FR_ELECT_TOTAL: '15'
       - name: 取得本 Run 最新可復原工作池快照
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: load-pool
@@ -466,48 +409,15 @@ jobs:
           FR_LOAD_POOL_OUTPUT: data/pool.sqlite
           FR_LOAD_POOL_WAVE: '1'
       - name: 執行本機 SQLite 動態工作池
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: pool-crawl
           index: 0
 
-  crawl_recovery_coordinator_gate:
-    name: 接手 爬蟲 工作池放行閘門 00
-    needs: [discover_once, crawl_recovery_plan]
-    if: ${{ !cancelled() && needs.crawl_recovery_plan.result == 'success' && needs.crawl_recovery_plan.outputs.active == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      ready: ${{ steps.gate.outputs.ready }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
-      - name: 使用已安裝的共用執行環境
-        uses: ./.github/actions/fr-runtime
-        with:
-          profile: crawl
-          artifact-tools: 'true'
-      - name: 等待中央伺服器鎖定並發布 signal-0
-        id: gate
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: coordinator-gate
-          index: '0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: crawl
-          FR_ELECT_WAVE: '1'
-
   crawl_recovery_workers:
     name: "接手 爬蟲工作機 ${{ matrix.worker }}"
-    needs: [discover_once, crawl_recovery_plan, crawl_recovery_coordinator_gate]
-    if: ${{ !cancelled() && needs.crawl_recovery_plan.result == 'success' && needs.crawl_recovery_plan.outputs.active == 'true' && needs.crawl_recovery_coordinator_gate.result == 'success' && needs.crawl_recovery_coordinator_gate.outputs.ready == 'true' }}
+    needs: [discover_once, crawl_recovery_plan]
+    if: ${{ !cancelled() && needs.crawl_recovery_plan.result == 'success' && needs.crawl_recovery_plan.outputs.active == 'true' }}
     strategy:
       fail-fast: false
       max-parallel: 15
@@ -537,6 +447,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -558,17 +470,12 @@ jobs:
           if-no-files-found: error
 
   crawl_recovery_coordinator_2:
-    name: "接手2 爬蟲 工作池中央伺服器 00 #${{ matrix.candidate }}"
+    name: 接手2 爬蟲 工作池中央伺服器 00
     needs: [discover_once, crawl_recovery_plan_2]
     if: ${{ !cancelled() && needs.crawl_recovery_plan_2.result == 'success' && needs.crawl_recovery_plan_2.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        candidate: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     permissions:
       contents: read
       actions: read
@@ -585,25 +492,14 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
           profile: crawl
           artifact-tools: 'true'
-      - name: 競選 Cone NAT 中央伺服器
-        id: elect
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: elect-coordinator
-          index: ${{ matrix.candidate }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: crawl
-          FR_ELECT_WAVE: '2'
-          FR_ELECT_CANDIDATE: ${{ matrix.candidate }}
-          FR_ELECT_TOTAL: '15'
       - name: 取得本 Run 最新可復原工作池快照
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: load-pool
@@ -614,48 +510,15 @@ jobs:
           FR_LOAD_POOL_OUTPUT: data/pool.sqlite
           FR_LOAD_POOL_WAVE: '2'
       - name: 執行本機 SQLite 動態工作池
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: pool-crawl
           index: 0
 
-  crawl_recovery_coordinator_gate_2:
-    name: 接手2 爬蟲 工作池放行閘門 00
-    needs: [discover_once, crawl_recovery_plan_2]
-    if: ${{ !cancelled() && needs.crawl_recovery_plan_2.result == 'success' && needs.crawl_recovery_plan_2.outputs.active == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      ready: ${{ steps.gate.outputs.ready }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
-      - name: 使用已安裝的共用執行環境
-        uses: ./.github/actions/fr-runtime
-        with:
-          profile: crawl
-          artifact-tools: 'true'
-      - name: 等待中央伺服器鎖定並發布 signal-0
-        id: gate
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: coordinator-gate
-          index: '0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: crawl
-          FR_ELECT_WAVE: '2'
-
   crawl_recovery_workers_2:
     name: "接手2 爬蟲工作機 ${{ matrix.worker }}"
-    needs: [discover_once, crawl_recovery_plan_2, crawl_recovery_coordinator_gate_2]
-    if: ${{ !cancelled() && needs.crawl_recovery_plan_2.result == 'success' && needs.crawl_recovery_plan_2.outputs.active == 'true' && needs.crawl_recovery_coordinator_gate_2.result == 'success' && needs.crawl_recovery_coordinator_gate_2.outputs.ready == 'true' }}
+    needs: [discover_once, crawl_recovery_plan_2]
+    if: ${{ !cancelled() && needs.crawl_recovery_plan_2.result == 'success' && needs.crawl_recovery_plan_2.outputs.active == 'true' }}
     strategy:
       fail-fast: false
       max-parallel: 15
@@ -685,6 +548,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -706,17 +571,12 @@ jobs:
           if-no-files-found: error
 
   crawl_recovery_coordinator_3:
-    name: "接手3 爬蟲 工作池中央伺服器 00 #${{ matrix.candidate }}"
+    name: 接手3 爬蟲 工作池中央伺服器 00
     needs: [discover_once, crawl_recovery_plan_3]
     if: ${{ !cancelled() && needs.crawl_recovery_plan_3.result == 'success' && needs.crawl_recovery_plan_3.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        candidate: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     permissions:
       contents: read
       actions: read
@@ -733,25 +593,14 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
           profile: crawl
           artifact-tools: 'true'
-      - name: 競選 Cone NAT 中央伺服器
-        id: elect
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: elect-coordinator
-          index: ${{ matrix.candidate }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: crawl
-          FR_ELECT_WAVE: '3'
-          FR_ELECT_CANDIDATE: ${{ matrix.candidate }}
-          FR_ELECT_TOTAL: '15'
       - name: 取得本 Run 最新可復原工作池快照
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: load-pool
@@ -762,48 +611,15 @@ jobs:
           FR_LOAD_POOL_OUTPUT: data/pool.sqlite
           FR_LOAD_POOL_WAVE: '3'
       - name: 執行本機 SQLite 動態工作池
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: pool-crawl
           index: 0
 
-  crawl_recovery_coordinator_gate_3:
-    name: 接手3 爬蟲 工作池放行閘門 00
-    needs: [discover_once, crawl_recovery_plan_3]
-    if: ${{ !cancelled() && needs.crawl_recovery_plan_3.result == 'success' && needs.crawl_recovery_plan_3.outputs.active == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      ready: ${{ steps.gate.outputs.ready }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
-      - name: 使用已安裝的共用執行環境
-        uses: ./.github/actions/fr-runtime
-        with:
-          profile: crawl
-          artifact-tools: 'true'
-      - name: 等待中央伺服器鎖定並發布 signal-0
-        id: gate
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: coordinator-gate
-          index: '0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: crawl
-          FR_ELECT_WAVE: '3'
-
   crawl_recovery_workers_3:
     name: "接手3 爬蟲工作機 ${{ matrix.worker }}"
-    needs: [discover_once, crawl_recovery_plan_3, crawl_recovery_coordinator_gate_3]
-    if: ${{ !cancelled() && needs.crawl_recovery_plan_3.result == 'success' && needs.crawl_recovery_plan_3.outputs.active == 'true' && needs.crawl_recovery_coordinator_gate_3.result == 'success' && needs.crawl_recovery_coordinator_gate_3.outputs.ready == 'true' }}
+    needs: [discover_once, crawl_recovery_plan_3]
+    if: ${{ !cancelled() && needs.crawl_recovery_plan_3.result == 'success' && needs.crawl_recovery_plan_3.outputs.active == 'true' }}
     strategy:
       fail-fast: false
       max-parallel: 15
@@ -844,6 +660,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -992,6 +810,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 使用唯一 FR 核心程式
+        run: python3 frt/bootstrap.py
       - name: 下載本次統計指標
         uses: actions/download-artifact@v4
         continue-on-error: true
@@ -1024,6 +844,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 預先準備爬蟲及 Artifact 共用套件包
         uses: ./.github/actions/fr-runtime
         with:
@@ -1143,6 +965,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1184,6 +1008,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1263,17 +1089,12 @@ jobs:
 
 
   db_coordinator:
-    name: "DB 工作池中央伺服器 00 #${{ matrix.candidate }}"
+    name: DB 工作池中央伺服器 00
     needs: db_seed
     if: ${{ !cancelled() && needs.db_seed.result == 'success' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        candidate: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     permissions:
       contents: read
       actions: read
@@ -1289,25 +1110,14 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
           profile: crawl
           artifact-tools: 'true'
-      - name: 競選 Cone NAT 中央伺服器
-        id: elect
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: elect-coordinator
-          index: ${{ matrix.candidate }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: db
-          FR_ELECT_WAVE: '0'
-          FR_ELECT_CANDIDATE: ${{ matrix.candidate }}
-          FR_ELECT_TOTAL: '15'
       - name: 取得本 Run 最新可復原工作池快照
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: load-pool
@@ -1318,48 +1128,15 @@ jobs:
           FR_LOAD_POOL_OUTPUT: data/pool.sqlite
           FR_LOAD_POOL_WAVE: '0'
       - name: 執行本機 SQLite 動態工作池
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: pool-db
           index: 0
 
-  db_coordinator_gate:
-    name: DB 工作池放行閘門 00
-    needs: db_seed
-    if: ${{ !cancelled() && needs.db_seed.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      ready: ${{ steps.gate.outputs.ready }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
-      - name: 使用已安裝的共用執行環境
-        uses: ./.github/actions/fr-runtime
-        with:
-          profile: crawl
-          artifact-tools: 'true'
-      - name: 等待中央伺服器鎖定並發布 signal-0
-        id: gate
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: coordinator-gate
-          index: '0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: db
-          FR_ELECT_WAVE: '0'
-
   db_workers:
     name: "DB 工作機 ${{ matrix.index }}"
-    needs: [db_seed, db_plan, ingest, db_coordinator_gate]
-    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_coordinator_gate.result == 'success' && needs.db_coordinator_gate.outputs.ready == 'true' }}
+    needs: [db_seed, db_plan, ingest]
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' }}
     strategy:
       fail-fast: false
       max-parallel: 15
@@ -1382,8 +1159,8 @@ jobs:
 
   db_recovery_plan:
     name: 只補失敗、未提交的店家
-    needs: [db_seed, db_coordinator_gate, db_workers, db_coordinator]
-    if: ${{ !cancelled() && needs.db_seed.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure' || needs.db_coordinator_gate.outputs.ready == 'false') }}
+    needs: [db_seed, db_workers, db_coordinator]
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure') }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.check.outputs.active }}
@@ -1392,6 +1169,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1423,17 +1202,12 @@ jobs:
 
 
   db_recovery_coordinator:
-    name: "接手 DB 工作池中央伺服器 00 #${{ matrix.candidate }}"
+    name: 接手 DB 工作池中央伺服器 00
     needs: [db_seed, db_recovery_plan]
     if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        candidate: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     permissions:
       contents: read
       actions: read
@@ -1450,25 +1224,14 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
           profile: crawl
           artifact-tools: 'true'
-      - name: 競選 Cone NAT 中央伺服器
-        id: elect
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: elect-coordinator
-          index: ${{ matrix.candidate }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: db
-          FR_ELECT_WAVE: '2'
-          FR_ELECT_CANDIDATE: ${{ matrix.candidate }}
-          FR_ELECT_TOTAL: '15'
       - name: 取得本 Run 最新可復原工作池快照
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: load-pool
@@ -1479,48 +1242,15 @@ jobs:
           FR_LOAD_POOL_OUTPUT: data/pool.sqlite
           FR_LOAD_POOL_WAVE: '2'
       - name: 執行本機 SQLite 動態工作池
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: pool-db
           index: 0
 
-  db_recovery_coordinator_gate:
-    name: 接手 DB 工作池放行閘門 00
-    needs: [db_seed, db_recovery_plan]
-    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      ready: ${{ steps.gate.outputs.ready }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
-      - name: 使用已安裝的共用執行環境
-        uses: ./.github/actions/fr-runtime
-        with:
-          profile: crawl
-          artifact-tools: 'true'
-      - name: 等待中央伺服器鎖定並發布 signal-0
-        id: gate
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: coordinator-gate
-          index: '0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: db
-          FR_ELECT_WAVE: '2'
-
   db_recovery_workers:
     name: "接手 DB 工作機 ${{ matrix.index }}"
-    needs: [db_seed, db_recovery_plan, db_plan, ingest, db_recovery_coordinator_gate]
-    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' && needs.db_recovery_coordinator_gate.result == 'success' && needs.db_recovery_coordinator_gate.outputs.ready == 'true' }}
+    needs: [db_seed, db_recovery_plan, db_plan, ingest]
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
     strategy:
       fail-fast: false
       max-parallel: 15
@@ -1543,8 +1273,8 @@ jobs:
 
   db_recovery_plan_3:
     name: DB 第3輪｜只接手未完成店家
-    needs: [db_seed, db_recovery_plan, db_recovery_coordinator_gate, db_recovery_workers, db_recovery_coordinator]
-    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure' || needs.db_recovery_coordinator_gate.outputs.ready == 'false') }}
+    needs: [db_seed, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure') }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.check.outputs.active }}
@@ -1553,6 +1283,8 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1584,17 +1316,12 @@ jobs:
 
 
   db_recovery_coordinator_3:
-    name: "接手3 DB 工作池中央伺服器 00 #${{ matrix.candidate }}"
+    name: 接手3 DB 工作池中央伺服器 00
     needs: [db_seed, db_recovery_plan_3]
     if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan_3.result == 'success' && needs.db_recovery_plan_3.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        candidate: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     permissions:
       contents: read
       actions: read
@@ -1611,25 +1338,14 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
           profile: crawl
           artifact-tools: 'true'
-      - name: 競選 Cone NAT 中央伺服器
-        id: elect
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: elect-coordinator
-          index: ${{ matrix.candidate }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: db
-          FR_ELECT_WAVE: '3'
-          FR_ELECT_CANDIDATE: ${{ matrix.candidate }}
-          FR_ELECT_TOTAL: '15'
       - name: 取得本 Run 最新可復原工作池快照
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: load-pool
@@ -1640,48 +1356,15 @@ jobs:
           FR_LOAD_POOL_OUTPUT: data/pool.sqlite
           FR_LOAD_POOL_WAVE: '3'
       - name: 執行本機 SQLite 動態工作池
-        if: ${{ steps.elect.outputs.won == 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: pool-db
           index: 0
 
-  db_recovery_coordinator_gate_3:
-    name: 接手3 DB 工作池放行閘門 00
-    needs: [db_seed, db_recovery_plan_3]
-    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan_3.result == 'success' && needs.db_recovery_plan_3.outputs.active == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      ready: ${{ steps.gate.outputs.ready }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
-      - name: 使用已安裝的共用執行環境
-        uses: ./.github/actions/fr-runtime
-        with:
-          profile: crawl
-          artifact-tools: 'true'
-      - name: 等待中央伺服器鎖定並發布 signal-0
-        id: gate
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: coordinator-gate
-          index: '0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FR_ELECT_PHASE: db
-          FR_ELECT_WAVE: '3'
-
   db_recovery_workers_3:
     name: "接手3 DB 工作機 ${{ matrix.index }}"
-    needs: [db_seed, db_recovery_plan_3, db_plan, ingest, db_recovery_coordinator_gate_3]
-    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan_3.result == 'success' && needs.db_recovery_plan_3.outputs.active == 'true' && needs.db_recovery_coordinator_gate_3.result == 'success' && needs.db_recovery_coordinator_gate_3.outputs.ready == 'true' }}
+    needs: [db_seed, db_recovery_plan_3, db_plan, ingest]
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan_3.result == 'success' && needs.db_recovery_plan_3.outputs.active == 'true' }}
     strategy:
       fail-fast: false
       max-parallel: 15
@@ -1717,6 +1400,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - run: python3 frt/bootstrap.py
       - uses: ./.github/actions/fr-runtime
         with:
           profile: db
@@ -1773,14 +1457,14 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 取得固定版本 FR 核心
+        run: python3 frt/bootstrap.py
       - name: 驗證掃描點設定及三角網格（DB16 合併前）
         run: node frt/sql-serving/seed_mesh.mjs
       - name: 準備 Python 執行環境
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
-          cache-dependency-path: requirements.txt
       - name: 安裝所需套件
         run: python3 -m pip install -r requirements.txt
       - name: 接手前確認舊 Run 已停止且來源正確
@@ -1870,7 +1554,7 @@ jobs:
           PY
       - name: 下載成果前先驗證外送覆蓋名冊與三角網格
         timeout-minutes: 5
-        run: python frt/sql-serving/validate_delivery.py data/frt-db-plan.json --output data/verified-delivery.json
+        run: python frt/sql-serving/validate_delivery.py data/frt-db-plan.json
       - name: 依已提交工作池名冊下載實際成果（15 並行）
         timeout-minutes: 100
         env:
@@ -1905,7 +1589,7 @@ jobs:
         with:
           node-version: '22'
       - name: DB16 直接產出靜態地理分片
-        run: python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release --shards-out data/frt-static-shards --delivery-cache data/verified-delivery.json
+        run: python frt/sql-serving/release.py --verified-dir data/db16 --plan data/frt-db-plan.json --output data/frt-release --shards-out data/frt-static-shards
       - name: 保存靜態分片 Artifact 供 02 雙站部署
         uses: actions/upload-artifact@v4
         with:

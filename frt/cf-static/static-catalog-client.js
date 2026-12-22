@@ -11,41 +11,15 @@ function dataUrl(rel) {
 
 const collator = new Intl.Collator("zh-Hant-TW", { numeric: true, sensitivity: "base" });
 let manifestPromise = null;
-const MAX_CELL_CACHE = 24;
-const MAX_LINK_CACHE = 12;
-const MAX_HIST_CACHE = 8;
-const MAX_SCOPE_CACHE = 4;
-const MAX_SEARCH_CACHE = 8;
 const cellCache = new Map();
 const linkCache = new Map();
 const histCache = new Map();
-const scopeCache = new Map();
-const searchCache = new Map();
-
-function lruGet(map, key) {
-  if (!map.has(key)) return undefined;
-  const val = map.get(key);
-  map.delete(key);
-  map.set(key, val);
-  return val;
-}
-
-function lruSet(map, key, val, limit) {
-  if (map.has(key)) map.delete(key);
-  map.set(key, val);
-  while (map.size > limit) {
-    map.delete(map.keys().next().value);
-  }
-  return val;
-}
 
 export function resetGeneration() {
   manifestPromise = null;
   cellCache.clear();
   linkCache.clear();
   histCache.clear();
-  scopeCache.clear();
-  searchCache.clear();
 }
 
 function normText(v) {
@@ -222,39 +196,41 @@ function loadCell(m, ck) {
   const meta = m._leafMeta?.get(ck) || m.cells?.[ck];
   if (!meta) return Promise.resolve(null);
   const fullKey = m.generation + ":" + ck;
-  const cached = lruGet(cellCache, fullKey);
-  if (cached) return cached;
-  const parts = meta.parts || 1;
-  const req = parts > 1
-    ? Promise.all(
-        Array.from({ length: parts }, (_, i) =>
-          fetchGzJson(dataUrl(`data/${m.generation}/cells/${ck}_p${i}.json.gz`))
-        )
-      ).then(mergeCellParts)
-    : fetchGzJson(dataUrl(`data/${m.generation}/cells/${ck}.json.gz`));
-  const p = req.then(cell => {
-    cell._nameNorms = (cell.names || []).map(normText);
-    cell._storeMap = new Map(cell.stores.map(s => [s[0], s]));
-    return cell;
-  }).catch(e => {
-    cellCache.delete(fullKey);
-    throw e;
-  });
-  return lruSet(cellCache, fullKey, p, MAX_CELL_CACHE);
+  if (!cellCache.has(fullKey)) {
+    const parts = meta.parts || 1;
+    const req = parts > 1
+      ? Promise.all(
+          Array.from({ length: parts }, (_, i) =>
+            fetchGzJson(dataUrl(`data/${m.generation}/cells/${ck}_p${i}.json.gz`))
+          )
+        ).then(mergeCellParts)
+      : fetchGzJson(dataUrl(`data/${m.generation}/cells/${ck}.json.gz`));
+    const p = req.then(cell => {
+      cell._nameNorms = (cell.names || []).map(normText);
+      cell._storeMap = new Map(cell.stores.map(s => [s[0], s]));
+      return cell;
+    }).catch(e => {
+      cellCache.delete(fullKey);
+      throw e;
+    });
+    cellCache.set(fullKey, p);
+  }
+  return cellCache.get(fullKey);
 }
 
 function loadLinkBlock(m, blockIdx) {
   const fullKey = `${m.generation}:l:${blockIdx}`;
-  const cached = lruGet(linkCache, fullKey);
-  if (cached) return cached;
-  const pad = String(blockIdx).padStart(3, "0");
-  const p = fetchGzBytes(dataUrl(`data/${m.generation}/links/${pad}.bin.gz`))
-    .then(decodeLinkBlock)
-    .catch(e => {
-      linkCache.delete(fullKey);
-      throw e;
-    });
-  return lruSet(linkCache, fullKey, p, MAX_LINK_CACHE);
+  if (!linkCache.has(fullKey)) {
+    const pad = String(blockIdx).padStart(3, "0");
+    const p = fetchGzBytes(dataUrl(`data/${m.generation}/links/${pad}.bin.gz`))
+      .then(decodeLinkBlock)
+      .catch(e => {
+        linkCache.delete(fullKey);
+        throw e;
+      });
+    linkCache.set(fullKey, p);
+  }
+  return linkCache.get(fullKey);
 }
 
 async function loadLinksForStores(m, sids) {
@@ -284,22 +260,23 @@ function resolveStoreItemLink(m, linkBlocks, sid, ord0, legacyLinkInfo) {
 
 function loadHistBucket(m, bucket) {
   const fullKey = `${m.generation}:h:${bucket}`;
-  const cached = lruGet(histCache, fullKey);
-  if (cached) return cached;
-  const pad = String(bucket).padStart(3, "0");
-  const parts = m.hist_parts?.[String(bucket)] || 1;
-  const req = parts > 1
-    ? Promise.all(
-        Array.from({ length: parts }, (_, i) =>
-          fetchGzJson(dataUrl(`data/${m.generation}/hist/${pad}_p${i}.json.gz`))
-        )
-      ).then(chunks => Object.assign({}, ...chunks))
-    : fetchGzJson(dataUrl(`data/${m.generation}/hist/${pad}.json.gz`));
-  const p = req.catch(e => {
-    histCache.delete(fullKey);
-    throw e;
-  });
-  return lruSet(histCache, fullKey, p, MAX_HIST_CACHE);
+  if (!histCache.has(fullKey)) {
+    const pad = String(bucket).padStart(3, "0");
+    const parts = m.hist_parts?.[String(bucket)] || 1;
+    const req = parts > 1
+      ? Promise.all(
+          Array.from({ length: parts }, (_, i) =>
+            fetchGzJson(dataUrl(`data/${m.generation}/hist/${pad}_p${i}.json.gz`))
+          )
+        ).then(chunks => Object.assign({}, ...chunks))
+      : fetchGzJson(dataUrl(`data/${m.generation}/hist/${pad}.json.gz`));
+    const p = req.catch(e => {
+      histCache.delete(fullKey);
+      throw e;
+    });
+    histCache.set(fullKey, p);
+  }
+  return histCache.get(fullKey);
 }
 
 function findContainingTriangle(m, a, b) {
@@ -322,79 +299,68 @@ async function resolveScope(m, loc) {
   if (!loc?.enabled || !Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(r) || r < 0.1 || r > 5) {
     throw Error("invalid_location");
   }
-  const scopeKey = `${m.generation}|${a}|${b}|${r}`;
-  const cached = lruGet(scopeCache, scopeKey);
-  if (cached) return cached;
+  const g = m.grid_deg;
+  const dLat = r / 110.0;
+  const dLon = r / (111.32 * Math.max(0.1, Math.cos((a * Math.PI) / 180)));
+  const latMin = a - dLat, latMax = a + dLat;
+  const lonMin = b - dLon, lonMax = b + dLon;
+  const rMin = Math.floor(latMin / g), rMax = Math.floor(latMax / g);
+  const cMin = Math.floor(lonMin / g), cMax = Math.floor(lonMax / g);
 
-  const p = (async () => {
-    const g = m.grid_deg;
-    const dLat = r / 110.0;
-    const dLon = r / (111.32 * Math.max(0.1, Math.cos((a * Math.PI) / 180)));
-    const latMin = a - dLat, latMax = a + dLat;
-    const lonMin = b - dLon, lonMax = b + dLon;
-    const rMin = Math.floor(latMin / g), rMax = Math.floor(latMax / g);
-    const cMin = Math.floor(lonMin / g), cMax = Math.floor(lonMax / g);
-
-    const cellKeys = new Set();
-    for (let ri = rMin; ri <= rMax; ri++) {
-      for (let ci = cMin; ci <= cMax; ci++) {
-        const ck = `${ri}_${ci}`;
-        const info = m.cells[ck];
-        if (!info) continue;
-        if (Array.isArray(info.sub)) {
-          for (const leaf of info.sub) {
-            const [lLat0, lLat1, lLon0, lLon1] = leaf.b;
-            if (lLat1 >= latMin && lLat0 <= latMax && lLon1 >= lonMin && lLon0 <= lonMax) {
-              cellKeys.add(leaf.k);
-            }
+  const cellKeys = new Set();
+  for (let ri = rMin; ri <= rMax; ri++) {
+    for (let ci = cMin; ci <= cMax; ci++) {
+      const ck = `${ri}_${ci}`;
+      const info = m.cells[ck];
+      if (!info) continue;
+      if (Array.isArray(info.sub)) {
+        for (const leaf of info.sub) {
+          const [lLat0, lLat1, lLon0, lLon1] = leaf.b;
+          if (lLat1 >= latMin && lLat0 <= latMax && lLon1 >= lonMin && lLon0 <= lonMax) {
+            cellKeys.add(leaf.k);
           }
-        } else {
-          cellKeys.add(ck);
         }
+      } else {
+        cellKeys.add(ck);
       }
     }
+  }
 
-    // Delivery triangle observed stores
-    const observedIds = new Set();
-    const tri = findContainingTriangle(m, a, b);
-    if (tri) {
-      const counts = new Map();
-      for (const pid of tri) {
-        const pt = m.delivery_points[String(pid)];
-        if (!pt) continue;
-        for (const sid of pt[2]) counts.set(sid, (counts.get(sid) || 0) + 1);
-      }
-      for (const [sid, cnt] of counts) {
-        if (cnt === 3) {
-          observedIds.add(sid);
-          const ck = m.store_cell[String(sid)];
-          if (ck) cellKeys.add(ck);
-        }
+  // Delivery triangle observed stores
+  const observedIds = new Set();
+  const tri = findContainingTriangle(m, a, b);
+  if (tri) {
+    const counts = new Map();
+    for (const pid of tri) {
+      const pt = m.delivery_points[String(pid)];
+      if (!pt) continue;
+      for (const sid of pt[2]) counts.set(sid, (counts.get(sid) || 0) + 1);
+    }
+    for (const [sid, cnt] of counts) {
+      if (cnt === 3) {
+        observedIds.add(sid);
+        const ck = m.store_cell[String(sid)];
+        if (ck) cellKeys.add(ck);
       }
     }
+  }
 
-    const cells = (await Promise.all([...cellKeys].map(ck => loadCell(m, ck)))).filter(Boolean);
-    const scopedStores = [];
-    const seen = new Set();
-    for (const cell of cells) {
-      for (const st of cell.stores) {
-        const sid = st[0];
-        if (seen.has(sid)) continue;
-        const dist = kmDistance(a, b, st[5], st[6]);
-        const inRadius = dist <= r;
-        if (inRadius || observedIds.has(sid)) {
-          seen.add(sid);
-          scopedStores.push({ st, cell, outside: !inRadius, dist });
-        }
+  const cells = (await Promise.all([...cellKeys].map(ck => loadCell(m, ck)))).filter(Boolean);
+  const scopedStores = [];
+  const seen = new Set();
+  for (const cell of cells) {
+    for (const st of cell.stores) {
+      const sid = st[0];
+      if (seen.has(sid)) continue;
+      const dist = kmDistance(a, b, st[5], st[6]);
+      const inRadius = dist <= r;
+      if (inRadius || observedIds.has(sid)) {
+        seen.add(sid);
+        scopedStores.push({ st, cell, outside: !inRadius, dist });
       }
     }
-    return { a, b, r, scopeKey, scopedStores };
-  })().catch(e => {
-    scopeCache.delete(scopeKey);
-    throw e;
-  });
-
-  return lruSet(scopeCache, scopeKey, p, MAX_SCOPE_CACHE);
+  }
+  return { a, b, r, scopedStores };
 }
 
 function tok(m, kind, id) {
@@ -733,21 +699,9 @@ export function compareProductByRules(a, b, sortRules) {
   return ((b.st[7] || 0) - (a.st[7] || 0)) || (a.st[0] - b.st[0]) || (a.it[0] - b.it[0]);
 }
 
-function parseTimestampMs(raw) {
-  if (raw == null || raw === "") return null;
-  if (typeof raw === "number") return Number.isFinite(raw) ? (raw < 1e12 ? raw * 1000 : raw) : null;
-  const s = String(raw).trim();
-  if (/^\d{14}$/.test(s)) {
-    const ms = Date.parse(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}+08:00`);
-    return Number.isFinite(ms) ? ms : null;
-  }
-  const ms = Date.parse(s);
-  return Number.isFinite(ms) ? ms : null;
-}
-
 async function runProductSearch(opts = {}) {
   const m = await getManifest();
-  const { scopeKey, scopedStores } = await resolveScope(m, opts.location);
+  const { scopedStores } = await resolveScope(m, opts.location);
   const kind = opts.kind || "global";
   const defaultSort = kind === "discounts" ? "discount_desc" : kind === "newProducts" ? "new_desc" : "price_asc";
   const sortRules = normalizeSortRules(opts.sorts != null ? opts.sorts : opts.sort, defaultSort);
@@ -761,139 +715,100 @@ async function runProductSearch(opts = {}) {
   const minDiscount = Number.isFinite(parsedMinDiscount) ? parsedMinDiscount : 30;
   const minSavings = Number(opts.minSavings) || 0;
   let priceLo = null, priceHi = null;
-  const isNewOrGlobal = kind === "global" || kind === "newProducts";
-  if (isNewOrGlobal && /^(0-100|100-200|200-500|500-)$/.test(opts.priceRange || "")) {
+  if ((kind === "global" || kind === "newProducts") && /^(0-100|100-200|200-500|500-)$/.test(opts.priceRange || "")) {
     const [lo, hi] = opts.priceRange.split("-");
     priceLo = Number(lo) * 100;
     priceHi = hi ? Number(hi) * 100 : null;
   }
-  const parsedNewDays = isNewOrGlobal ? Number(opts.newDays) : 0;
-  const newDays = Number.isFinite(parsedNewDays) && parsedNewDays > 0 ? parsedNewDays : 0;
-  const newPromo = isNewOrGlobal ? String(opts.newPromo || "all") : "all";
-  const groupDeals = kind === "discounts" && opts.groupDeals !== false;
-  const searchKey = JSON.stringify([
-    scopeKey, kind, sortRules, promo, city, category, words, dropOnly,
-    minDiscount, minSavings, priceLo, priceHi, newDays, newPromo, groupDeals,
-  ]);
 
-  let list = lruGet(searchCache, searchKey);
-  if (!list) {
-    let firstSeenCutoffMs = null;
-    if (newDays > 0) {
-      const latestMs = parseTimestampMs(m._latestTime) ?? Date.now();
-      firstSeenCutoffMs = latestMs - newDays * 86400000;
-    }
-    const needDealStarted = sortRules.includes("discount_started_desc") || sortRules.includes("discount_started_asc");
-    const candidates = [];
-    for (const { st, cell, outside, dist } of scopedStores) {
-      if (city && city !== "全部" && !st[3].includes(city)) continue;
-      const items = cell.items[String(st[0])];
-      if (!items) continue;
-      for (const it of items) {
-        const flags = it[4];
-        if (!(flags & 1)) continue;
-        if (dropOnly) {
-          if (!(flags & 2) || it[5] < minDiscount || it[6] < minSavings) continue;
-        } else if (kind === "newProducts") {
-          if (!(flags & 16)) continue;
-        } else if (kind === "promos" || (kind === "global" && hasPromoOnly)) {
-          if (!(flags & 64)) continue;
-        }
-        if (newPromo === "yes" && !(flags & 64)) continue;
-        if (newPromo === "no" && (flags & 64)) continue;
-        if (firstSeenCutoffMs != null) {
-          const firstMs = parseTimestampMs(m.times?.[it[9]]);
-          if (firstMs == null || firstMs < firstSeenCutoffMs) continue;
-        }
-        const pr = m.prices[String(it[3])];
-        if (!pr) continue;
-        if (kind === "promos" && promo) {
-          if (promo === "平台優惠" && !(flags & 32)) continue;
-          else if (promo === "買一送一" && (!(flags & 32) || !/^買\d+送\d+$/.test(pr[3]))) continue;
-          else if (promo === "折" && (!(flags & 32) || pr[3] !== "直接折價")) continue;
-          else if (["半價", "加1元", "多入"].includes(promo)) continue;
-        }
-        const unit = (flags & 128) && pr[1] > 0 ? pr[1] : null;
-        if (priceLo != null && (unit == null || unit < priceLo || (priceHi != null && unit >= priceHi))) continue;
-        if (category && category !== "全部" && !(m.categories[it[2]] || "").includes(category)) continue;
-        if (words.length) {
-          const nn = cell._nameNorms[it[1]] || "";
-          const cn = m._catNorms[it[2]] || "";
-          const sn = st[10] || "";
-          let ok = true;
-          for (const w of words) {
-            if (!nn.includes(w) && !cn.includes(w) && !sn.includes(w)) { ok = false; break; }
-          }
-          if (!ok) continue;
-        }
-        const discountSort = dropOnly ? it[5] : Math.max(it[5], (flags & 32) ? it[7] : 0);
-        const dateSort = m.times[kind === "newProducts" && !dropOnly ? it[9] : it[8]] ?? null;
-        let dealStartedMs = null;
-        let dealStartedDay = null;
-        if (needDealStarted) {
-          const dealStartedStr = it[36]?.[0] || "";
-          if (dealStartedStr) {
-            const dealStartedParsed = Date.parse(dealStartedStr);
-            dealStartedMs = Number.isFinite(dealStartedParsed) ? dealStartedParsed : null;
-            dealStartedDay = parseDealDayKey(dealStartedStr);
-          }
-        }
-        candidates.push({ st, cell, it, outside, dist, unit, discountSort, dateSort, dealStartedMs, dealStartedDay, pr });
+  const candidates = [];
+  for (const { st, cell, outside, dist } of scopedStores) {
+    if (city && city !== "全部" && !st[3].includes(city)) continue;
+    const items = cell.items[String(st[0])];
+    if (!items) continue;
+    for (const it of items) {
+      const flags = it[4];
+      if (!(flags & 1)) continue;
+      if (dropOnly) {
+        if (!(flags & 2) || it[5] < minDiscount || it[6] < minSavings) continue;
+      } else if (kind === "newProducts") {
+        if (!(flags & 16)) continue;
+      } else if (kind === "promos" || (kind === "global" && hasPromoOnly)) {
+        if (!(flags & 64)) continue;
       }
-    }
-
-    // Group deals for discounts tab (applied before countOnly so discountCount matches rendered total)
-    list = candidates;
-    if (groupDeals) {
-      const groups = new Map();
-      for (const c of candidates) {
-        const name = c.cell.names[c.it[1]] || "";
-        const di = c.it[36];
-        const key = di
-          ? `${name}|${di[1]}|${di[2]}|${di[3]}|${di[6]}|${c.it[5]}|${c.it[6]}`
-          : `${c.st[0]}:${c.it[0]}`;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(c);
+      const pr = m.prices[String(it[3])];
+      if (!pr) continue;
+      if (kind === "promos" && promo) {
+        if (promo === "平台優惠" && !(flags & 32)) continue;
+        else if (promo === "買一送一" && (!(flags & 32) || !/^買\d+送\d+$/.test(pr[3]))) continue;
+        else if (promo === "折" && (!(flags & 32) || pr[3] !== "直接折價")) continue;
+        else if (["半價", "加1元", "多入"].includes(promo)) continue;
       }
-      list = [];
-      const dealStartRule = sortRules.find(r => r === "discount_started_desc" || r === "discount_started_asc");
-      const tieBreak = (a, b) => (b.st[7] || 0) - (a.st[7] || 0) || a.st[0] - b.st[0] || a.it[0] - b.it[0];
-      for (const members of groups.values()) {
-        if (dealStartRule) {
-          const desc = dealStartRule === "discount_started_desc";
-          members.sort((a, b) => (
-            cmpNull(a.dealStartedDay, b.dealStartedDay, desc)
-            || cmpNull(a.dealStartedMs, b.dealStartedMs, desc)
-            || compareProductByRules(a, b, sortRules)
-          ));
-        } else if (sortRules.length > 1) {
-          members.sort((a, b) => compareProductByRules(a, b, sortRules));
-        } else {
-          members.sort(tieBreak);
+      const unit = (flags & 128) && pr[1] > 0 ? pr[1] : null;
+      if (priceLo != null && (unit == null || unit < priceLo || (priceHi != null && unit >= priceHi))) continue;
+      if (category && category !== "全部" && !(m.categories[it[2]] || "").includes(category)) continue;
+      if (words.length) {
+        const nn = cell._nameNorms[it[1]] || "";
+        const cn = m._catNorms[it[2]] || "";
+        const sn = st[10] || "";
+        let ok = true;
+        for (const w of words) {
+          if (!nn.includes(w) && !cn.includes(w) && !sn.includes(w)) { ok = false; break; }
         }
-        const rep = { ...members[0], _members: members.length > 1 ? members : null };
-        list.push(rep);
+        if (!ok) continue;
       }
+      const discountSort = dropOnly ? it[5] : Math.max(it[5], (flags & 32) ? it[7] : 0);
+      const dateSort = m.times[kind === "newProducts" && !dropOnly ? it[9] : it[8]] ?? null;
+      const dealStartedStr = it[36]?.[0] || "";
+      const dealStartedParsed = dealStartedStr ? Date.parse(dealStartedStr) : NaN;
+      const dealStartedMs = Number.isFinite(dealStartedParsed) ? dealStartedParsed : null;
+      const dealStartedDay = parseDealDayKey(dealStartedStr);
+      candidates.push({ st, cell, it, outside, dist, unit, discountSort, dateSort, dealStartedMs, dealStartedDay, pr });
     }
-
-    if (opts.countOnly) return { total: list.length, rows: [], hasNext: false };
-
-    list.sort((a, b) => compareProductByRules(a, b, sortRules));
-    lruSet(searchCache, searchKey, list, MAX_SEARCH_CACHE);
-  } else if (opts.countOnly) {
-    return { total: list.length, rows: [], hasNext: false };
   }
+
+  // Group deals for discounts tab (applied before countOnly so discountCount matches rendered total)
+  let list = candidates;
+  if (kind === "discounts" && opts.groupDeals !== false) {
+    const groups = new Map();
+    for (const c of candidates) {
+      const name = c.cell.names[c.it[1]] || "";
+      const di = c.it[36];
+      const key = di
+        ? `${name}|${di[1]}|${di[2]}|${di[3]}|${di[6]}|${c.it[5]}|${c.it[6]}`
+        : `${c.st[0]}:${c.it[0]}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(c);
+    }
+    list = [];
+    const dealStartRule = sortRules.find(r => r === "discount_started_desc" || r === "discount_started_asc");
+    const tieBreak = (a, b) => (b.st[7] || 0) - (a.st[7] || 0) || a.st[0] - b.st[0] || a.it[0] - b.it[0];
+    for (const members of groups.values()) {
+      if (dealStartRule) {
+        const desc = dealStartRule === "discount_started_desc";
+        members.sort((a, b) => (
+          cmpNull(a.dealStartedDay, b.dealStartedDay, desc)
+          || cmpNull(a.dealStartedMs, b.dealStartedMs, desc)
+          || compareProductByRules(a, b, sortRules)
+        ));
+      } else if (sortRules.length > 1) {
+        members.sort((a, b) => compareProductByRules(a, b, sortRules));
+      } else {
+        members.sort(tieBreak);
+      }
+      const rep = { ...members[0], _members: members.length > 1 ? members : null };
+      list.push(rep);
+    }
+  }
+
+  if (opts.countOnly) return { total: list.length, rows: [], hasNext: false };
+
+  list.sort((a, b) => compareProductByRules(a, b, sortRules));
 
   const page = Math.max(1, Number(opts.page) || 1);
   const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 50));
   const start = (page - 1) * pageSize;
-  let pageSlice;
-  if (opts.expandGroup && opts.groupKey) {
-    const exact = list.find(c => `${c.st[1]}|${c.st[0]}:${c.it[0]}` === opts.groupKey);
-    pageSlice = exact ? [exact] : list.slice(start, start + pageSize);
-  } else {
-    pageSlice = list.slice(start, start + pageSize);
-  }
+  const pageSlice = list.slice(start, start + pageSize);
   const neededSids = new Set();
   for (const c of pageSlice) {
     neededSids.add(c.st[0]);
@@ -921,13 +836,7 @@ async function runProductSearch(opts = {}) {
         };
       });
       if (c._members.length > 3 && !opts.expandGroup) {
-        card.group_lookup = {
-          ...opts,
-          page: start + idx + 1,
-          pageSize: 1,
-          expandGroup: true,
-          groupKey: `${c.st[1]}|${c.st[0]}:${c.it[0]}`,
-        };
+        card.group_lookup = { ...opts, page: start + idx + 1, pageSize: 1, expandGroup: true };
       }
     }
     return card;
@@ -992,7 +901,7 @@ export async function packedHistory(storeUuid, productUuid) {
   if (!variants) return [];
   const events = [];
   for (const [maskHex, menu, kind0, buy0, free0, received, payable] of variants) {
-    const stateObj = {
+    const stateStr = JSON.stringify({
       price: menu / 100,
       quantity: received,
       promo_type: kind0 === 0 ? "無" : kind0 === 1 ? `買${buy0}送${free0}` : "直接折價",
@@ -1001,8 +910,7 @@ export async function packedHistory(storeUuid, productUuid) {
       menu_quote_valid: true,
       price_valid: false,
       delivery_available: false,
-    };
-    const stateStr = JSON.stringify(stateObj);
+    });
     const nBytes = maskHex.length / 2;
     for (let bi = 0; bi < nBytes; bi++) {
       const byteVal = parseInt(maskHex.slice(bi * 2, bi * 2 + 2), 16);
@@ -1011,39 +919,11 @@ export async function packedHistory(storeUuid, productUuid) {
         if (!(byteVal & (1 << bit))) continue;
         const obs = m.batch_keys[bi * 8 + bit];
         if (obs && obs[1]) {
-          events.push({ event_time: obs[1], event_type: "MENU_QUOTE", new_state: stateStr, parsed_state: stateObj });
+          events.push({ event_time: obs[1], event_type: "MENU_QUOTE", new_state: stateStr });
         }
       }
     }
   }
   events.sort((a, b) => (a.event_time < b.event_time ? -1 : a.event_time > b.event_time ? 1 : 0));
   return events;
-}
-
-export async function checkLatestGeneration() {
-  if (!manifestPromise) return false;
-  try {
-    const current = await manifestPromise;
-    const res = await fetch(dataUrl("data/latest.json") + "?t=" + Date.now(), {
-      cache: "no-store",
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) return false;
-    const latest = await res.json();
-    const nextGen = latest?.generation || latest?.manifest;
-    const curGen = latest?.generation ? current?.generation : current?.manifest;
-    return Boolean(nextGen && curGen && nextGen !== curGen);
-  } catch {
-    return false;
-  }
-}
-
-export function __getCacheStats() {
-  return {
-    cells: cellCache.size,
-    links: linkCache.size,
-    hist: histCache.size,
-    scopes: scopeCache.size,
-    searches: searchCache.size,
-  };
 }

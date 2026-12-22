@@ -5,10 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from datetime import datetime
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT/p) for p in ("frt/sql-serving", "frt/tests", "src", "src/fr_db")]
+sys.path[:0] = [str(ROOT/p) for p in ("frt/sql-serving", "src", "src/fr_db", "tests")]
 from db_failure_policy import terminal_counts, terminal_registry, quarantine_record
 from db_store_result import compute_store
-from test_helpers import document
+from test_packed_updates import document
 from verified_prices import quote_from_native_item
 
 class DBFailurePolicyTests(unittest.TestCase):

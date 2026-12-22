@@ -60,8 +60,8 @@ export function deliveryProjection(points,regions,readBlock,decodeDeltas,geos,di
 }
 export function preflightFRTSeed(rootDir=root,actualPoints=null){
   const {config,regions}=loadFRTSeed(rootDir);
-  if(config.discovery_expected_points!==regions.size)throw Error('FRT discovery_expected_points mismatch');
-  const points=actualPoints??(Array.isArray(config.discovery_points)?config.discovery_points.map(p=>[p.id,p.latitude,p.longitude]):[...regions.entries()].map(([id,r])=>[id,r.lat,r.lon]));
+  if(!Array.isArray(config.discovery_points)||config.discovery_expected_points!==regions.size)throw Error('FRT bootstrap did not populate the complete discovery point directory');
+  const points=actualPoints??config.discovery_points.map(p=>[p.id,p.latitude,p.longitude]);
   // Same great-circle formula as the pinned FR reader.
   const distance=(a,b,c,d)=>{
     if(![a,b,c,d].every(Number.isFinite))return Infinity;

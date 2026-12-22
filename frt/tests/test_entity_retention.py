@@ -5,10 +5,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "src/fr_db"), str(ROOT / "frt/tests")]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "src/fr_db")]
 from frt_entity_retention import retain_shop
 from db_store_result import compute_store
-from test_helpers import observation, SID
+sys.path.insert(0, str(ROOT / "src/fr_db/tests"))
+from test_db_store_result import observation, SID
 from price_retention import TW
 
 
