@@ -336,7 +336,7 @@
   }
 
   async function submitToSupabase(payload) {
-    const response = await fetch(FEEDBACK_ENDPOINT, {
+    const post = body => fetch(FEEDBACK_ENDPOINT, {
       method: 'POST',
       headers: {
         apikey: SUPABASE_KEY,
@@ -345,15 +345,31 @@
         'Content-Profile': SUPABASE_SCHEMA,
         Prefer: 'return=minimal'
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(body)
     });
+
+    let response = await post(payload);
     if (!response.ok) {
-      let detail = `HTTP ${response.status}`;
+      let errBody = null;
       try {
-        const err = await response.json();
-        if (err?.message) detail = err.message;
+        errBody = await response.json();
       } catch (_) {}
-      throw new Error(detail);
+
+      if (
+        response.status === 400
+        && Object.prototype.hasOwnProperty.call(payload, 'image_urls')
+        && (errBody?.code === 'PGRST204' || String(errBody?.message || '').includes('image_urls'))
+      ) {
+        const { image_urls: _omit, ...fallbackPayload } = payload;
+        response = await post(fallbackPayload);
+        if (response.ok) return true;
+        errBody = null;
+        try {
+          errBody = await response.json();
+        } catch (_) {}
+      }
+
+      throw new Error(errBody?.message || `HTTP ${response.status}`);
     }
     return true;
   }
@@ -763,6 +779,7 @@
           category: selectedCategory,
           message: text,
           contact: contact || null,
+          image_urls: uploadedUrls,
           ...env,
           context: {
             ...env.context,

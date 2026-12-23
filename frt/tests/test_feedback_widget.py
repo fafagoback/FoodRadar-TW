@@ -302,14 +302,13 @@ class FeedbackWidgetTest(unittest.TestCase):
                         self.assertIn("multipart/form-data", call["content_type"])
 
                     self.assertEqual(len(captured), 1)
-                    self.assertEqual(
-                        captured[0]["body"]["context"]["images"],
-                        [
-                            "https://i.ibb.co/mock1/shot1.png",
-                            "https://i.ibb.co/mock2/shot2.png",
-                            "https://i.ibb.co/mock3/shot3.png",
-                        ],
-                    )
+                    expected_urls = [
+                        "https://i.ibb.co/mock1/shot1.png",
+                        "https://i.ibb.co/mock2/shot2.png",
+                        "https://i.ibb.co/mock3/shot3.png",
+                    ]
+                    self.assertEqual(captured[0]["body"]["image_urls"], expected_urls)
+                    self.assertEqual(captured[0]["body"]["context"]["images"], expected_urls)
                 finally:
                     ctx.close()
 

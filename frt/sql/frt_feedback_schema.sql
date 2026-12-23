@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS "FRT".feedback (
   category text NOT NULL CHECK (category IN ('價格/優惠有誤', '功能許願', '介面或操作異常', '其他建議')),
   message text NOT NULL CHECK (char_length(btrim(message)) BETWEEN 1 AND 500),
   contact text CHECK (contact IS NULL OR char_length(contact) <= 200),
+  image_urls text[] NOT NULL DEFAULT '{}'::text[] CHECK (coalesce(array_length(image_urls, 1), 0) <= 3),
   page_stage text NOT NULL DEFAULT 'landing' CHECK (page_stage IN ('landing', 'results')),
   current_tab text,
   latitude double precision,
@@ -26,6 +27,9 @@ CREATE TABLE IF NOT EXISTS "FRT".feedback (
   -- context jsonb includes device/location/filter/sort metadata and images (string[] of ImgBB URLs)
   context jsonb NOT NULL DEFAULT '{}'::jsonb
 );
+
+ALTER TABLE "FRT".feedback
+  ADD COLUMN IF NOT EXISTS image_urls text[] NOT NULL DEFAULT '{}'::text[];
 
 CREATE INDEX IF NOT EXISTS frt_feedback_created_at_idx ON "FRT".feedback (created_at DESC);
 CREATE INDEX IF NOT EXISTS frt_feedback_category_idx ON "FRT".feedback (category);
