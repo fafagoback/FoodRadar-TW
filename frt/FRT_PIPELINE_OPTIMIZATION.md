@@ -4,8 +4,30 @@
 - 盤點版本：`main` / `bacac12bebd63605c565129052af53674e6316cf`
 - 共用 FR 核心版本：`b5c7072bdecef186dce59f1515082aaf85e6da68`（依 FRT config.json 釘選）
 - 狀態：**規格與現況盤點已完成；以下改版尚未實作或驗收。**
-- 覆核補充：2026-12-23（已對照現行程式碼完成技術覆核與補充建議，見第 9 節）
+- 覆核補充：2026-12-23（Gemini 修訂 `dbd10b03`；再覆核歷史決策、回退紀錄及現行實碼，見第 0、9 節。所有實作仍待進行。）
 - 原則：不為了縮短 YAML 而犧牲資料完整性、失敗接手能力、既有商品規則或網站功能。
+
+## 0. 歷史決策與最高優先限制（實作前必讀）
+
+本次不是第一次討論／嘗試這些最佳化。**以下限制優先於第 4、6、7、9 節任何一般性建議。** 不得將曾經回退的實作直接重新合併，不得以縮時為理由推翻使用者已確認的設計。
+
+| 日期及證據 | 已確認的要求／實際歷史 | 本次處置 |
+|---|---|---|
+| 11/25、12/01：使用者既有 FR/FRT 架構要求 | FR 為唯一共同核心；FRT 參考 FR 並保持全台適配，不長期維護兩份分叉核心。15 台動態領單店，不能退回預先固定分配。 | **硬限制**：保留 config 中釘選 FR SHA、bootstrap 及共同核心，FRT 靜態分片適配可獨立；禁止再次將整套 FR 原始碼複製進 FRT 或取消 bootstrap。 |
+| 12/01：使用者要求比較 2/4/8 執行緒、多進程，結果完全一致 | 不接受直接改 16 執行緒或未經實驗的效能推估。 | 只在隔離 benchmark 比較並行策略；正式爬蟲及 DB 15 台各 8 執行緒保持不變。 |
+| 12/01、12/09：使用者拒絕 02/03 額外驗收 | 截圖只做監督；02 只管部署、03 只管清理；不加回瀏覽器、截圖、恢復/快取、重複驗收 Job。 | **硬限制**：新舊 parity、壓縮實驗、故障演練在開發時執行；正式只保留必要來源、部署指標、防舊批次覆蓋及防誤刪等安全機制，不擴張為新的驗收流程。現有 State 指標提交的必要依賴不可擅自切斷。 |
+| 12/02：使用者明確要求未經同意不得自建自動排程；[12/21 3cb45c647](https://github.com/fafagoback/FoodRadar-TW/commit/3cb45c647e08a51d8354b6c26a24ddc2281fe931) | 03 的獨立 cron（台灣時間 03:00）以及最近 12 小時判斷確實被刪除。 | **取消先前建議的每日獨立排程**。維持 01→02→03 交接，優化清理 API 掃描；不自行改 GAS 06/12/18 時段或新增排程。 |
+| 12/08、12/10、12/15：容量與壓縮研究 | 使用者拒絕提高舊免費 DB 上限、縮短歷史、減少店家商品；要求無損、容量實測。12/15 也已指出前 15 台預處理和 DB16 共用字典原本就存在。 | **不以較大成品換取速度**。gzip-6、igzip、字典切分等只可作隔離對照；未證明實際成品與功能皆不劣於基準，不可上正式。舊 SQL 500 MB 上限不等於現行 CF 切片上限。 |
+| 12/08–12/17：工作機要求 | 不為統計修改爬蟲；15×8、動態領取、單包交付；429 不等冷卻直接換台、上傳失敗重傳不重爬；按最後有效台次實際成功上傳判定整個工作機，個別失敗仍紅叉。DB 15 台首輪均無法連線時換中央並重啟整組，接續保留已有成果。 | **硬限制**：保留動態池及中央故障偵測，不能用固定分片、只看 Job conclusion、吞退出碼、無條件清池或復原時重爬替代。保持現行 config 的速率策略及時段，不沿用過時的抓取間隔建議。 |
+| 12/11：使用者拒絕 CF / SB Worker（商品資料管線） | 不使用付費後端或外部解壓服務取代免費架構。 | **硬限制**：不引入 Cloudflare Workers、Pages Functions、D1、R2、Supabase 作爬蟲／商品資料運算、儲存及中繼；既存獨立網站回饋資料功能不屬本次改動。 |
+| 12/15：既有 DB16 預處理方案；[12/16 227334e4a](https://github.com/fafagoback/FoodRadar-TW/commit/227334e4a8a1f2c5bf30f0a89728bf640b232cf8) | 已有 worker serving.frames、DB16 row-cache、受限 cell/history 壓縮並行；不是從完全單執行緒或無預處理開始。 | 先量測既有契約及快取命中，僅移除實際重複運算；不得失去全域去重與分桶結果。 |
+| [12/21 ab3022665](https://github.com/fafagoback/FoodRadar-TW/commit/ab3022665c907417f2a9ef884f5ab696f1e8a47f)、[12/22 cf387c792](https://github.com/fafagoback/FoodRadar-TW/commit/cf387c792) | DB 工作機曾在無法直連中央時仍浪費 3.9 GB Artifact 下載，特地新增 UDP/NAT precheck 與 Runtime API 修正。當前 FR 核心 production 是 local-only。更早文檔曾提議 HF Range，但未找到使用者逐字否決 Range 的證據。 | 只拆 db_seed 的 metadata；不把工作機改回每店遠端 Range、外部 relay 或固定分配。保留 precheck、完整本地下載及 repair，若未來有需求且獨立實驗有顯著收益，再另提案取得同意。 |
+| [12/22 107363711](https://github.com/fafagoback/FoodRadar-TW/commit/1073637119812abaf4992258c11a3ce29b89571f) → [bd2464811](https://github.com/fafagoback/FoodRadar-TW/commit/bd2464811bebdcb8a5f7d3918adc798a9e608419) | **曾實作 Gemini 現在提議的直接分片**（shard_prep.py、geo_rank.mjs、build_from_state），同時取消 FR bootstrap、改核心及工作池，之後使用者因 #420 故障明確要求回到中午 12:00 版本。回退移除了該實作。先前故障調查指出 pyarrow、bootstrap 及 coordinator 介面等問題；不能僅據此斷定直出分片演算法本身不可行。 | **禁止 cherry-pick 或整包復活該重構**。只可在固定現行 FR 核心與工作池不動的條件下，以回退前差異作研究參考；先從 DB16 入口、離線已驗證輸入及新舊成品對照開始，逐一提交。 |
+| 12/22–12/23：店家/商品留存要求；[a9a96eb8](https://github.com/fafagoback/FoodRadar-TW/commit/a9a96eb8cac78e105e24db3c10823dbf16a17c05) | HF State/價格歷史：60 天；確認店家或商品消失時 CF 應即移除；刻意跳過或爬取失敗時可暫時沿用但最多 24 小時。現行程式 scoped 門檻是 23h、批次時間用 workflow run created_at。12/23 另有前端歷史可能包含已下架商品的待查事項。 | **硬限制**：不把 23h 擅改為 60 天／無限或把 60 天 State 刪成 23h；只發布有效可搜尋內容。已確認消失與未觀測必須分開判定。若現行輸出本身違反規則，單獨修正並驗收，不能以盲目比對舊錯誤結果作正確性標準。 |
+| 12/18–12/23：Raw 備份要求 | 只處理未來 Action 中真正純備份的資料，單包、無損、極限小；不得拿既有 HF State、Workload、日常索引或未入庫 Raw 當純備份。須真實實驗，不能因驗收重新向 Uber Eats 抓資料。 | 以現行 180 天 Raw archive / 60 天價格 State 設定為準（舊文件 Raw 60 天是過去版本，不能倒退）。備份搬遷及壓縮須獨立批准實作；不因壓縮而重跑爬蟲。 |
+| 12/21–12/23：前端與 release | 目前 Wrangler 固定 main、資料站與前端分離。GitHub Pages 仍有明確部署步驟；不能由 release 分支退役推論 GitHub Pages 網站也已停用。 | 不復活 release branch，不把主流程改回 GitHub Pages 發布資料；保留現有前端入口，除非取得停用該入口的明確要求。 |
+
+來源說明：Git commit/Action 為已核對的實際變更證據；歷史對話回顧中的使用者要求與先前 AI 建議分列。舊規格曾寫 SB 任務池、SQL 上限、HF Range 與 60 天 Raw 等，均不能凌駕後續已採用的 SQLite runner pool、CF 靜態發布及 180 天備份規則。未找到完整原話的事項不標成明確否決。
 
 ## 1. 前因後果
 
@@ -118,7 +140,7 @@ DB16 原始紀錄：`FRT_STATIC_SECONDS={"native":1931.951354242,"projection":13
 2. 維持原本來源 Run、batch ID、SHA256、索引範圍及名冊核對，不得因拆分封包而失去對應關係。
 3. 更新所有下載、補抓、接續及 Artifact 保護／清理名單；相容舊 Run，避免正在運行的舊批次被新程式清掉或讀不到。
 4. 優先驗證第一項：修改後 db_seed 不再下載完整 pack、建立相同 UUID 任務集合，任務權重一致。
-5. 另外研究 15 台 DB 工作機的共用歷史資料傳輸。現行若每台完整下載 4.02 GB，理論總傳輸約 60.28 GB／輪（非實測總量）。可比較按需讀取、基於索引的區段下載／分片預取、既有完整 Artifact 下載。考量網路延遲、重試、自動替補、任務動態分配；不能為了少下載而讓所有工作機固定領取店家或改成更慢的遠端請求。
+5. 15 台 DB 工作者不在本波修改輸入傳輸。若每台完整下載 4.02 GB，理論總傳輸約 60.28 GB／輪（非實測總量，非 wall-clock）。保留本地 Artifact、直連中央 precheck 與故障 repair；先量測下載占比，禁止未經同意改回 HF per-store Range、固定店家或外部 relay。
 
 ### P1-1｜日常運算 Raw 與純備份分離
 
@@ -136,8 +158,8 @@ DB16 原始紀錄：`FRT_STATIC_SECONDS={"native":1931.951354242,"projection":13
 - 「刪除已廢止 build-db 和臨時 Workflow 的舊執行紀錄」實際已無目標，移至手動維護，不必每次發布成功後掃全部歷史 Run。
 - 舊 HF DB/ 專用 `db_only` 模式、歷史遷移用清理移至手動維護選項；定期清理仍應警示任何非預期殘留，不能靜默忽略異常。
 - 目前 `allow_history_squash` 和 FRT_ALLOW_HISTORY_SQUASH 沒有被現行 FRT cleanup.py 消費，清掉不生效的輸入及環境變數；不得新增不可逆的歷史壓縮。
-- 建議將重量較大的歷史 Artifact 清理改為每日一次獨立排程，而非每個發布批次都全面掃描。評估儲存峰值、保留期限、並行 Run 安全以及未完成接續資料。
-- 若 03 仍負責接續結案後觸發下一次爬蟲，保留此交接或搬至等價流程；不能因改排程而讓接續或下一批漏跑。
+- **撤回每日獨立排程建議**：12/21 已明確移除 03 cron；維持 02 成功後串接 03 以及獨立手動入口。優先減少 cleanup_artifacts.py 重複 API 查詢、避免不必要全庫掃描，保留同一清理頻率與所有保護條件。
+- 保留 03 現有 crawl_after_recovery 交接及其條件，不移回 02、不新增 cron；確保接續或下一批不漏跑。
 - 清理前後檢查最新正式與已計算 State 指標及對應 pack/index 均存在、保護所有運行中／可接續 Run、未入庫 Raw、來源憑證與新舊分片 Artifact。dry_run 保留。
 
 ### P1-3｜減少重複的資料驗證、環境初始化和傳輸
@@ -204,7 +226,7 @@ DB16 原始紀錄：`FRT_STATIC_SECONDS={"native":1931.951354242,"projection":13
     → DB16 合併 State、直接產出靜態分片
 02  取得分片 → Wrangler 發布 → 安全更新正式 State 指標
     前端獨立部署，不隨日常爬蟲重建
-03  受保護的定期資料清理（建議每日集中一次）
+03  02 成功交接後執行受保護的資料清理（不新增獨立排程）
 維護  舊格式轉換 / 歷史重建 / 舊架構清理 / 04 keepalive
 ```
 
@@ -217,10 +239,10 @@ DB16 原始紀錄：`FRT_STATIC_SECONDS={"native":1931.951354242,"projection":13
 | 編號 | 驗收項目 | 完成證據 | 狀態 |
 |---|---|---|---|
 | A01 | 以同一份固定輸入重現現行版本，保存基準報告 | commit、批次、耗時、資料數、hash/語意比對 | 待辦 |
-| A02 | DB16 新舊輸出語意一致 | 全量店家、商品、歷史、連結、排序、地理範圍比對與網站解碼測試 | 待辦 |
+| A02 | DB16 新舊輸出語意一致 | 全量店家、商品、歷史、連結、排序、地理範圍對照；若舊版已違反明確留存規則，獨立修正並用規則測試，不以保留錯誤為驗收 | 待辦 |
 | A03 | DB16 轉換實際縮時 | 至少多輪代表性資料對照，包含大店；記錄磁碟/RAM/CPU | 待辦 |
 | A04 | db_seed 不再下載完整歷史 pack | Action 下載清單與 bytes、相同任務名冊及權重 | 待辦 |
-| A05 | DB 工作機傳輸方案不拖慢且可自動替補 | 完整下載 vs 新方案實測時間、流量、故障注入 | 待辦 |
+| A05 | DB 工作機本地傳輸及 precheck 保持正常 | 同現行下載、修復、動態領取及故障接手；僅記錄下載耗時，另案才研究替換 | 待辦 |
 | A06 | 早/中/晚分流及任務池正確 | UUID 全量核對、無漏爬及誤抓店家 | 待辦 |
 | A07 | 自動替補、Artifact 失敗、重跑及 resume_db16 正常 | 模擬上傳失敗／中斷，實際接手及最終結果證據 | 待辦 |
 | A08 | 多 Run、過期批次、清理不互相污染 | 併發、舊批次拒絕、保護名冊、未入庫 Raw 測試 | 待辦 |
@@ -228,7 +250,7 @@ DB16 原始紀錄：`FRT_STATIC_SECONDS={"native":1931.951354242,"projection":13
 | A10 | 退役清理移出日常，定期清理照常運作 | dry_run 目標及實際清理報告；保留正式及 computed State | 待辦 |
 | A11 | 前端與資料站仍獨立 | CF 兩站發布、CORS、最新 manifest、歷史詳情與手機版查詢 | 待辦 |
 | A12 | YAML 精簡且未移除必要功能 | 靜態依賴分析、Workflow 調用契約測試、實際成功 Run | 待辦 |
-| A13 | 正式上線及可回退 | 最新 main commit、實際 01→02→03 結果（或 03 獨立排程結果）、線上版本及回復指引 | 待辦 |
+| A13 | 正式上線及可回退 | 最新 main commit、實際 01→02→03 結果、線上版本及回復指引 | 待辦 |
 
 回歸範圍應包括 `frt/test_workflow_parity.py`、`frt/test_adapter.py` 及 `frt/tests/` 中的 State、工作機狀態、故障接手、歷史保留、分片與前端搜尋測試；修改規格後需更新過時的測試契約，而非跳過測試。任何仍在使用的 FR 共用核心不得直接覆寫／破壞 FR 專案，一併處理 FRT 載入釘選版本及相容補丁。
 
@@ -236,71 +258,60 @@ DB16 原始紀錄：`FRT_STATIC_SECONDS={"native":1931.951354242,"projection":13
 
 實作者應逐項留下變更檔案、前後實測值、完整性比對、故障接續結果、原始 Action 連結。確認所有項目通過後，把實作合併至 main 並按現有 Wrangler 流程發布，驗證正式網站及後續完整爬蟲。不得把僅寫規格、建立 PR、單純縮短 YAML、僅完成離線測試、或未發布的候選程式當成正式完成。
 
-本文件只記錄現況、修改方案與驗收條件，不代表已改動爬蟲、DB、HF 儲存或部署，也不代表已驗證任何預估效能改善。GitHub Pages 是否停用、純備份儲存位置及定期清理頻率為待確認或待實測的設計決策。
+本文件只記錄現況、修改方案與驗收條件，不代表已改動爬蟲、DB、HF 儲存或部署，也不代表已驗證任何預估效能改善。GitHub Pages 是否停用、純備份儲存位置為待確認或待實測的設計決策；03 現有串接清理頻率及排程保持不變。
 
-## 9. 實碼覆核與補充建議
+## 9. Gemini 第二版方案的逐項審核（含實作歷史）
 
-對照現行 `main` 程式碼（`frt/sql-serving/release.py`、`native.py`、`project.mjs`、`direct_state.py`、`direct_db16.py`、`frt/serving_preprocess.py`、`frt/cf-static/build_shards.py` 及 `.github/workflows/{pages,fr-retention}.yml`）覆核後，**這份規格的整體方向、數據盤點與安全護欄品質很高**，尤其正確抓到 DB16（59:37）與 `db_seed` 下載 4.02 GB 兩個真正的大瓶頸，也沒有落入「亂刪檢查、硬併 01/02、誤刪任務池 SQLite」的陷阱。
+整體方向可行：P0-2 只拆 metadata 的工作較低風險，DB16 的重複轉換值得移除，但原第二版未充分考量 12/22 直接分片改版失敗及復原、12/21 獨立排程撤銷，以及既有壓縮／動態池要求。以下是修訂後的可執行方案，不是要求重做所有架構。
 
-但對照實際程式碼後，有以下 **6 個原規格未點破的具體實作瓶頸與風險**，以及 **可先做的低風險 Quick Wins**，建議納入改版設計：
+### 9.1 DB16：有價值，但絕非第一次實作
 
-### 9.1 P0-1 的具體浪費點比原規格更明確，且關鍵解耦點在 `project.mjs`
+- `107363711` 已經實作輕量 Node geo/rank helper、worker shard_prep、`build_from_state`，並刪除 Native/project。隨後 `bd2464811` 依使用者要求整體復原。故不得再以取消 FR 核心、改 NAT 選舉、重寫工作池等方式一次做完。本波只動 FRT 的 DB16 靜態輸出適配及必要的、受版本約束的共同介面。
+- 非活躍店的 31% 是「全 State 店數 94,595 與 CF 成品店數 65,185 的差額」；不能宣稱所有差額均不活躍或已確認消失。現行 Native `_write_item_links(..., active)` 已存在 active 範圍，`build_shards.py` 亦僅對有座標的 active 店建 cell，history 按 store_cell 迭代。須先用實際計數驗證哪段為無用加工；避免改壞 delivery_points、全域名稱排行、商品 ordinal、共用字典及歷史連結。特別防止 CF 收錄不可搜尋商品的歷史或孤兒連結，HF State 仍保留歷史。
+- #423 的 DB16 log 明確記載 `uuid_chunks: 0`。該舊格式檔案可能無消費者，但本批次並未產出非空 uuid chunk；不得把移除空輸出宣稱為主要縮時。確認 header/manifest/test 契約及舊復原消費者，再移除。
+- `ServingCache.histfile` / `history_chunks.bin` 的中間編解碼值得剖析；不要把固定四次視為所有店皆實測，cache fallback、未提供 serving frame、同批次來源等分支會不同。先記錄實際讀寫 bytes、編解碼次數；以既有 serving.frames、row-cache 為來源，保留 batch key、mask、商品 ordinal、促銷及金額精度。
+- Gemini 所說 project.mjs 只產出三樣資料不完全正確：`--static-only` 仍驗證搜尋資料，並以 link/copy 將 `search.jsonl` 放到 projection 目錄供最終 build_shards 讀取。不能只傳店家清單、外送點和時間戳就刪除搜尋列。應逐個實作等價資料接口，先保留 Node 的筆畫排序、規範化及外送三角語意；不要以語言不同為由自行重寫或簡化。
+- 依賴可用版本化 cache 減少 git fetch/npm install；必須保留 `fr_reader_sha`、精確依賴版本、cache key 與 SHA 驗證，無快取時仍可執行。現行 Node 投影主體 13.3 秒，屬次要工作；不是移除唯一 FR 核心的理由。
 
-1. **非活躍店（~31%）被做了大量無效的編解碼**：
-   - `native.py` 對全量 94,595 家店全部做 `_pack_v3_records`、`shop_chunk`、`history_chunk`、`item-links.jsonl`、`search.jsonl` 編碼與寫檔；但 `build_shards.py` 讀回後才在組裝 cell 時把 `not active or lat is None or lon is None` 的約 29,410 家店直接丟棄。
-   - **建議**：在維持全域 ID / 統計 / State 語意不變的前提下，靜態分片路徑不應對非活躍店做商品詳情、價格歷史與連結的重複編解碼。
-2. **`uuid_chunks` 在靜態分片路徑完全未被消費**：
-   - `native.py` 在 `static=True` 時仍建置並寫出 `uuid_chunks.bin` / `uuid_chunks.jsonl` 並算 SHA256，但 `build_shards.py` 並未讀取它。
-3. **價格歷史在 DB16 單一 Job 內被序列化／反序列化達 4 次**：
-   - 流程為：`serving.frames.zst` → `ServingCache.histfile`（msgpack 重寫磁碟）→ `_pack_v3_records` → `history_chunks.bin`（`sql_native_codec` 寫磁碟）→ `build_shards.py` 解碼成 Python dict 再寫 `hist/*.json.gz`。直接由 `ServingCache` / worker 產出對接 `hist` 分桶即可消掉中間兩層磁碟編解碼。
-4. **`project.mjs` 本身不慢（13.3 秒），但它是逼迫 `native.py` 保留整套舊格式的主因**：
-   - `project.mjs --static-only` 實際只替 `build_shards.py` 產出三樣東西：`geo.json`（`seed_mesh.mjs` 外送三角網格）、`store-search.jsonl`（JS `Intl.Collator("zh-TW-u-co-stroke")` 筆畫排序 `name_rank` + `P.norm`）、`timestamps.json`。
-   - **建議**：不要保留整個 `native_dir` 中間層只為了餵 `project.mjs`；把「外送三角網格 + 筆畫排序」抽成極輕量的 JSON 輸入給 Node（只傳店家清單、外送點與時間戳），就能徹底切斷 `build_shards.py` 對 `relational_frontend_index` / `dictionary` / `search.jsonl` 的相依。
-   - 另外，`release.py` 的 `run_projection()` 每次執行都臨時 `git init` + `git fetch` FoodRadar repo + `npm install fzstd @msgpack/msgpack`，容易受外部網路抖動影響，應移入快取或預先準備。
+**實作切分**：先做計時及 fixture → 比較既有 writer 的中間 I/O → 單獨替換一段，逐步輸出直接 cell/link/hist → 全量新舊語意對照 → 才可淘汰舊介面；不得一次重構整條爬蟲。
 
-### 9.2 P0-1 必須防範 16 GB RAM OOM：不可全量常駐記憶體
+### 9.2 記憶體與串流：採納，但不可將全量資料搬上 RAM
 
-- GitHub-hosted `ubuntu-24.04` runner 僅有 **4 vCPU / 16 GB RAM**。
-- 新架構若把 65,185 家店、1,236 萬筆商品全部一次留在 Python 記憶體再分組輸出 cell，極易 OOM。
-- **建議**：採用 **兩階段串流（Two-pass streaming）或按地理格分桶暫存**：
-  - Pass 1：只掃輕量全域索引（店家座標 → cell 對應、全域 price/category/tokens 表、計數），記憶體極小。
-  - Pass 2：按 cell（或 `hist_bucket`）批次組裝、立即壓縮寫檔並釋放記憶體，同時方便搭配多程序平行。
+實測 Runner CPU/RAM/磁碟而非固定假設規格（repo/runner 類型可能不同），記錄峰值 RSS。使用兩階段串流、受控分桶與磁碟暫存；預留磁碟、可恢復或退回現有有界快取路徑。全域字典／名稱排序／價格 tokens 仍須完整，不能各台或各 cell 獨立去重造成跨店語意或容量變化。針對大型店、單格超限、超大 history bucket、worker replacement、RAM/OOM 做開發時測試。
 
-### 9.3 `build_shards.py`（552 秒）有明顯純 CPU／GIL 瓶頸，並非全是不可縮短的必要時間
+### 9.3 gzip 並行及壓縮：不是「零風險 Quick Win」
 
-原規格將 552 秒歸類為「gzip、地理分組、歷史及連結等必要工作」，但實碼顯示有顯著加速空間且**零格式變動風險**：
-1. **GIL 卡住 JSON 序列化 + `compresslevel=9` 過重**：`build_shards.py` 用 `ThreadPoolExecutor(max_workers=4)` 跑 `json.dumps` + `gzip.compress(..., compresslevel=9)`。Python `json.dumps` 受 GIL 限制無法真正四核並行，而 `compresslevel=9` 耗時通常是 `level=6` 的 2–4 倍、體積卻往往只差 1–3%。
-2. **`_write_link_blocks` 完全卡在主執行緒**：216.5 MiB 的 Links 分塊直接在主迴圈同步做 `gzip.compress(..., compresslevel=9)`，完全沒丟進背景池。
-- **建議**：改用 `ProcessPoolExecutor`（或 `python-isal` 的 `igzip`）搭配實測 `level=6`（確認所有單檔仍遠低於 25 MiB 上限），並將 `_write_link_blocks` 納入並行池。這可作為 P0-1 完整重構前的立即可行止血方案。
+- 現行 `build_shards.py` 確實已有 4 執行緒 writer，link gzip 在主路徑同步。thread 的 Python JSON 部分可能受 GIL，但 gzip 壓縮本身不等同全程受 GIL 限制。改 multiprocessing 會增加 IPC、複製及 RSS，未必更快；不可無基準將 552 秒全算可節省。
+- **先保留現有 gzip level=9、mtime=0、切片上限和自動細分規則**。可在隔離樣本試驗同步/2/4/8 threads、受限 ProcessPool、可用的相容 codec（如 igzip），並針對 link 分塊測量同步壓縮的占比。保留固定輸出排序、hash/manifest 對應、失敗重試及壓縮後單檔尺寸。
+- gzip level=6 即便無損，也可能增大成品、改變分塊數或流量；Gemini 提到的 2–4 倍速度、1–3% 體積差不是本 FRT 實測。不得設定為正式預設。若資料站各分類、全量 bytes、最大檔案、解碼與前端下載均不劣於基準，才有資格提出採用；否則維持原壓縮。純備份另遵循極限小、無損要求。
+- 開發實驗使用已有 Raw/State/Artifact，不重新爬取、不將每次壓縮試驗加到正式 YAML。
 
-### 9.4 P0-2（15 台 DB 工作機傳輸）建議務實分兩階段，避免過度設計
+### 9.4 DB seed：優先獨立實作，15 台工作機本地輸入不改
 
-- **階段一（必做、低風險）**：只拆分 `db_seed` 用的輕量 metadata/index Artifact，立刻省下 `db_seed` 132 秒下載時間，100% 不動 15 台工作機的動態任務池邏輯。
-- **階段二（先量測再決定）**：對 15 台工作機，切勿在未實測前就急著改成 per-store 遠端 HTTP Range 按需讀取（小請求延遲、429 限流與替補複雜度高）。應先實測「工作機下載 4.02 GB Artifact 實際占 wall-clock 幾秒」；若同區下載只需 1–2 分鐘且 15 台並行，其投資報酬率遠低於把 DB16 從 60 分鐘砍半。
+拆出 db_seed 所用 metadata/index，保留同一份不可變的 plan 和所有來源憑證。4.02 GB/132 秒是原步驟量測，不是保證節省 132 秒；新方案仍須傳 metadata，需量測總 01 關鍵路徑。原完整歷史 Artifact 暫保留給 DB workers、resume/replay/repair。確認 metadata 的命名與舊 consumer 相容、清理保護更新後，再考慮消除 metadata 重複副本。
 
-### 9.5 P1-2（03 清理改每日獨立排程）有 Concurrency 撞車與配額風險
+此前曾專門修正 3.9 GB下載前的中央連線檢查；不移除 DB precheck、更不把所有店家改成遠端 Range。Range 是舊規格考慮過的方案而非已證實的使用者逐字否決，現行 local-only 行為仍需保留。15 台平行下載的總流量不能直接等於總耗時。
 
-- 檢視 `fr-retention.yml`：03 同時鎖定 `foodradar-pages-deployment` 與 `foodradar-database-publisher`，且 `safety` 偵測到 `active_crawl()` 或 `active_deploy()` 時會直接 `allowed=false` 跳過（不重試）。
-- 若改成每日固定排程且撞上 01/02，連續跳過會讓每輪 4 GB 歷史包 + 583 MiB 分片 + 15 台 worker Artifact 快速堆積，觸碰 GitHub Artifact 儲存配額。
-- **建議二擇一**：
-  1. **優先優化 03 本身速度**：#58 清理共 309 秒，其中 **278 秒全耗在 `cleanup_artifacts.py`**。若先找出該腳本為何耗時近 5 分鐘（多半是逐頁/逐筆同步呼叫 API），把 03 壓到 30 秒內，繼續由 02 串接執行反而最安全、不會撞車。
-  2. **若堅持改每日獨立排程**：必須排在早／中／晚爬蟲離峰時段、加入 Artifact 總量告警與跳過重試，並且把 `crawl_after_recovery` 的接續觸發責任移回 `02 pages.yml`，避免復原接續被獨立排程卡死。
+### 9.5 03：保留 02 成功後串接；不可再改每日獨立排程
 
-### 9.6 P2-3（YAML 精簡）的排序與 GitHub Actions 限制
+12/21 commit 已移除獨立 schedule，而且使用者此前明確要求未經同意不要建立自動排程。因此取消原文「二擇一」的獨立排程選項。
 
-- `crawl.yml`（1,711 行）與 `pool-worker.yml`（1,907 行）精簡屬於**維護性重構，對實際耗時幾乎零幫助**，建議嚴格排在 P0-1、P0-2 穩定上線後再做，不要與資料管線重構混在同一波變更。
-- 抽成 reusable workflow 時需留意 GitHub Actions 硬限制（巢狀深度上限 4 層、單次 Run 呼叫上限 50 個 reusable workflow），避免重構時踩雷。
+- 先釐清 cleanup_artifacts.py 278 秒的實際 API 數量、重複查詢與耗時，不承諾直接壓成 30 秒。
+- 保留 02→03 交接、併發鎖、active_crawl/active_deploy 檢查、防誤刪及 crawl_after_recovery。
+- 歷史廢止 workflow 清理可以從日常移出，前提無依賴；不因此降低正常 Artifact/Raw/State 清理頻率或重新加入獨立 cron。
 
-### 9.7 建議調整後的實作節奏
+### 9.6 YAML 只是最後的維護性改版，不是縮時成果
 
-1. **Wave 0（1–2 天內可落地的 Quick Wins，零格式風險）**：
-   - `build_shards.py` 壓縮改 `ProcessPoolExecutor` / `igzip` + `level=6` 實測 + `_write_link_blocks` 並行化。
-   - `native.py` 在 `static=True` 跳過無消費者之 `uuid_chunks`；`release.py` 的 Node 依賴改快取不每次現場 `git fetch` + `npm install`。
-   - 順手清除 P2-2 確認無消費者的死參數（如 `allow_history_squash`、`discover_once.outputs.batch_count`）。
-2. **Wave 1（核心縮時）**：
-   - P0-2 階段一：拆出 `db_seed` 輕量 metadata Artifact。
-   - P0-1：先補齊 `native.py` 細分計時，再將 `project.mjs` 抽成輕量 JSON 呼叫，接著以「兩階段串流 / 分桶」直出靜態分片並做新舊雙路全量語意比對（A01–A03）。
-3. **Wave 2（清理與維運）**：
-   - 查明並加速 `cleanup_artifacts.py`（278 秒），再評估是否需要把 03 拆每日排程（P1-2）。
-   - 依序推進 P1-1（純備份分離）、P2-1（歷史相容入口分離）與 P2-3（YAML 精簡）。
+保留 15 個工作機、替補台次、中央故障整組接手、工作機最後有效成果判定、來源 Run/attempt 及 resume_db16。477 個 skipped Job 不是實際耗時。抽出 reusable workflow 前按 GitHub 現行官方限制與實際展開 Job 數核對，勿沿用未核實的巢狀 4 層／50 次呼叫說法；必要時保留現行 job 拓撲，僅以共用 action/script 消除複製。外部 dispatch/GAS 的相容參數清查後才刪。
 
+### 9.7 修訂的實作順序（分次提交、每波保留可回退）
+
+| 波次 | 允許實作 | 不允許同波變更 |
+|---|---|---|
+| Wave 0 | 既有輸入建立基準、細分 DB16 計時、盤點消費者；低風險死輸出／參數確認後移除 | 不重爬、不改壓縮等級、不重構 FR、不修改排程 |
+| Wave 1 | P0-2：db_seed metadata/index 依賴拆包，保持原工作機資料讀取契約 | 不改 15 台傳輸方式、NAT、pool、工作機數及執行緒 |
+| Wave 2 | P0-1：在現行 bootstrap 之上，逐段去除 DB16 中間轉換；隔離測試 parallel writer、link 壓縮和 cache | 不復活 12/22 全套重構；不降低正式壓縮、不改全域去重、資料保留及網站功能 |
+| Wave 3 | 03 清理 API 優化、已退役清理移出日常；相容入口及 YAML 維護性整理 | 不新增 03 cron、不搬動 crawl_after_recovery 或刪掉復原能力 |
+| 獨立議題 | Raw 純備份單包壓縮／遷移、已知網站過期實體與價格歷史漏篩等規則修正 | 未取得完整樣本與規則確認前，不與效能重構混合、不動現行 HF State/Workload |
+
+以上各波只使用必要的已存資料做開發測試，完成後按既有發布方式驗證，避免將測試堆入 02/03。每次提交前確認當時 main、active Run、回退路徑與舊版資料契約。若無法滿足第 0 節硬限制，停止該項而不是自行修改需求。此版仍僅是規格；任何效能改善都尚未實測。
