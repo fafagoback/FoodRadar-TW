@@ -548,6 +548,18 @@ def apply_responsive_dashboard(web):
     with (web / "style.css").open("a", encoding="utf-8") as style:
         style.write("\n" + (overlay / "responsive-dashboard.css").read_text(encoding="utf-8"))
 
+def apply_feedback_widget(web):
+    overlay = ROOT / "frt"
+    path = web / "index.html"
+    html = path.read_text(encoding="utf-8")
+    if 'src="frt-feedback.js"' not in html:
+        html = html.replace('</body>', '  <script defer src="frt-feedback.js"></script>\n</body>', 1)
+        path.write_text(html, encoding="utf-8")
+    shutil.copy2(overlay / "feedback.js", web / "frt-feedback.js")
+    with (web / "style.css").open("a", encoding="utf-8") as style:
+        style.write("\n" + (overlay / "feedback.css").read_text(encoding="utf-8"))
+
+
 def main():
     if not re.fullmatch(r"[a-f0-9]{40}", SHA):
         raise ValueError("FR web revision must be immutable")
@@ -1402,6 +1414,7 @@ html #frt-manual #frt-search-location{flex:0 0 auto;width:auto;min-width:64px;wh
 html #frt-location-panel .location-settings{grid-template-columns:repeat(2,minmax(0,1fr))}
 """)
     apply_responsive_dashboard(web)
+    apply_feedback_widget(web)
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":

@@ -1,0 +1,511 @@
+/* FRT user feedback widget: visible from landing screen, submits silently captured context to Supabase schema "FRT". */
+(() => {
+  const SUPABASE_URL = 'https://unapiwajmgqqtdkixaab.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_L09XC4Tekm6cZaPTTczm3g_Aap-SOSy';
+  const SUPABASE_SCHEMA = 'FRT';
+  const FEEDBACK_ENDPOINT = `${SUPABASE_URL}/rest/v1/feedback`;
+  const CATEGORIES = ['價格/優惠有誤', '功能許願', '介面或操作異常', '其他建議'];
+  const MAX_LEN = 500;
+
+  const TAB_LABELS = {
+    'tab-discounts': '7 天低價',
+    'tab-stores': '新進駐店家',
+    'tab-products': '老店新菜',
+    'tab-promos': '折扣活動',
+    'tab-global-search': '全庫檢索'
+  };
+
+  const DISCOUNT_SORT_LABELS = {
+    store_name: '店家',
+    product_name: '商品',
+    price: '價格變化',
+    discount_started: '特價偵測日',
+    discount: '降幅',
+    savings: '現省'
+  };
+
+  function getDeviceType(width) {
+    if (width < 640) return 'mobile';
+    if (width <= 1024) return 'tablet';
+    return 'desktop';
+  }
+
+  function selectedText(id) {
+    const el = document.getElementById(id);
+    if (!el || !el.options || el.selectedIndex < 0) return '';
+    return String(el.options[el.selectedIndex]?.textContent || '').trim();
+  }
+
+  function parseRuleString(raw, labelMap) {
+    const out = [];
+    for (const part of String(raw || '').split(',')) {
+      const m = part.trim().match(/^(.+)_(asc|desc)$/);
+      if (!m) continue;
+      out.push({
+        key: m[1],
+        dir: m[2],
+        label: labelMap[m[1]] || m[1]
+      });
+    }
+    return out;
+  }
+
+  function collectSortInfo(tab, filters) {
+    if (tab === 'tab-discounts') {
+      const ctrl = window.__FRT_DISCOUNT_SORT__;
+      if (ctrl && typeof ctrl.getSnapshot === 'function') {
+        const snap = ctrl.getSnapshot();
+        const colMap = Object.fromEntries((snap.columns || []).map(c => [c.key, c.label]));
+        const rules = (snap.rules || []).map(r => ({
+          key: r.key,
+          dir: r.dir,
+          label: colMap[r.key] || DISCOUNT_SORT_LABELS[r.key] || r.key
+        }));
+        const mode = rules.map(r => `${r.key}_${r.dir}`).join(',') || '';
+        const modeTag = snap.multiMode ? '多欄排序：開' : '單欄排序';
+        const summary = rules.length
+          ? `${rules.map(r => `${r.label} ${r.dir === 'asc' ? '↑' : '↓'}`).join(' · ')}（${modeTag}）`
+          : `已清除（預設降幅 ↓，${modeTag}）`;
+        return { mode: mode || 'discount_desc', multi_mode: Boolean(snap.multiMode), rules, summary };
+      }
+      const mode = String(filters.discountSort || 'discount_desc');
+      const rules = parseRuleString(mode, DISCOUNT_SORT_LABELS);
+      const summary = rules.map(r => `${r.label} ${r.dir === 'asc' ? '↑' : '↓'}`).join(' · ') || mode;
+      return { mode, multi_mode: rules.length > 1, rules, summary };
+    }
+
+    if (tab === 'tab-global-search') {
+      const mode = String(filters.globalSort || 'price_asc');
+      const activeBtn = document.querySelector('#tab-global-search [data-frt-global-sort][aria-pressed="true"]');
+      const label = activeBtn?.querySelector('.frt-sort-label')?.textContent?.trim();
+      const dir = activeBtn?.dataset?.direction === 'asc' ? 'asc' : (mode.endsWith('_asc') ? 'asc' : 'desc');
+      const summary = label ? `${label} ${dir === 'asc' ? '↑' : '↓'}` : mode;
+      return {
+        mode,
+        multi_mode: false,
+        rules: [{ key: mode.replace(/_(asc|desc)$/, ''), dir, label: label || mode }],
+        summary
+      };
+    }
+
+    const sortMap = {
+      'tab-stores': { field: 'storeSort', control: 'store' },
+      'tab-products': { field: 'productSort', control: 'product' },
+      'tab-promos': { field: 'promoSort', control: 'promo' }
+    };
+    const meta = sortMap[tab];
+    if (meta) {
+      const mode = String(filters[meta.field] || '');
+      const control = document.querySelector(`#${tab} [data-sort-control="${meta.control}"]`);
+      const selectLabel = control?.querySelector('select')?.selectedOptions?.[0]?.textContent?.trim() || '';
+      const dirBtn = control?.querySelector('[data-direction]');
+      const dirText = dirBtn?.textContent?.trim() || '';
+      const dir = dirBtn?.dataset?.direction || (mode.endsWith('_asc') ? 'asc' : 'desc');
+      const summary = [selectLabel, dirText].filter(Boolean).join(' ') || mode;
+      return {
+        mode,
+        multi_mode: false,
+        rules: mode ? [{ key: mode.replace(/_(asc|desc)$/, ''), dir, label: selectLabel || mode }] : [],
+        summary
+      };
+    }
+
+    return { mode: null, multi_mode: false, rules: [], summary: null };
+  }
+
+  function collectFilterInfo(tab, filters) {
+    if (tab === 'tab-discounts') {
+      const pctText = selectedText('discount-pct-select') || `降幅 ${filters.discountMinPct ?? 30}% 以上`;
+      const savText = selectedText('discount-savings-select') || (Number(filters.discountMinSavings) > 0 ? `現省 $${filters.discountMinSavings} 以上` : '現省金額不限');
+      const parts = [pctText, savText];
+      const keyword = String(filters.discountSearch || '').trim();
+      if (keyword) parts.push(`關鍵字：${keyword}`);
+      return {
+        summary: parts.join(' / '),
+        active: {
+          discountMinPct: filters.discountMinPct,
+          discountMinSavings: filters.discountMinSavings,
+          discountSearch: keyword
+        }
+      };
+    }
+
+    if (tab === 'tab-stores') {
+      const parts = [selectedText('store-scope-select'), selectedText('store-city-select')].filter(Boolean);
+      const keyword = String(filters.storeSearch || '').trim();
+      if (keyword) parts.push(`關鍵字：${keyword}`);
+      return {
+        summary: parts.join(' / ') || null,
+        active: { storeScope: filters.storeScope, storeCity: filters.storeCity, storeSearch: keyword }
+      };
+    }
+
+    if (tab === 'tab-products') {
+      const parts = [
+        selectedText('product-days-select'),
+        selectedText('product-price-select'),
+        selectedText('product-promo-select')
+      ].filter(Boolean);
+      const keyword = String(filters.productSearch || '').trim();
+      if (keyword) parts.push(`關鍵字：${keyword}`);
+      return {
+        summary: parts.join(' / ') || null,
+        active: {
+          productDays: filters.productDays,
+          productPrice: filters.productPrice,
+          productPromo: filters.productPromo,
+          productSearch: keyword
+        }
+      };
+    }
+
+    if (tab === 'tab-promos') {
+      const parts = [selectedText('promo-type-select')].filter(Boolean);
+      const keyword = String(filters.promoSearch || '').trim();
+      if (keyword) parts.push(`關鍵字：${keyword}`);
+      return {
+        summary: parts.join(' / ') || null,
+        active: { promoType: filters.promoType, promoSearch: keyword }
+      };
+    }
+
+    if (tab === 'tab-global-search') {
+      const parts = [
+        selectedText('global-days-select'),
+        selectedText('global-price-select'),
+        selectedText('global-promo-select')
+      ].filter(Boolean);
+      const keyword = String(filters.globalSearch || '').trim();
+      if (keyword) parts.push(`關鍵字：${keyword}`);
+      return {
+        summary: parts.join(' / ') || null,
+        active: {
+          globalDays: filters.globalDays,
+          globalPrice: filters.globalPrice,
+          globalPromo: filters.globalPromo,
+          globalSearch: keyword
+        }
+      };
+    }
+
+    return { summary: null, active: {} };
+  }
+
+  function collectContext() {
+    const state = typeof APP_STATE !== 'undefined' && APP_STATE ? APP_STATE : {};
+    const loc = state.locationFilter || {};
+    const locationReady = document.documentElement.classList.contains('frt-location-ready')
+      || Boolean(loc.enabled && Number.isFinite(Number(loc.latitude)) && Number.isFinite(Number(loc.longitude)));
+    const pageStage = locationReady ? 'results' : 'landing';
+    const currentTab = locationReady ? (state.currentTab || 'tab-discounts') : null;
+    const filters = state.filters || {};
+
+    const radiusInput = document.getElementById('frt-radius');
+    const rawRadius = locationReady ? Number(loc.radiusKm) : Number(radiusInput?.value);
+    const radiusKm = Number.isFinite(rawRadius) && rawRadius > 0 ? rawRadius : null;
+    const latitude = locationReady && Number.isFinite(Number(loc.latitude)) ? Number(loc.latitude) : null;
+    const longitude = locationReady && Number.isFinite(Number(loc.longitude)) ? Number(loc.longitude) : null;
+
+    const sortInfo = locationReady ? collectSortInfo(currentTab, filters) : { mode: null, multi_mode: false, rules: [], summary: null };
+    const filterInfo = locationReady ? collectFilterInfo(currentTab, filters) : { summary: null, active: {} };
+
+    const width = window.innerWidth || 0;
+    const height = window.innerHeight || 0;
+    const deviceType = getDeviceType(width);
+    const appVersion = typeof window.__APP_LOAD_TIME__ === 'string' && !window.__APP_LOAD_TIME__.startsWith('__')
+      ? window.__APP_LOAD_TIME__
+      : null;
+
+    return {
+      page_stage: pageStage,
+      current_tab: currentTab,
+      latitude,
+      longitude,
+      radius_km: radiusKm,
+      filter_summary: filterInfo.summary,
+      sort_mode: sortInfo.mode,
+      sort_summary: sortInfo.summary,
+      device_type: deviceType,
+      viewport: `${width}x${height}`,
+      page_url: location.href,
+      app_version: appVersion,
+      user_agent: navigator.userAgent || '',
+      context: {
+        page_stage: pageStage,
+        tab: currentTab,
+        tab_label: currentTab ? (TAB_LABELS[currentTab] || currentTab) : '首頁定位畫面',
+        location: {
+          ready: locationReady,
+          latitude,
+          longitude,
+          radius_km: radiusKm
+        },
+        filters: filterInfo.active,
+        filter_summary: filterInfo.summary,
+        all_filters: { ...filters },
+        sort: sortInfo,
+        device: {
+          type: deviceType,
+          width,
+          height,
+          dpr: window.devicePixelRatio || 1,
+          touch: navigator.maxTouchPoints > 0
+        }
+      }
+    };
+  }
+
+  async function submitToSupabase(payload) {
+    const response = await fetch(FEEDBACK_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        'Content-Type': 'application/json',
+        'Content-Profile': SUPABASE_SCHEMA,
+        Prefer: 'return=minimal'
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const err = await response.json();
+        if (err?.message) detail = err.message;
+      } catch (_) {}
+      throw new Error(detail);
+    }
+    return true;
+  }
+
+  function mountWidget() {
+    if (document.getElementById('frt-feedback-fab')) return;
+
+    const fab = document.createElement('button');
+    fab.type = 'button';
+    fab.id = 'frt-feedback-fab';
+    fab.setAttribute('aria-haspopup', 'dialog');
+    fab.setAttribute('aria-controls', 'frt-feedback-dialog');
+    fab.setAttribute('aria-expanded', 'false');
+    fab.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>' +
+      '<path d="M8 10h.01M12 10h.01M16 10h.01"/>' +
+      '</svg><span>意見回饋</span>';
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'frt-feedback-backdrop';
+    backdrop.hidden = true;
+
+    const dialog = document.createElement('section');
+    dialog.id = 'frt-feedback-dialog';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'frt-feedback-title');
+    dialog.setAttribute('tabindex', '-1');
+    dialog.hidden = true;
+
+    const chipsHtml = CATEGORIES.map((cat, idx) =>
+      `<button type="button" class="frt-fb-chip" role="radio" aria-checked="${idx === 0 ? 'true' : 'false'}" data-frt-fb-cat="${cat}">${cat}</button>`
+    ).join('');
+
+    dialog.innerHTML =
+      '<div class="frt-fb-header">' +
+        '<div class="frt-fb-title-wrap">' +
+          '<img src="monster-coin.svg" alt="" class="frt-fb-logo" width="28" height="28">' +
+          '<h2 id="frt-feedback-title" class="frt-fb-title">意見回饋</h2>' +
+        '</div>' +
+        '<button type="button" class="frt-fb-close" id="frt-fb-close" aria-label="關閉意見回饋">' +
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>' +
+        '</button>' +
+      '</div>' +
+      '<div class="frt-fb-body">' +
+        '<form id="frt-fb-form" novalidate>' +
+          '<div class="frt-fb-field">' +
+            '<p class="frt-fb-label" id="frt-fb-cat-label">請問是哪種類型的回饋？</p>' +
+            `<div class="frt-fb-categories" role="radiogroup" aria-labelledby="frt-fb-cat-label">${chipsHtml}</div>` +
+          '</div>' +
+          '<div class="frt-fb-field" style="margin-top:14px">' +
+            '<textarea id="frt-fb-message" class="frt-fb-textarea" maxlength="500" rows="4" required aria-label="回饋內容" placeholder="告訴怪獸哪裡可以更好，或是哪家店的價格怪怪的..."></textarea>' +
+            '<div class="frt-fb-counter" id="frt-fb-counter">0 / 500</div>' +
+          '</div>' +
+          '<div class="frt-fb-field" style="margin-top:6px">' +
+            '<input id="frt-fb-contact" class="frt-fb-input" type="text" maxlength="200" aria-label="聯絡方式（選填）" placeholder="聯絡方式（選填，需要回覆再填 Email 或 LINE）">' +
+          '</div>' +
+          '<p id="frt-fb-status" class="frt-fb-status" role="alert" aria-live="polite" style="margin-top:10px"></p>' +
+          '<button type="submit" id="frt-fb-submit" class="frt-fb-submit" style="margin-top:14px">' +
+            '<span>送出回饋</span>' +
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>' +
+          '</button>' +
+        '</form>' +
+        '<div id="frt-fb-success" class="frt-fb-success" hidden>' +
+          '<div class="frt-fb-success-icon" aria-hidden="true">' +
+            '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>' +
+          '</div>' +
+          '<h3>感謝您的回饋！</h3>' +
+          '<p>怪獸已經收到您的意見，我們會盡快查看並改善。</p>' +
+          '<div class="frt-fb-success-actions">' +
+            '<button type="button" id="frt-fb-another" class="frt-fb-secondary">再寫一則</button>' +
+            '<button type="button" id="frt-fb-done" class="frt-fb-submit" style="flex:1;min-height:42px">完成</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    document.body.append(backdrop, dialog, fab);
+
+    const form = dialog.querySelector('#frt-fb-form');
+    const closeBtn = dialog.querySelector('#frt-fb-close');
+    const chips = Array.from(dialog.querySelectorAll('.frt-fb-chip'));
+    const messageEl = dialog.querySelector('#frt-fb-message');
+    const counterEl = dialog.querySelector('#frt-fb-counter');
+    const contactEl = dialog.querySelector('#frt-fb-contact');
+    const statusEl = dialog.querySelector('#frt-fb-status');
+    const submitBtn = dialog.querySelector('#frt-fb-submit');
+    const submitLabel = submitBtn.querySelector('span');
+    const successEl = dialog.querySelector('#frt-fb-success');
+    const anotherBtn = dialog.querySelector('#frt-fb-another');
+    const doneBtn = dialog.querySelector('#frt-fb-done');
+
+    let selectedCategory = CATEGORIES[0];
+    let submitting = false;
+    let isOpen = false;
+
+    function updateCounter() {
+      counterEl.textContent = `${messageEl.value.length} / ${MAX_LEN}`;
+    }
+
+    function setCategory(cat) {
+      selectedCategory = cat;
+      for (const chip of chips) {
+        chip.setAttribute('aria-checked', String(chip.dataset.frtFbCat === cat));
+      }
+    }
+
+    function resetToForm() {
+      form.hidden = false;
+      successEl.hidden = true;
+      statusEl.textContent = '';
+      messageEl.value = '';
+      updateCounter();
+    }
+
+    function syncMobileLock() {
+      const mobile = window.innerWidth < 640;
+      document.documentElement.classList.toggle('frt-feedback-open-mobile', isOpen && mobile);
+    }
+
+    function openDialog() {
+      if (isOpen) return;
+      isOpen = true;
+      backdrop.hidden = false;
+      dialog.hidden = false;
+      fab.setAttribute('aria-expanded', 'true');
+      requestAnimationFrame(() => backdrop.classList.add('is-open'));
+      syncMobileLock();
+      if (!form.hidden && window.matchMedia('(pointer:fine)').matches) {
+        messageEl.focus({ preventScroll: true });
+      } else {
+        dialog.focus({ preventScroll: true });
+      }
+    }
+
+    function closeDialog() {
+      if (!isOpen) return;
+      isOpen = false;
+      backdrop.classList.remove('is-open');
+      backdrop.hidden = true;
+      dialog.hidden = true;
+      fab.setAttribute('aria-expanded', 'false');
+      document.documentElement.classList.remove('frt-feedback-open-mobile');
+      if (!successEl.hidden) resetToForm();
+      fab.focus({ preventScroll: true });
+    }
+
+    fab.addEventListener('click', () => (isOpen ? closeDialog() : openDialog()));
+    closeBtn.addEventListener('click', closeDialog);
+    doneBtn.addEventListener('click', closeDialog);
+    backdrop.addEventListener('click', closeDialog);
+    anotherBtn.addEventListener('click', () => {
+      resetToForm();
+      messageEl.focus({ preventScroll: true });
+    });
+
+    window.addEventListener('resize', syncMobileLock);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && isOpen) {
+        e.preventDefault();
+        closeDialog();
+      }
+    });
+
+    for (const chip of chips) {
+      chip.addEventListener('click', () => setCategory(chip.dataset.frtFbCat));
+    }
+
+    messageEl.addEventListener('input', () => {
+      if (messageEl.value.length > MAX_LEN) {
+        messageEl.value = messageEl.value.slice(0, MAX_LEN);
+      }
+      updateCounter();
+      if (statusEl.textContent) statusEl.textContent = '';
+    });
+
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (submitting) return;
+      const text = messageEl.value.trim();
+      if (!text) {
+        statusEl.textContent = '請填寫回饋內容後再送出。';
+        messageEl.focus();
+        return;
+      }
+      if (text.length > MAX_LEN) {
+        statusEl.textContent = `回饋內容請控制在 ${MAX_LEN} 字以內。`;
+        messageEl.focus();
+        return;
+      }
+
+      submitting = true;
+      submitBtn.disabled = true;
+      submitLabel.textContent = '送出中…';
+      statusEl.textContent = '';
+
+      try {
+        const env = collectContext();
+        const contact = contactEl.value.trim();
+        const payload = {
+          category: selectedCategory,
+          message: text,
+          contact: contact || null,
+          ...env
+        };
+        await submitToSupabase(payload);
+        form.hidden = true;
+        successEl.hidden = false;
+        messageEl.value = '';
+        updateCounter();
+      } catch (err) {
+        console.error('[FRT Feedback]', err);
+        statusEl.textContent = '送出失敗，請檢查網路連線後再試一次。';
+      } finally {
+        submitting = false;
+        submitBtn.disabled = false;
+        submitLabel.textContent = '送出回饋';
+      }
+    });
+
+    window.__FRT_FEEDBACK__ = {
+      open: openDialog,
+      close: closeDialog,
+      collectContext,
+      endpoint: FEEDBACK_ENDPOINT,
+      schema: SUPABASE_SCHEMA
+    };
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mountWidget, { once: true });
+  } else {
+    mountWidget();
+  }
+})();

@@ -1,0 +1,208 @@
+"""Browser regression tests for FRT feedback button, responsive layout, and silent context capture."""
+import functools
+import http.server
+import json
+import os
+import threading
+import unittest
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+WEB_DIR = ROOT / "web"
+SCREENSHOT_DIR = Path(os.environ["FRT_TEST_SCREENSHOT_DIR"]) if os.environ.get("FRT_TEST_SCREENSHOT_DIR") else None
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+class FeedbackWidgetTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not (WEB_DIR / "index.html").exists():
+            raise RuntimeError("web/index.html not found; run python3 frt/prepare_web.py first")
+        handler = functools.partial(QuietHandler, directory=str(WEB_DIR))
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base_url = f"http://127.0.0.1:{cls.port}/"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def _open_page(self, browser, width, height):
+        context = browser.new_context(viewport={"width": width, "height": height})
+        page = context.new_page()
+        captured = []
+
+        def handle_route(route):
+            req = route.request
+            if "supabase.co/rest/v1/feedback" in req.url:
+                captured.append({
+                    "method": req.method,
+                    "headers": dict(req.headers),
+                    "body": json.loads(req.post_data or "{}"),
+                })
+                route.fulfill(status=201, body="")
+                return
+            if req.url.startswith(self.base_url):
+                route.continue_()
+                return
+            # Block external CDNs so test stays fast & deterministic
+            route.abort()
+
+        page.route("**/*", handle_route)
+        page.goto(self.base_url, wait_until="domcontentloaded")
+        page.wait_for_selector("#frt-feedback-fab", state="visible", timeout=5000)
+        return context, page, captured
+
+    def test_landing_and_results_desktop_and_mobile(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                # 1. Desktop landing screen (before searching)
+                ctx, page, captured = self._open_page(browser, 1280, 800)
+                try:
+                    fab = page.locator("#frt-feedback-fab")
+                    self.assertTrue(fab.is_visible())
+                    box = fab.bounding_box()
+                    self.assertIsNotNone(box)
+                    self.assertGreaterEqual(box["x"], 0)
+                    self.assertLessEqual(box["x"] + box["width"], 1280)
+                    self.assertLessEqual(box["y"] + box["height"], 800)
+
+                    if SCREENSHOT_DIR:
+                        SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+                        page.screenshot(path=str(SCREENSHOT_DIR / "desktop_landing.png"))
+
+                    fab.click()
+                    dialog = page.locator("#frt-feedback-dialog")
+                    self.assertTrue(dialog.is_visible())
+
+                    # Environment info must NOT be shown to the user
+                    dialog_text = dialog.inner_text()
+                    for forbidden in ("自動夾帶環境資訊", "座標：", "範圍：", "篩選："):
+                        self.assertNotIn(forbidden, dialog_text)
+
+                    if SCREENSHOT_DIR:
+                        page.screenshot(path=str(SCREENSHOT_DIR / "desktop_dialog.png"))
+
+                    # Empty submit validation
+                    page.locator("#frt-fb-submit").click()
+                    self.assertEqual(len(captured), 0)
+                    self.assertIn("請填寫回饋內容", page.locator("#frt-fb-status").inner_text())
+
+                    # Select category & submit on landing screen
+                    page.locator('[data-frt-fb-cat="功能許願"]').click()
+                    page.locator("#frt-fb-message").fill("希望首頁也能直接回饋")
+                    self.assertEqual(page.locator("#frt-fb-counter").inner_text(), "10 / 500")
+                    page.locator("#frt-fb-contact").fill("test@example.com")
+                    page.locator("#frt-fb-submit").click()
+
+                    page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
+                    self.assertEqual(len(captured), 1)
+                    req = captured[0]
+                    self.assertEqual(req["headers"].get("content-profile"), "FRT")
+                    body = req["body"]
+                    self.assertEqual(body["category"], "功能許願")
+                    self.assertEqual(body["message"], "希望首頁也能直接回饋")
+                    self.assertEqual(body["contact"], "test@example.com")
+                    self.assertEqual(body["page_stage"], "landing")
+                    self.assertIsNone(body["latitude"])
+                    self.assertIsNone(body["longitude"])
+                    self.assertEqual(body["radius_km"], 3)
+                    self.assertEqual(body["device_type"], "desktop")
+
+                    # Simulate results screen with location + multi-sort active
+                    page.locator("#frt-fb-another").click()
+                    page.evaluate("""() => {
+                      document.documentElement.classList.add('frt-location-ready');
+                      APP_STATE.locationFilter = {
+                        latitude: 25.053099,
+                        longitude: 121.549210,
+                        radiusKm: 3,
+                        enabled: true
+                      };
+                      APP_STATE.currentTab = 'tab-discounts';
+                      APP_STATE.filters.discountMinPct = 30;
+                      APP_STATE.filters.discountMinSavings = 0;
+                      APP_STATE.filters.discountSort = 'discount_desc,price_asc';
+                      if (window.__FRT_DISCOUNT_SORT__) {
+                        window.__FRT_DISCOUNT_SORT__.setRules([
+                          { key: 'discount', dir: 'desc' },
+                          { key: 'price', dir: 'asc' }
+                        ], true);
+                      }
+                    }""")
+                    page.locator('[data-frt-fb-cat="價格/優惠有誤"]').click()
+                    page.locator("#frt-fb-message").fill("這家店價格怪怪的")
+                    page.locator("#frt-fb-submit").click()
+                    page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
+
+                    self.assertEqual(len(captured), 2)
+                    res_body = captured[1]["body"]
+                    self.assertEqual(res_body["page_stage"], "results")
+                    self.assertEqual(res_body["current_tab"], "tab-discounts")
+                    self.assertAlmostEqual(res_body["latitude"], 25.053099, places=6)
+                    self.assertAlmostEqual(res_body["longitude"], 121.549210, places=6)
+                    self.assertEqual(res_body["radius_km"], 3)
+                    self.assertIn("降幅", res_body["filter_summary"])
+                    self.assertEqual(res_body["sort_mode"], "discount_desc,price_asc")
+                    self.assertIn("降幅 ↓", res_body["sort_summary"])
+                    self.assertIn("價格變化 ↑", res_body["sort_summary"])
+                    self.assertEqual(len(res_body["context"]["sort"]["rules"]), 2)
+                finally:
+                    ctx.close()
+
+                # 2. Mobile viewport (390x844 iPhone size)
+                ctx, page, captured = self._open_page(browser, 390, 844)
+                try:
+                    fab = page.locator("#frt-feedback-fab")
+                    self.assertTrue(fab.is_visible())
+                    overflow = page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+                    self.assertFalse(overflow)
+
+                    if SCREENSHOT_DIR:
+                        page.screenshot(path=str(SCREENSHOT_DIR / "mobile_landing.png"))
+
+                    fab.click()
+                    dialog = page.locator("#frt-feedback-dialog")
+                    self.assertTrue(dialog.is_visible())
+                    dbox = dialog.bounding_box()
+                    self.assertAlmostEqual(dbox["width"], 390, delta=2)
+                    self.assertAlmostEqual(dbox["y"] + dbox["height"], 844, delta=2)
+
+                    # iOS zoom guard: input & textarea must be >= 16px on mobile
+                    font_sizes = page.evaluate("""() => [
+                      parseFloat(getComputedStyle(document.getElementById('frt-fb-message')).fontSize),
+                      parseFloat(getComputedStyle(document.getElementById('frt-fb-contact')).fontSize)
+                    ]""")
+                    self.assertGreaterEqual(font_sizes[0], 16)
+                    self.assertGreaterEqual(font_sizes[1], 16)
+
+                    # FAB is hidden while mobile sheet is open so it doesn't cover submit
+                    fab_pe = page.evaluate("getComputedStyle(document.getElementById('frt-feedback-fab')).pointerEvents")
+                    self.assertEqual(fab_pe, "none")
+
+                    if SCREENSHOT_DIR:
+                        page.screenshot(path=str(SCREENSHOT_DIR / "mobile_dialog.png"))
+
+                    page.locator("#frt-fb-message").fill("手機版測試回饋")
+                    page.locator("#frt-fb-submit").click()
+                    page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
+                    self.assertEqual(captured[0]["body"]["device_type"], "mobile")
+                    self.assertEqual(captured[0]["body"]["viewport"], "390x844")
+                finally:
+                    ctx.close()
+            finally:
+                browser.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

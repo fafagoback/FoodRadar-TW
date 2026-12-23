@@ -1,0 +1,436 @@
+/* FRT floating feedback button & responsive dialog (visible on landing and results). */
+html body > footer {
+  padding-bottom: max(76px, calc(64px + env(safe-area-inset-bottom))) !important;
+}
+
+#frt-feedback-fab {
+  position: fixed;
+  right: max(20px, env(safe-area-inset-right));
+  bottom: max(20px, env(safe-area-inset-bottom));
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 10px 18px;
+  border: 0;
+  border-radius: 9999px;
+  background: #047857;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  box-shadow: 0 8px 24px rgba(4, 120, 87, 0.32), 0 2px 6px rgba(15, 23, 42, 0.14);
+  cursor: pointer;
+  transition: transform 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#frt-feedback-fab:hover {
+  background: #065f46;
+  transform: translateY(-1px);
+  box-shadow: 0 10px 28px rgba(4, 120, 87, 0.38), 0 3px 8px rgba(15, 23, 42, 0.16);
+}
+
+#frt-feedback-fab:active {
+  transform: translateY(0);
+}
+
+#frt-feedback-fab:focus-visible {
+  outline: 2px solid #047857;
+  outline-offset: 3px;
+}
+
+#frt-feedback-fab svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+#frt-feedback-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  background: rgba(15, 23, 42, 0.18);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+#frt-feedback-backdrop[hidden] {
+  display: none !important;
+}
+
+#frt-feedback-backdrop.is-open {
+  opacity: 1;
+}
+
+#frt-feedback-dialog {
+  position: fixed;
+  right: max(20px, env(safe-area-inset-right));
+  bottom: calc(max(20px, env(safe-area-inset-bottom)) + 58px);
+  z-index: 49;
+  width: min(392px, calc(100vw - 32px));
+  max-height: calc(100dvh - 104px);
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  color: #181818;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22), 0 4px 14px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+#frt-feedback-dialog[hidden] {
+  display: none !important;
+}
+
+.frt-fb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid #eef0ec;
+  flex: none;
+}
+
+.frt-fb-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.frt-fb-logo {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 9999px;
+}
+
+.frt-fb-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: #181818;
+  line-height: 1.3;
+}
+
+.frt-fb-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  flex: none;
+}
+
+.frt-fb-close:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.frt-fb-close:focus-visible {
+  outline: 2px solid #047857;
+  outline-offset: 2px;
+}
+
+.frt-fb-body {
+  padding: 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.frt-fb-label {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.frt-fb-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.frt-fb-chip {
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9999px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.frt-fb-chip:hover {
+  border-color: #047857;
+  color: #047857;
+}
+
+.frt-fb-chip[aria-checked="true"] {
+  background: #047857;
+  border-color: #047857;
+  color: #ffffff;
+}
+
+.frt-fb-chip:focus-visible {
+  outline: 2px solid #047857;
+  outline-offset: 2px;
+}
+
+.frt-fb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.frt-fb-textarea,
+.frt-fb-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #181818;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.frt-fb-textarea {
+  min-height: 104px;
+  resize: vertical;
+}
+
+.frt-fb-textarea::placeholder,
+.frt-fb-input::placeholder {
+  color: #94a3b8;
+  opacity: 1;
+}
+
+.frt-fb-textarea:focus,
+.frt-fb-input:focus {
+  outline: none;
+  border-color: #047857;
+  box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.14);
+}
+
+.frt-fb-counter {
+  text-align: right;
+  font-size: 12px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.frt-fb-status {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #b91c1c;
+}
+
+.frt-fb-status:empty {
+  display: none;
+}
+
+.frt-fb-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: #047857;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.frt-fb-submit:hover:not(:disabled) {
+  background: #065f46;
+}
+
+.frt-fb-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.frt-fb-submit:focus-visible {
+  outline: 2px solid #047857;
+  outline-offset: 2px;
+}
+
+.frt-fb-submit svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.frt-fb-success {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 20px 8px 12px;
+}
+
+.frt-fb-success[hidden] {
+  display: none !important;
+}
+
+.frt-fb-success-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 9999px;
+  background: #ecfdf5;
+  color: #047857;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.frt-fb-success h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+  color: #181818;
+}
+
+.frt-fb-success p {
+  margin: 0;
+  font-size: 14px;
+  color: #525c60;
+  line-height: 1.5;
+}
+
+.frt-fb-success-actions {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.frt-fb-secondary {
+  flex: 1;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.frt-fb-secondary:hover {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+
+html.frt-feedback-open-mobile {
+  overflow: hidden;
+}
+
+/* Mobile & small screens: bottom sheet with safe-area padding & 16px inputs */
+@media (max-width: 639px) {
+  #frt-feedback-fab {
+    right: max(14px, env(safe-area-inset-right));
+    bottom: max(14px, env(safe-area-inset-bottom));
+    min-height: 44px;
+    padding: 10px 15px;
+    font-size: 14px;
+    gap: 6px;
+  }
+
+  html.frt-feedback-open-mobile #frt-feedback-fab {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  #frt-feedback-backdrop {
+    background: rgba(15, 23, 42, 0.48);
+  }
+
+  #frt-feedback-dialog {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 88dvh;
+    border-radius: 18px 18px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+
+  .frt-fb-header {
+    padding: 12px 16px;
+  }
+
+  .frt-fb-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .frt-fb-body {
+    padding: 14px 16px max(16px, env(safe-area-inset-bottom));
+  }
+
+  .frt-fb-chip {
+    min-height: 40px;
+    padding: 8px 14px;
+    font-size: 14px;
+  }
+
+  .frt-fb-textarea,
+  .frt-fb-input {
+    font-size: 16px !important;
+  }
+
+  .frt-fb-textarea::placeholder,
+  .frt-fb-input::placeholder {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 380px) {
+  #frt-feedback-fab {
+    padding: 10px 13px;
+    font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #frt-feedback-fab,
+  #frt-feedback-backdrop,
+  .frt-fb-chip,
+  .frt-fb-submit {
+    transition: none;
+  }
+}
