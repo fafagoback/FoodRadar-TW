@@ -4,6 +4,11 @@
   const SUPABASE_KEY = 'sb_publishable_L09XC4Tekm6cZaPTTczm3g_Aap-SOSy';
   const SUPABASE_SCHEMA = 'FRT';
   const FEEDBACK_ENDPOINT = `${SUPABASE_URL}/rest/v1/feedback`;
+  const IMGBB_API_KEY = 'b4b27635234ffd87e62d656266984900';
+  const IMGBB_UPLOAD_URL = `https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`;
+  const MAX_IMAGES = 3;
+  const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
+  const MAX_IMAGE_WIDTH = 1280;
   const CATEGORIES = ['價格/優惠有誤', '功能許願', '介面或操作異常', '其他建議'];
   const MAX_LEN = 500;
 
@@ -255,6 +260,81 @@
     };
   }
 
+  async function compressImageForUpload(file) {
+    if (!file || file.type === 'image/gif' || typeof document === 'undefined') {
+      return file;
+    }
+    let tempUrl = '';
+    try {
+      tempUrl = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('image_decode_failed'));
+        el.src = tempUrl;
+      });
+      const origW = img.naturalWidth || img.width || 0;
+      const origH = img.naturalHeight || img.height || 0;
+      if (!origW || !origH) return file;
+
+      const needsResize = origW > MAX_IMAGE_WIDTH;
+      if (!needsResize && file.size <= 512 * 1024) {
+        return file;
+      }
+
+      const targetW = needsResize ? MAX_IMAGE_WIDTH : origW;
+      const targetH = needsResize ? Math.max(1, Math.round((origH * MAX_IMAGE_WIDTH) / origW)) : origH;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return file;
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      const preferredType = file.type === 'image/png' || file.type === 'image/webp'
+        ? 'image/webp'
+        : 'image/jpeg';
+
+      let blob = await new Promise(resolve => canvas.toBlob(resolve, preferredType, 0.85));
+      if (!blob && preferredType !== 'image/jpeg') {
+        blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+      }
+      if (!blob) return file;
+      if (!needsResize && blob.size >= file.size) return file;
+
+      const ext = blob.type === 'image/webp' ? 'webp' : 'jpg';
+      const baseName = (file.name || 'screenshot').replace(/\.[^.]+$/, '');
+      return new File([blob], `${baseName}.${ext}`, { type: blob.type });
+    } catch (_) {
+      return file;
+    } finally {
+      if (tempUrl) URL.revokeObjectURL(tempUrl);
+    }
+  }
+
+  async function uploadImageToImgBB(file) {
+    const uploadFile = await compressImageForUpload(file);
+    const formData = new FormData();
+    formData.append('image', uploadFile, uploadFile.name || 'screenshot.png');
+
+    const response = await fetch(IMGBB_UPLOAD_URL, {
+      method: 'POST',
+      body: formData
+    });
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (_) {}
+
+    if (!response.ok || !data?.success || !data?.data?.url) {
+      const detail = data?.error?.message || `HTTP ${response.status}`;
+      throw new Error(detail);
+    }
+    return data.data.url;
+  }
+
   async function submitToSupabase(payload) {
     const response = await fetch(FEEDBACK_ENDPOINT, {
       method: 'POST',
@@ -329,7 +409,14 @@
             '<textarea id="frt-fb-message" class="frt-fb-textarea" maxlength="500" rows="4" required aria-label="回饋內容" placeholder="告訴怪獸哪裡可以更好，或是哪家店的價格怪怪的..."></textarea>' +
             '<div class="frt-fb-counter" id="frt-fb-counter">0 / 500</div>' +
           '</div>' +
-          '<div class="frt-fb-field" style="margin-top:6px">' +
+          '<div class="frt-fb-field" style="margin-top:8px">' +
+            '<div id="frt-fb-dropzone" class="frt-fb-dropzone" role="button" tabindex="0" aria-label="附加截圖（選填，支援點擊、拖曳或 Ctrl+V 貼上，最多 3 張，單張最大 32MB）">' +
+              '<input id="frt-fb-file-input" class="frt-fb-file-input" type="file" accept="image/*" multiple hidden>' +
+              '<div id="frt-fb-previews" class="frt-fb-previews" hidden></div>' +
+              '<p id="frt-fb-drop-hint" class="frt-fb-drop-hint">📷 附加截圖（選填，支援點擊、拖曳或 Ctrl+V 貼上，最多 3 張，單張最大 32MB）</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="frt-fb-field" style="margin-top:10px">' +
             '<input id="frt-fb-contact" class="frt-fb-input" type="text" maxlength="200" aria-label="聯絡方式（選填）" placeholder="聯絡方式（選填，需要回覆再填 Email 或 LINE）">' +
           '</div>' +
           '<p id="frt-fb-status" class="frt-fb-status" role="alert" aria-live="polite" style="margin-top:10px"></p>' +
@@ -358,6 +445,10 @@
     const chips = Array.from(dialog.querySelectorAll('.frt-fb-chip'));
     const messageEl = dialog.querySelector('#frt-fb-message');
     const counterEl = dialog.querySelector('#frt-fb-counter');
+    const dropzoneEl = dialog.querySelector('#frt-fb-dropzone');
+    const fileInputEl = dialog.querySelector('#frt-fb-file-input');
+    const previewsEl = dialog.querySelector('#frt-fb-previews');
+    const dropHintEl = dialog.querySelector('#frt-fb-drop-hint');
     const contactEl = dialog.querySelector('#frt-fb-contact');
     const statusEl = dialog.querySelector('#frt-fb-status');
     const submitBtn = dialog.querySelector('#frt-fb-submit');
@@ -366,9 +457,13 @@
     const anotherBtn = dialog.querySelector('#frt-fb-another');
     const doneBtn = dialog.querySelector('#frt-fb-done');
 
+    const DEFAULT_DROP_HINT = '📷 附加截圖（選填，支援點擊、拖曳或 Ctrl+V 貼上，最多 3 張，單張最大 32MB）';
+
     let selectedCategory = CATEGORIES[0];
     let submitting = false;
     let isOpen = false;
+    let pendingImages = [];
+    let imageSeq = 0;
 
     function updateCounter() {
       counterEl.textContent = `${messageEl.value.length} / ${MAX_LEN}`;
@@ -381,11 +476,107 @@
       }
     }
 
+    function renderPreviews() {
+      previewsEl.innerHTML = '';
+      if (!pendingImages.length) {
+        previewsEl.hidden = true;
+        dropzoneEl.classList.remove('has-images', 'is-full');
+        dropHintEl.textContent = DEFAULT_DROP_HINT;
+        return;
+      }
+
+      previewsEl.hidden = false;
+      dropzoneEl.classList.add('has-images');
+      const isFull = pendingImages.length >= MAX_IMAGES;
+      dropzoneEl.classList.toggle('is-full', isFull);
+      dropHintEl.textContent = isFull
+        ? `已附加 ${MAX_IMAGES} / ${MAX_IMAGES} 張截圖`
+        : `📷 還可再附加 ${MAX_IMAGES - pendingImages.length} 張（點擊、拖曳或 Ctrl+V 貼上）`;
+
+      pendingImages.forEach((item, idx) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'frt-fb-thumb';
+
+        const img = document.createElement('img');
+        img.src = item.previewUrl;
+        img.alt = `預覽截圖 ${idx + 1}`;
+        img.loading = 'lazy';
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'frt-fb-thumb-remove';
+        removeBtn.setAttribute('aria-label', `移除第 ${idx + 1} 張截圖`);
+        removeBtn.textContent = '×';
+        removeBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          if (submitting) return;
+          removeImage(item.id);
+        });
+
+        wrap.append(img, removeBtn);
+        previewsEl.appendChild(wrap);
+      });
+    }
+
+    function removeImage(id) {
+      const idx = pendingImages.findIndex(item => item.id === id);
+      if (idx < 0) return;
+      const [removed] = pendingImages.splice(idx, 1);
+      if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+      if (statusEl.textContent) statusEl.textContent = '';
+      renderPreviews();
+    }
+
+    function clearImages() {
+      for (const item of pendingImages) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+      pendingImages = [];
+      fileInputEl.value = '';
+      renderPreviews();
+    }
+
+    function addImages(fileList) {
+      const files = Array.from(fileList || []).filter(Boolean);
+      if (!files.length) return;
+
+      const errors = [];
+      let added = 0;
+      for (const file of files) {
+        if (!file.type || !file.type.startsWith('image/')) {
+          errors.push('僅支援上傳圖片格式檔案（如 JPG、PNG、WebP、GIF）。');
+          continue;
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
+          errors.push('單張圖片大小不可超過 32MB。');
+          continue;
+        }
+        if (pendingImages.length >= MAX_IMAGES) {
+          errors.push(`最多只能附加 ${MAX_IMAGES} 張圖片。`);
+          break;
+        }
+        pendingImages.push({
+          id: ++imageSeq,
+          file,
+          previewUrl: URL.createObjectURL(file)
+        });
+        added += 1;
+      }
+
+      if (added > 0) renderPreviews();
+      if (errors.length) {
+        statusEl.textContent = Array.from(new Set(errors)).join(' ');
+      } else if (added > 0 && statusEl.textContent) {
+        statusEl.textContent = '';
+      }
+    }
+
     function resetToForm() {
       form.hidden = false;
       successEl.hidden = true;
       statusEl.textContent = '';
       messageEl.value = '';
+      clearImages();
       updateCounter();
     }
 
@@ -438,6 +629,83 @@
       }
     });
 
+    document.addEventListener('paste', e => {
+      if (!isOpen || form.hidden || submitting) return;
+      const dt = e.clipboardData;
+      if (!dt) return;
+      const imageFiles = [];
+      if (dt.items && dt.items.length) {
+        for (const item of Array.from(dt.items)) {
+          if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+            const f = item.getAsFile();
+            if (f) imageFiles.push(f);
+          }
+        }
+      } else if (dt.files && dt.files.length) {
+        for (const f of Array.from(dt.files)) {
+          if (f.type && f.type.startsWith('image/')) imageFiles.push(f);
+        }
+      }
+      if (imageFiles.length) {
+        e.preventDefault();
+        addImages(imageFiles);
+      }
+    });
+
+    function triggerFilePicker() {
+      if (submitting) return;
+      if (pendingImages.length >= MAX_IMAGES) {
+        statusEl.textContent = `最多只能附加 ${MAX_IMAGES} 張圖片。`;
+        return;
+      }
+      fileInputEl.click();
+    }
+
+    dropzoneEl.addEventListener('click', e => {
+      if (e.target.closest('.frt-fb-thumb-remove')) return;
+      triggerFilePicker();
+    });
+
+    dropzoneEl.addEventListener('keydown', e => {
+      if (e.target !== dropzoneEl) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        triggerFilePicker();
+      }
+    });
+
+    fileInputEl.addEventListener('change', () => {
+      addImages(fileInputEl.files);
+      fileInputEl.value = '';
+    });
+
+    dropzoneEl.addEventListener('dragenter', e => {
+      e.preventDefault();
+      if (!submitting && pendingImages.length < MAX_IMAGES) {
+        dropzoneEl.classList.add('is-dragover');
+      }
+    });
+
+    dropzoneEl.addEventListener('dragover', e => {
+      e.preventDefault();
+      if (!submitting && pendingImages.length < MAX_IMAGES) {
+        dropzoneEl.classList.add('is-dragover');
+      }
+    });
+
+    dropzoneEl.addEventListener('dragleave', e => {
+      if (!dropzoneEl.contains(e.relatedTarget)) {
+        dropzoneEl.classList.remove('is-dragover');
+      }
+    });
+
+    dropzoneEl.addEventListener('drop', e => {
+      e.preventDefault();
+      dropzoneEl.classList.remove('is-dragover');
+      if (submitting) return;
+      addImages(e.dataTransfer?.files);
+    });
+
     for (const chip of chips) {
       chip.addEventListener('click', () => setCategory(chip.dataset.frtFbCat));
     }
@@ -467,22 +735,45 @@
 
       submitting = true;
       submitBtn.disabled = true;
-      submitLabel.textContent = '送出中…';
+      dropzoneEl.classList.add('is-disabled');
       statusEl.textContent = '';
 
       try {
+        const uploadedUrls = [];
+        if (pendingImages.length > 0) {
+          for (let i = 0; i < pendingImages.length; i += 1) {
+            submitLabel.textContent = pendingImages.length > 1
+              ? `圖片上傳中 (${i + 1}/${pendingImages.length})…`
+              : '圖片上傳中…';
+            try {
+              const url = await uploadImageToImgBB(pendingImages[i].file);
+              uploadedUrls.push(url);
+            } catch (uploadErr) {
+              console.error('[FRT Feedback][ImgBB]', uploadErr);
+              statusEl.textContent = '圖片上傳失敗，請稍後再試（已保留您輸入的內容）。';
+              return;
+            }
+          }
+        }
+
+        submitLabel.textContent = '送出中…';
         const env = collectContext();
         const contact = contactEl.value.trim();
         const payload = {
           category: selectedCategory,
           message: text,
           contact: contact || null,
-          ...env
+          ...env,
+          context: {
+            ...env.context,
+            images: uploadedUrls
+          }
         };
         await submitToSupabase(payload);
         form.hidden = true;
         successEl.hidden = false;
         messageEl.value = '';
+        clearImages();
         updateCounter();
       } catch (err) {
         console.error('[FRT Feedback]', err);
@@ -490,6 +781,7 @@
       } finally {
         submitting = false;
         submitBtn.disabled = false;
+        dropzoneEl.classList.remove('is-disabled');
         submitLabel.textContent = '送出回饋';
       }
     });
@@ -499,6 +791,7 @@
       close: closeDialog,
       collectContext,
       endpoint: FEEDBACK_ENDPOINT,
+      imgbbEndpoint: IMGBB_UPLOAD_URL,
       schema: SUPABASE_SCHEMA
     };
   }

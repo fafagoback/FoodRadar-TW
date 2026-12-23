@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS "FRT".feedback (
   page_url text,
   app_version text,
   user_agent text,
+  -- context jsonb includes device/location/filter/sort metadata and images (string[] of ImgBB URLs)
   context jsonb NOT NULL DEFAULT '{}'::jsonb
 );
 

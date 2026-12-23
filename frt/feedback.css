@@ -240,6 +240,112 @@ html body > footer {
   font-variant-numeric: tabular-nums;
 }
 
+.frt-fb-dropzone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1.5px dashed #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #475569;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.frt-fb-dropzone:hover:not(.is-disabled):not(.is-full),
+.frt-fb-dropzone.is-dragover {
+  border-color: #047857;
+  background: #ecfdf5;
+}
+
+.frt-fb-dropzone:focus-visible {
+  outline: 2px solid #047857;
+  outline-offset: 2px;
+}
+
+.frt-fb-dropzone.is-full {
+  cursor: default;
+}
+
+.frt-fb-dropzone.is-disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.frt-fb-drop-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #64748b;
+  text-align: center;
+}
+
+.frt-fb-dropzone.has-images .frt-fb-drop-hint {
+  font-size: 12px;
+  text-align: left;
+}
+
+.frt-fb-previews {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  overflow-x: auto;
+  padding-top: 2px;
+}
+
+.frt-fb-previews[hidden] {
+  display: none !important;
+}
+
+.frt-fb-thumb {
+  position: relative;
+  flex: none;
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.frt-fb-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.frt-fb-thumb-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.frt-fb-thumb-remove:hover {
+  background: #b91c1c;
+}
+
+.frt-fb-thumb-remove:focus-visible {
+  outline: 2px solid #047857;
+  outline-offset: 1px;
+}
+
 .frt-fb-status {
   margin: 0;
   font-size: 13px;

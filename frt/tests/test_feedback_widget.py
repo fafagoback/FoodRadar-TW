@@ -36,13 +36,38 @@ class FeedbackWidgetTest(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def _open_page(self, browser, width, height):
+    def _open_page(self, browser, width, height, imgbb_fail=False):
         context = browser.new_context(viewport={"width": width, "height": height})
         page = context.new_page()
         captured = []
+        imgbb_calls = []
 
         def handle_route(route):
             req = route.request
+            if "api.imgbb.com/1/upload" in req.url:
+                idx = len(imgbb_calls) + 1
+                imgbb_calls.append({
+                    "url": req.url,
+                    "method": req.method,
+                    "content_type": req.headers.get("content-type", ""),
+                })
+                if imgbb_fail:
+                    route.fulfill(
+                        status=500,
+                        content_type="application/json",
+                        body=json.dumps({"success": False, "status": 500, "error": {"message": "ImgBB mock failure"}}),
+                    )
+                else:
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps({
+                            "data": {"url": f"https://i.ibb.co/mock{idx}/shot{idx}.png"},
+                            "success": True,
+                            "status": 200,
+                        }),
+                    )
+                return
             if "supabase.co/rest/v1/feedback" in req.url:
                 captured.append({
                     "method": req.method,
@@ -60,14 +85,14 @@ class FeedbackWidgetTest(unittest.TestCase):
         page.route("**/*", handle_route)
         page.goto(self.base_url, wait_until="domcontentloaded")
         page.wait_for_selector("#frt-feedback-fab", state="visible", timeout=5000)
-        return context, page, captured
+        return context, page, captured, imgbb_calls
 
     def test_landing_and_results_desktop_and_mobile(self):
         with sync_playwright() as p:
             browser = p.chromium.launch()
             try:
                 # 1. Desktop landing screen (before searching)
-                ctx, page, captured = self._open_page(browser, 1280, 800)
+                ctx, page, captured, imgbb_calls = self._open_page(browser, 1280, 800)
                 try:
                     fab = page.locator("#frt-feedback-fab")
                     self.assertTrue(fab.is_visible())
@@ -106,6 +131,7 @@ class FeedbackWidgetTest(unittest.TestCase):
                     page.locator("#frt-fb-submit").click()
 
                     page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
+                    self.assertEqual(len(imgbb_calls), 0)
                     self.assertEqual(len(captured), 1)
                     req = captured[0]
                     self.assertEqual(req["headers"].get("content-profile"), "FRT")
@@ -118,6 +144,7 @@ class FeedbackWidgetTest(unittest.TestCase):
                     self.assertIsNone(body["longitude"])
                     self.assertEqual(body["radius_km"], 3)
                     self.assertEqual(body["device_type"], "desktop")
+                    self.assertEqual(body["context"]["images"], [])
 
                     # Simulate results screen with location + multi-sort active
                     page.locator("#frt-fb-another").click()
@@ -161,7 +188,7 @@ class FeedbackWidgetTest(unittest.TestCase):
                     ctx.close()
 
                 # 2. Mobile viewport (390x844 iPhone size)
-                ctx, page, captured = self._open_page(browser, 390, 844)
+                ctx, page, captured, _ = self._open_page(browser, 390, 844)
                 try:
                     fab = page.locator("#frt-feedback-fab")
                     self.assertTrue(fab.is_visible())
@@ -198,6 +225,113 @@ class FeedbackWidgetTest(unittest.TestCase):
                     page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
                     self.assertEqual(captured[0]["body"]["device_type"], "mobile")
                     self.assertEqual(captured[0]["body"]["viewport"], "390x844")
+                finally:
+                    ctx.close()
+            finally:
+                browser.close()
+
+    def test_image_upload_flow_and_error_handling(self):
+        # 1x1 valid PNG bytes
+        png_bytes = bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+            "0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082"
+        )
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                # 1. Happy path: select, preview, remove, validate limits, paste, upload to ImgBB, submit to Supabase
+                ctx, page, captured, imgbb_calls = self._open_page(browser, 1280, 800)
+                try:
+                    page.locator("#frt-feedback-fab").click()
+                    dropzone = page.locator("#frt-fb-dropzone")
+                    self.assertTrue(dropzone.is_visible())
+                    self.assertIn("附加截圖（選填，支援點擊、拖曳或 Ctrl+V 貼上，最多 3 張，單張最大 32MB）", dropzone.inner_text())
+
+                    # Verify placement: below counter, above contact input
+                    counter_box = page.locator("#frt-fb-counter").bounding_box()
+                    drop_box = dropzone.bounding_box()
+                    contact_box = page.locator("#frt-fb-contact").bounding_box()
+                    self.assertLessEqual(counter_box["y"], drop_box["y"])
+                    self.assertLessEqual(drop_box["y"] + drop_box["height"], contact_box["y"] + 2)
+
+                    # Reject non-image file
+                    page.locator("#frt-fb-file-input").set_input_files([
+                        {"name": "note.txt", "mimeType": "text/plain", "buffer": b"hello"}
+                    ])
+                    self.assertIn("僅支援上傳圖片格式", page.locator("#frt-fb-status").inner_text())
+                    self.assertEqual(page.locator(".frt-fb-thumb").count(), 0)
+
+                    # Select 2 valid images: must preview locally without calling ImgBB yet
+                    page.locator("#frt-fb-file-input").set_input_files([
+                        {"name": "shot1.png", "mimeType": "image/png", "buffer": png_bytes},
+                        {"name": "shot2.png", "mimeType": "image/png", "buffer": png_bytes},
+                    ])
+                    self.assertEqual(len(imgbb_calls), 0)
+                    self.assertEqual(page.locator(".frt-fb-thumb").count(), 2)
+
+                    # Remove first thumbnail
+                    page.locator(".frt-fb-thumb-remove").first.click()
+                    self.assertEqual(page.locator(".frt-fb-thumb").count(), 1)
+
+                    # Ctrl+V paste 1 image via ClipboardEvent
+                    page.evaluate("""(bytes) => {
+                      const file = new File([new Uint8Array(bytes)], 'pasted.png', { type: 'image/png' });
+                      const dt = new DataTransfer();
+                      dt.items.add(file);
+                      const evt = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+                      document.dispatchEvent(evt);
+                    }""", list(png_bytes))
+                    self.assertEqual(page.locator(".frt-fb-thumb").count(), 2)
+
+                    # Selecting 2 more when 2 already attached caps at 3 and shows limit error
+                    page.locator("#frt-fb-file-input").set_input_files([
+                        {"name": "shot3.png", "mimeType": "image/png", "buffer": png_bytes},
+                        {"name": "shot4.png", "mimeType": "image/png", "buffer": png_bytes},
+                    ])
+                    self.assertEqual(page.locator(".frt-fb-thumb").count(), 3)
+                    self.assertIn("最多只能附加 3 張圖片", page.locator("#frt-fb-status").inner_text())
+
+                    # Submit uploads 3 images to ImgBB then posts URLs to Supabase
+                    page.locator("#frt-fb-message").fill("附圖回報價格異常")
+                    page.locator("#frt-fb-submit").click()
+                    page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
+
+                    self.assertEqual(len(imgbb_calls), 3)
+                    for call in imgbb_calls:
+                        self.assertIn("key=b4b27635234ffd87e62d656266984900", call["url"])
+                        self.assertIn("multipart/form-data", call["content_type"])
+
+                    self.assertEqual(len(captured), 1)
+                    self.assertEqual(
+                        captured[0]["body"]["context"]["images"],
+                        [
+                            "https://i.ibb.co/mock1/shot1.png",
+                            "https://i.ibb.co/mock2/shot2.png",
+                            "https://i.ibb.co/mock3/shot3.png",
+                        ],
+                    )
+                finally:
+                    ctx.close()
+
+                # 2. Failure path: ImgBB error preserves user text & images and re-enables submit button
+                ctx, page, captured, imgbb_calls = self._open_page(browser, 1280, 800, imgbb_fail=True)
+                try:
+                    page.locator("#frt-feedback-fab").click()
+                    page.locator("#frt-fb-message").fill("這段文字不能被清空")
+                    page.locator("#frt-fb-file-input").set_input_files([
+                        {"name": "fail.png", "mimeType": "image/png", "buffer": png_bytes},
+                    ])
+                    page.locator("#frt-fb-submit").click()
+
+                    page.wait_for_function(
+                        "() => document.getElementById('frt-fb-status').textContent.includes('圖片上傳失敗')",
+                        timeout=5000,
+                    )
+                    self.assertEqual(len(imgbb_calls), 1)
+                    self.assertEqual(len(captured), 0)
+                    self.assertFalse(page.locator("#frt-fb-submit").is_disabled())
+                    self.assertEqual(page.locator("#frt-fb-message").input_value(), "這段文字不能被清空")
+                    self.assertEqual(page.locator(".frt-fb-thumb").count(), 1)
                 finally:
                     ctx.close()
             finally:
