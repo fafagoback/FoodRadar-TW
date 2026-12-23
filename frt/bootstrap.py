@@ -137,6 +137,10 @@ def main():
         ])
         # Catalog capture, retry, lifecycle and diagnostic logic are inherited from FR.
         replace_file("src/stream_ingest.py", [
+            ('    if ingest:\n        stamp=min(j["started_at"] for j in ingest)\n    else:\n        completed=[j["completed_at"] for j in jobs if (re.fullmatch(r"(?:接手(?:[2-9][0-9]*)? )?爬蟲工作機 \\d+(?: / 第 \\d+ 台)?",j["name"]) or j["name"].startswith("接手 01")) and j.get("conclusion") in ("success","failure","cancelled","timed_out") and j.get("completed_at")]\n        if not completed:raise ValueError("No completed crawler timestamp")\n        stamp=max(completed)',
+             '    stamp = run.get("created_at")\n    if not stamp:\n        raise ValueError("Cannot establish immutable Raw batch timestamp")'),
+            ('        jobs = gh.pages("/actions/runs/" + source_run + "/jobs?filter=all", "jobs")\n        ingest_jobs = [j for j in jobs if j["name"].startswith(("第十六台", "16｜")) and j.get("started_at")]\n        if not ingest_jobs:\n            raise ValueError("Cannot establish immutable Raw batch timestamp")\n        batch = datetime.fromisoformat(min(j["started_at"] for j in ingest_jobs).replace("Z", "+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")',
+             '        run = gh.get("/actions/runs/" + source_run)\n        created_at = run.get("created_at")\n        if not created_at:\n            raise ValueError("Cannot establish immutable Raw batch timestamp")\n        batch = datetime.fromisoformat(created_at.replace("Z", "+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")'),
             ('        ids = state["tasks"]\n        failed = finished_matrix_failures(state)',
              '        ids = state["tasks"]\n        (ROOT / "data/crawl-failure-roster.json").write_text(json.dumps({"run":source_run,"stores":{sid:{"name":s.get("name",""),"store_url":s.get("store_url","")} for sid,s in discovered.items()}},ensure_ascii=False),encoding="utf-8")\n        failed = finished_matrix_failures(state)'),
         ])
@@ -221,7 +225,7 @@ def main():
         # Inventory projection accepts the pre-parsed catalog object from the FRT serving cache.
         replace_file("src/relational_overlay_v9.py", [
             ('def is_old_store_new_item(',
-             'SCOPED_RETENTION = timedelta(hours=24)\n\n'
+             'SCOPED_RETENTION = timedelta(hours=23)\n\n'
              'def _scoped_recent(store, latest):\n'
              '    seen, end = observed_time(store.get("last_seen")), observed_time(latest)\n'
              '    return bool(seen and end and end - SCOPED_RETENTION <= seen < end and not store.get("missing_streak"))\n\n'

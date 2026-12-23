@@ -34,19 +34,27 @@ class StaticParity(unittest.TestCase):
                        price=70,seven_day_reference_price=100,seven_day_discount_pct=30,
                        seven_day_is_price_deal=1,is_open=1,delivery_available=1,catalog_web="{}")
         store["is_open"]=1
-        data=prepare_shop((store,products,quotes),NOW,"a"*64,scoped=True)
+        # Exactly 23 hours after last_seen must stay active in scoped mode.
+        within_window = "2026-11-25T12:32:19+08:00"
+        data=prepare_shop((store,products,quotes),within_window,"a"*64,scoped=True)
         self.assertEqual(data["quick"][8], 1)
         self.assertTrue(data["quick"][11][0][4] & 1)
         self.assertTrue(data["quick"][11][0][4] & 2)
         self.assertTrue(data["quick"][11][0][4] & 8)
         self.assertEqual(data["quick"][10],shop[0]["last_seen"])
-        # Exactly 1 second past the 24-hour window must drop out of active stores, searchable items, and current deals.
-        expired_now = "2026-11-25T13:32:20+08:00"
+        # Exactly 1 second past the 23-hour window must drop out of active stores, searchable items, and current deals.
+        expired_now = "2026-11-25T12:32:20+08:00"
         stale = prepare_shop((store,products,quotes),expired_now,"a"*64,scoped=True)
         self.assertEqual(stale["quick"][8], 0)
         self.assertFalse(stale["quick"][11][0][4] & 1)
         self.assertFalse(stale["quick"][11][0][4] & 2)
         self.assertFalse(stale["quick"][11][0][4] & 8)
+        # 24 hours later (same slot next day) must also be excluded.
+        next_day_same_slot = prepare_shop((store,products,quotes),NOW,"a"*64,scoped=True)
+        self.assertEqual(next_day_same_slot["quick"][8], 0)
+        self.assertFalse(next_day_same_slot["quick"][11][0][4] & 1)
+        self.assertFalse(next_day_same_slot["quick"][11][0][4] & 2)
+        self.assertFalse(next_day_same_slot["quick"][11][0][4] & 8)
         # Multi-day stale snapshot (e.g. 3 days old) must also be excluded.
         three_days_later = "2026-11-27T17:35:00+08:00"
         very_stale = prepare_shop((store,products,quotes),three_days_later,"a"*64,scoped=True)
@@ -60,10 +68,39 @@ class StaticParity(unittest.TestCase):
         self.assertTrue(scoped_for_plan({"batch_id": BATCHES[1], "selected_batches": [], "staged": {}, "previous": {"metadata": {"scoped": "1"}, "batches": []}}))
         self.assertTrue(scoped_for_plan({"batch_id": BATCHES[1], "selected_batches": [], "staged": {}, "stores": 100, "previous": {"metadata": {}, "batches": [[BATCHES[1], NOW, 40, 1000, 0, 0]]}}))
         frame = encode_prepared(data)
-        self.assertEqual(decode_prepared(frame, sid, "a"*64, NOW, scoped=True)["scoped"], True)
+        self.assertEqual(decode_prepared(frame, sid, "a"*64, within_window, scoped=True)["scoped"], True)
         with self.assertRaises(ValueError):
-            decode_prepared(frame, sid, "a"*64, NOW, scoped=False)
+            decode_prepared(frame, sid, "a"*64, within_window, scoped=False)
         self.assertEqual(result["counts"],{BATCHES[1]:{}})
+
+    def test_batch_id_uses_workflow_run_created_at(self):
+        import stream_ingest
+
+        class FakeGH:
+            def get(self, path):
+                assert path == "/actions/runs/999"
+                return {
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "head_branch": "main",
+                    "path": ".github/workflows/crawl.yml",
+                    "head_sha": "a" * 40,
+                    "created_at": "2026-12-22T22:05:00Z",  # 2026-12-23 06:05:00+08:00
+                }
+
+            def pages(self, path, key):
+                return [
+                    {"name": "全台店家去重", "conclusion": "success", "run_attempt": 1,
+                     "started_at": "2026-12-22T22:05:30Z", "completed_at": "2026-12-22T22:15:00Z"},
+                    {"name": "16｜彙整", "conclusion": "failure", "run_attempt": 1,
+                     "started_at": "2026-12-23T00:20:00Z", "completed_at": "2026-12-23T00:25:00Z"},
+                ]
+
+        _, _, batch, _, _ = stream_ingest.recovery_evidence(FakeGH(), "999")
+        self.assertEqual(batch, "20261223060500")
+        src = Path(stream_ingest.__file__).read_text(encoding="utf-8")
+        self.assertIn('run = gh.get("/actions/runs/" + source_run)', src)
+        self.assertIn('created_at = run.get("created_at")', src)
 
     def test_item_deep_link(self):
         import base64
