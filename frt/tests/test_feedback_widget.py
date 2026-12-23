@@ -139,12 +139,17 @@ class FeedbackWidgetTest(unittest.TestCase):
                     self.assertEqual(body["category"], "功能許願")
                     self.assertEqual(body["message"], "希望首頁也能直接回饋")
                     self.assertEqual(body["contact"], "test@example.com")
-                    self.assertEqual(body["page_stage"], "landing")
-                    self.assertIsNone(body["latitude"])
-                    self.assertIsNone(body["longitude"])
-                    self.assertEqual(body["radius_km"], 3)
-                    self.assertEqual(body["device_type"], "desktop")
-                    self.assertEqual(body["context"]["images"], [])
+                    self.assertEqual(body["image_urls"], [])
+                    for removed_col in ("page_stage", "current_tab", "latitude", "longitude", "radius_km", "filter_summary", "sort_mode", "sort_summary", "device_type", "viewport", "user_agent"):
+                        self.assertNotIn(removed_col, body)
+                    ctx_data = body["context"]
+                    self.assertNotIn("images", ctx_data)
+                    self.assertNotIn("all_filters", ctx_data)
+                    self.assertEqual(ctx_data["stage"], "landing")
+                    self.assertIsNone(ctx_data["location"]["lat"])
+                    self.assertIsNone(ctx_data["location"]["lng"])
+                    self.assertEqual(ctx_data["location"]["radius_km"], 3)
+                    self.assertEqual(ctx_data["device"]["type"], "desktop")
 
                     # Simulate results screen with location + multi-sort active
                     page.locator("#frt-fb-another").click()
@@ -173,17 +178,17 @@ class FeedbackWidgetTest(unittest.TestCase):
                     page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
 
                     self.assertEqual(len(captured), 2)
-                    res_body = captured[1]["body"]
-                    self.assertEqual(res_body["page_stage"], "results")
-                    self.assertEqual(res_body["current_tab"], "tab-discounts")
-                    self.assertAlmostEqual(res_body["latitude"], 25.053099, places=6)
-                    self.assertAlmostEqual(res_body["longitude"], 121.549210, places=6)
-                    self.assertEqual(res_body["radius_km"], 3)
-                    self.assertIn("降幅", res_body["filter_summary"])
-                    self.assertEqual(res_body["sort_mode"], "discount_desc,price_asc")
-                    self.assertIn("降幅 ↓", res_body["sort_summary"])
-                    self.assertIn("價格變化 ↑", res_body["sort_summary"])
-                    self.assertEqual(len(res_body["context"]["sort"]["rules"]), 2)
+                    res_ctx = captured[1]["body"]["context"]
+                    self.assertEqual(res_ctx["stage"], "results")
+                    self.assertEqual(res_ctx["tab"], "tab-discounts")
+                    self.assertAlmostEqual(res_ctx["location"]["lat"], 25.053099, places=6)
+                    self.assertAlmostEqual(res_ctx["location"]["lng"], 121.549210, places=6)
+                    self.assertEqual(res_ctx["location"]["radius_km"], 3)
+                    self.assertIn("降幅", res_ctx["filter_summary"])
+                    self.assertEqual(res_ctx["sort"]["mode"], "discount_desc,price_asc")
+                    self.assertIn("降幅 ↓", res_ctx["sort"]["summary"])
+                    self.assertIn("價格變化 ↑", res_ctx["sort"]["summary"])
+                    self.assertEqual(len(res_ctx["sort"]["rules"]), 2)
                 finally:
                     ctx.close()
 
@@ -223,8 +228,8 @@ class FeedbackWidgetTest(unittest.TestCase):
                     page.locator("#frt-fb-message").fill("手機版測試回饋")
                     page.locator("#frt-fb-submit").click()
                     page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
-                    self.assertEqual(captured[0]["body"]["device_type"], "mobile")
-                    self.assertEqual(captured[0]["body"]["viewport"], "390x844")
+                    self.assertEqual(captured[0]["body"]["context"]["device"]["type"], "mobile")
+                    self.assertEqual(captured[0]["body"]["context"]["device"]["viewport"], "390x844")
                 finally:
                     ctx.close()
             finally:
@@ -308,7 +313,7 @@ class FeedbackWidgetTest(unittest.TestCase):
                         "https://i.ibb.co/mock3/shot3.png",
                     ]
                     self.assertEqual(captured[0]["body"]["image_urls"], expected_urls)
-                    self.assertEqual(captured[0]["body"]["context"]["images"], expected_urls)
+                    self.assertNotIn("images", captured[0]["body"]["context"])
                 finally:
                     ctx.close()
 

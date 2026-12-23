@@ -222,39 +222,26 @@
       : null;
 
     return {
-      page_stage: pageStage,
-      current_tab: currentTab,
-      latitude,
-      longitude,
-      radius_km: radiusKm,
-      filter_summary: filterInfo.summary,
-      sort_mode: sortInfo.mode,
-      sort_summary: sortInfo.summary,
-      device_type: deviceType,
-      viewport: `${width}x${height}`,
       page_url: location.href,
       app_version: appVersion,
-      user_agent: navigator.userAgent || '',
       context: {
-        page_stage: pageStage,
+        stage: pageStage,
         tab: currentTab,
         tab_label: currentTab ? (TAB_LABELS[currentTab] || currentTab) : '首頁定位畫面',
         location: {
-          ready: locationReady,
-          latitude,
-          longitude,
+          lat: latitude,
+          lng: longitude,
           radius_km: radiusKm
         },
-        filters: filterInfo.active,
         filter_summary: filterInfo.summary,
-        all_filters: { ...filters },
+        filters: filterInfo.active,
         sort: sortInfo,
         device: {
           type: deviceType,
-          width,
-          height,
+          viewport: `${width}x${height}`,
           dpr: window.devicePixelRatio || 1,
-          touch: navigator.maxTouchPoints > 0
+          touch: navigator.maxTouchPoints > 0,
+          ua: navigator.userAgent || ''
         }
       }
     };
@@ -778,13 +765,9 @@
         const payload = {
           category: selectedCategory,
           message: text,
-          contact: contact || null,
           image_urls: uploadedUrls,
-          ...env,
-          context: {
-            ...env.context,
-            images: uploadedUrls
-          }
+          contact: contact || null,
+          ...env
         };
         await submitToSupabase(payload);
         form.hidden = true;
