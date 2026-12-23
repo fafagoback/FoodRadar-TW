@@ -169,8 +169,9 @@ class ServingCache:
     reserve preserves the old streaming path if scratch space is insufficient.
     """
     RESERVE = 2 * 1024**3
-    def __init__(self, collection, sc, pc, keys):
+    def __init__(self, collection, sc, pc, keys, *, static_only=False):
         self.collection,self.sc,self.pc=collection,sc,pc
+        self.static_only=static_only
         self.indices={tuple(key):i for i,key in enumerate(keys)}
         self.limit=max(0,shutil.disk_usage(collection.directory).free-self.RESERVE)
         self.used=0;self.entries={};self.history_entries={};self.prebuilt_rows=set()
@@ -188,12 +189,20 @@ class ServingCache:
         file.write(data)
         return offset,len(data)
 
+    def needs_history(self, data):
+        if not self.static_only or data is None:
+            return True
+        quick = data["quick"]
+        # Identical eligibility to pinned _pack_v3_records / build_frontend_blocks.
+        # State and the worker record itself are still retained and validated.
+        return bool(quick[8] and any(int(product[4]) & 1 for product in quick[11]))
+
     def shops(self, prepared=False):
         for sid in self.collection.ids():
             if prepared and sid in self.collection.prepared_index and sid in self.collection.row_cache_index:
                 data = self.collection.prepared_cached(sid)
                 self.prebuilt_rows.add(sid)
-                if self.used < self.limit:
+                if self.used < self.limit and self.needs_history(data):
                     grouped = remap_history(data, self.indices)
                     history = msgpack.packb(grouped, use_bin_type=True)
                     size = len(history)
@@ -212,12 +221,15 @@ class ServingCache:
                 # encoder passes reuse the same decoded object representation.
                 products=[{**p,"catalog_web":json.loads(p.get("catalog_web") or "{}")} for p in products]
                 rows=msgpack.packb(self.project_rows(store,products),use_bin_type=True)
-                grouped=remap_history(data,self.indices) if prepared else history_rows(store,products,quotes,self.indices)
-                history=msgpack.packb(grouped,use_bin_type=True)
-                size=len(rows)+len(history)
+                history = None
+                if self.needs_history(data):
+                    grouped=remap_history(data,self.indices) if prepared else history_rows(store,products,quotes,self.indices)
+                    history=msgpack.packb(grouped,use_bin_type=True)
+                size=len(rows)+(len(history) if history is not None else 0)
                 if size<=self.limit-self.used:
                     self.entries[sid]=self._append(self.rowfile,rows)
-                    self.history_entries[sid]=self._append(self.histfile,history)
+                    if history is not None:
+                        self.history_entries[sid]=self._append(self.histfile,history)
                     self.used+=size
                 else:self.limit=self.used
             yield data if prepared else (store,products,quotes)
@@ -278,11 +290,11 @@ class HistoryRows:
         return history_rows(*self.collection.shop(text_uuid(sid)),self.indices)
 
 
-def load_serving_source(collection,*,reuse_parsed=True):
+def load_serving_source(collection,*,reuse_parsed=True,static_only=False):
     m = collection.manifest
     sc, pc = m["store_columns"], m["product_columns"]
     keys = m["batch_keys"]
-    cache=ServingCache(collection,sc,pc,keys) if reuse_parsed else None
+    cache=ServingCache(collection,sc,pc,keys,static_only=static_only) if reuse_parsed else None
     if cache is not None:collection._serving_caches.append(cache)
     logical = SimpleNamespace(scoped=collection.scoped, parts=[SimpleNamespace(d=m["tokens"])], meta=collection.meta,
                               shops=cache.shops if cache is not None else collection.shops, stats=collection.stats,

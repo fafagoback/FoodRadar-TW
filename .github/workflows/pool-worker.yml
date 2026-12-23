@@ -63,25 +63,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_first.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -115,26 +97,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_2:
     name: 第 2 台
     needs: attempt_1
@@ -169,35 +132,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -231,26 +166,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_3:
     name: 第 3 台
     needs: attempt_2
@@ -285,35 +201,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -347,26 +235,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_4:
     name: 第 4 台
     needs: attempt_3
@@ -401,35 +270,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -463,26 +304,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_5:
     name: 第 5 台
     needs: attempt_4
@@ -517,35 +339,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -579,26 +373,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_6:
     name: 第 6 台
     needs: attempt_5
@@ -633,35 +408,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -695,26 +442,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_7:
     name: 第 7 台
     needs: attempt_6
@@ -749,35 +477,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -811,26 +511,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_8:
     name: 第 8 台
     needs: attempt_7
@@ -865,35 +546,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -927,26 +580,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_9:
     name: 第 9 台
     needs: attempt_8
@@ -981,35 +615,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -1043,26 +649,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_10:
     name: 第 10 台
     needs: attempt_9
@@ -1097,35 +684,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -1159,26 +718,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_11:
     name: 第 11 台
     needs: attempt_10
@@ -1213,35 +753,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -1275,26 +787,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_12:
     name: 第 12 台
     needs: attempt_11
@@ -1329,35 +822,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -1391,26 +856,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_13:
     name: 第 13 台
     needs: attempt_12
@@ -1445,35 +891,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -1507,26 +925,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_14:
     name: 第 14 台
     needs: attempt_13
@@ -1561,35 +960,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -1623,26 +994,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_15:
     name: 第 15 台
     needs: attempt_14
@@ -1677,35 +1029,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -1739,26 +1063,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_16:
     name: 第 16 台
     needs: attempt_15
@@ -1793,35 +1098,7 @@ jobs:
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          marker() {
-            local n
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            [[ "$n" =~ ^[1-9][0-9]*$ ]]
-          }
-          if [[ "$PHASE" == crawl ]]; then
-            coordinator="爬蟲 工作池中央伺服器 00"
-            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-          else
-            coordinator="DB 工作池中央伺服器 00"
-            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
-          fi
-          coordinator_status() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true
-          }
-          if marker empty; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if marker drain || [[ "$(coordinator_status)" == completed ]]; then
-            if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "::error::本輪工作池已停止，等待新中央及15台工作機接手，並非任務完成。"
-            exit 1
-          fi
-          echo "active=true" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_gate_retry.sh
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -1855,26 +1132,7 @@ jobs:
           ATTEMPT_STATUS: ${{ job.status }}
           WORKER_OUTCOME: ${{ steps.worker.outcome }}
           GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: |
-          set -euo pipefail
-          if [[ "$ATTEMPT_STATUS" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$GATE_ACTIVE" == false ]]; then
-            echo "result=no_work" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [[ "$WORKER_OUTCOME" != success ]]; then
-            echo "result=failed" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Written only after the crawler has confirmed its final durable
-          # submission and slot_done. A missing receipt is not a success.
-          receipt="$RUNNER_TEMP/frt-crawl-slot-result"
-          result=failed
-          if [[ -f "$receipt" ]]; then
-            read -r result < "$receipt" || result=failed
-          fi
-          case "$result" in uploaded|no_work) ;; *) result=failed ;; esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+        run: bash -eo pipefail frt/pool_slot_result.sh
   slot_result:
     name: 整組最終結果
     needs: [attempt_1, attempt_2, attempt_3, attempt_4, attempt_5, attempt_6, attempt_7, attempt_8, attempt_9, attempt_10, attempt_11, attempt_12, attempt_13, attempt_14, attempt_15, attempt_16]

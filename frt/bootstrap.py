@@ -171,6 +171,14 @@ def main():
             ("        compressor=zstd.ZstdCompressor(level=9)\n", ""),
             ("                for lease,folder in rows:\n                    result=json.loads((folder/\"result.json\").read_text())\n                    if result[\"frame\"]:\n                        raw=(folder/\"shop.json\").read_bytes()\n                        frame=compressor.compress(raw)\n                        result[\"frame\"]=[frames.tell(),len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]\n                        frames.write(frame)", "                for lease,(folder,original) in rows:\n                    result=dict(original)\n                    if result[\"frame\"]:\n                        size,raw_sha,frame_sha=result[\"frame\"]\n                        frame=(folder/\"shop.frame.zst\").read_bytes()\n                        if len(frame)!=size or hashlib.sha256(frame).hexdigest()!=frame_sha:raise ValueError(\"Local State frame checksum mismatch\")\n                        result[\"frame\"]=[frames.tell(),size,raw_sha,frame_sha]\n                        frames.write(frame)"),
         ])
+        # FRT static chunks consume plain descriptions immediately. Do not encode
+        # the legacy CJK dictionary only to decode it again in the adapter.
+        replace_file("src/compact_web_v2.py", [
+            ("    c1_chars, c2_chars = adaptive_cjk_build_table(\n        pools.sorted_names + pools.sorted_cats + sorted(all_descs)\n    )",
+             "    c1_chars, c2_chars = ([], []) if static else adaptive_cjk_build_table(\n        pools.sorted_names + pools.sorted_cats + sorted(all_descs)\n    )"),
+            ("            front_encode_bytes([adaptive_cjk_encode(d, c1_chars, c2_chars) for d in chunk_descs]),",
+             "            chunk_descs if static else front_encode_bytes([adaptive_cjk_encode(d, c1_chars, c2_chars) for d in chunk_descs]),"),
+        ])
         # FRT DB workers prepare local serving records, keeping global IDs/codec on DB16.
         shutil.copy2(ROOT / "frt/serving_preprocess.py", ROOT / "src/fr_db/frt_serving_preprocess.py")
         replace_file("src/relational_overlay_v9.py", [
@@ -614,9 +622,15 @@ def main():
             ('                   and any(s.get("name")=="驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State"',
              '                   and any(s.get("name") in ("DB16 直接產出靜態地理分片", "驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State")'),
             ('"frt-national-plan","fr-db-source","fr-published-batch","frt-publish-report","foodradar-static-source"',
-             '"frt-national-plan","fr-db-source","fr-published-batch","frt-publish-report","foodradar-static-source","frt-static-shards","frt-db16-verification","frt-crawl-scope-audit","frt-workload","frt-failed-stores"'),
+             '"frt-national-plan","fr-db-source","fr-published-batch","frt-publish-report","foodradar-static-source","fr-db-historical-metadata","frt-static-shards","frt-db16-verification","frt-crawl-scope-audit","frt-workload","frt-failed-stores"'),
         ])
 
+        replace_file("scripts/cleanup_artifacts.py", [
+            ('    runs = {rid: api(f"/actions/runs/{rid}") for rid in ids}',
+             '    with ThreadPoolExecutor(max_workers=4) as readers:\n        runs = dict(zip(ids, readers.map(lambda rid: api(f"/actions/runs/{rid}"), ids)))'),
+            ('    remaining = [a for a in paginated("/actions/artifacts", "artifacts") if not a["expired"]]',
+             '    remaining = artifacts if dry else [a for a in paginated("/actions/artifacts", "artifacts") if not a["expired"]]'),
+        ])
         # Shared FR frontend tests now verify the actual store map hyperlink.
 
         # FR-only historical Git commit test & FR-only workflow name wiring test.

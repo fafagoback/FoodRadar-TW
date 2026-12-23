@@ -35,8 +35,8 @@ on:
         description: '只盤點，不刪除'
         type: boolean
         default: false
-      allow_history_squash:
-        description: '明確允許不可逆 HF 歷史壓縮（預設否）'
+      legacy_workflows:
+        description: '手動清理已廢止 Workflow（正常 02 交接不執行）'
         type: boolean
         default: false
 permissions:
@@ -90,7 +90,7 @@ jobs:
         if: ${{ steps.safety.outputs.allowed == 'true' }}
         run: python3 -m pip install -r requirements-retention.txt
       - name: 刪除已廢止 build-db 和臨時 Workflow 的舊執行紀錄
-        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true && inputs.db_only != true }}
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true && inputs.db_only != true && inputs.legacy_workflows == true && inputs.source_run_id == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/prune_legacy_fr_workflows.py
@@ -105,7 +105,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          FRT_ALLOW_HISTORY_SQUASH: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_history_squash == true }}
           FRT_DRY_RUN: ${{ inputs.dry_run || false }}
           FRT_DB_ONLY: ${{ inputs.db_only || false }}
         run: |

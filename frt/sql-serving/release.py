@@ -102,7 +102,8 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
             native_dir = tmp_path / "native"
             proj_dir = tmp_path / "projection"
             start = time.monotonic()
-            report = build_native(state, native_dir, roster, static=True)
+            report = build_native(state, native_dir, roster, static=True,
+                                  direct_static=os.getenv("FRT_LEGACY_STATIC_CODEC") != "1")
             native_end = time.monotonic()
             del roster
             print("FRT_NATIVE_BUILD_COMPLETE", report["counts"]["stores"], report["counts"]["searchable_links"], flush=True)

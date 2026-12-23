@@ -30,11 +30,15 @@ class CleanupStaticStateTests(unittest.TestCase):
             "State/versions/20261201063000/1/pack.zst",
         }
 
-    def test_keeps_current_and_computed_packs_and_retires_legacy_pending_and_db(self):
+    def test_keeps_current_and_computed_packs_and_retires_pending(self):
         self.assertEqual(
             selection(self.paths, self.old, datetime(2026, 12, 6, tzinfo=timezone.utc), self.computed),
-            ["DB/old.sqlite", PENDING, "State/versions/20261201063000/1/pack.zst"],
+            [PENDING, "State/versions/20261201063000/1/pack.zst"],
         )
+
+    def test_manual_legacy_db_selection(self):
+        self.assertIn("DB/old.sqlite", selection(self.paths, self.old, computed=self.computed, include_legacy_db=True))
+        self.assertNotIn("DB/old.sqlite", selection(self.paths, self.old, computed=self.computed))
 
     def test_raw_180_day_boundary_independent_of_state_60(self):
         tw = timezone(timedelta(hours=8))

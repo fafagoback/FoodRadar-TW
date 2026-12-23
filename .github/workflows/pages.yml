@@ -50,9 +50,6 @@ jobs:
     name: 靜態分片資料發布（discount-data.monsterport.com）
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    outputs:
-      generation: ${{ steps.verified_data.outputs.generation }}
-      sha256: ${{ steps.verified_data.outputs.sha256 }}
     steps:
       - name: 取得網站程式
         uses: actions/checkout@v4
@@ -147,13 +144,11 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python3 frt/cf-static/commit_live_state.py --state data/cf-shards/release-state.json --latest dist-data/data/latest.json
       - name: 記錄已驗證資料版本
-        id: verified_data
         run: |
           python3 - <<'PY'
-          import json, os
+          import json
           latest = json.load(open('dist-data/data/latest.json'))
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              f.write('generation=' + latest['generation'] + '\nsha256=' + latest['sha256'] + '\n')
+          print('FRT_VERIFIED_DATA=' + json.dumps(latest))
           PY
 
       - name: 記錄 01 至網站上線的實際耗時

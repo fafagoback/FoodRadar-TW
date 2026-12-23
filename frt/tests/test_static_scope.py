@@ -254,11 +254,11 @@ assert.equal(totalItems, 40);
             roster["sha256"] = hashlib.sha256(json.dumps(roster,ensure_ascii=False,sort_keys=True,
                                                        separators=(",",":")).encode()).hexdigest()
             results = []
-            for static in [False, True]:
-                folder = root/str(static)
+            for static, direct in [(False, False), (True, False), (True, True)]:
+                folder = root/f"{static}-{direct}"
                 state = StateCollection(root/"direct/state",plan)
                 try:
-                    build_native(state,folder/"native",roster,static=static)
+                    build_native(state,folder/"native",roster,static=static,direct_static=direct)
                 finally:
                     state.close()
                 run_projection(folder/"native",folder/"proj")
@@ -274,3 +274,4 @@ assert.equal(totalItems, 40);
                     data["manifest.json.gz"].pop(key)
                 results.append(data)
             self.assertEqual(results[0],results[1])
+            self.assertEqual(results[0],results[2])

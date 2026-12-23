@@ -166,7 +166,6 @@ jobs:
       actions: write
       id-token: write
     outputs:
-      batch_count: ${{ steps.plan.outputs.batch_count }}
       matrix: ${{ steps.plan.outputs.matrix }}
       epoch: ${{ steps.plan.outputs.epoch }}
     env:
@@ -239,7 +238,7 @@ jobs:
           count=$(jq -er '.owner_count | select(. == 15)' data/discovery/discovery.json)
           matrix=$(jq -cn --argjson count "$count" '{include:[range(0;$count) | {shard:.,worker:(.+1|tostring|if length==1 then "0"+. else . end)}]}')
           epoch=$(sha256sum data/discovery/discovery.json | cut -c1-16)
-          printf 'batch_count=%s\nmatrix=%s\nepoch=%s\n' "$count" "$matrix" "$epoch" >> "$GITHUB_OUTPUT"
+          printf 'matrix=%s\nepoch=%s\n' "$matrix" "$epoch" >> "$GITHUB_OUTPUT"
           echo "共用任務池由固定 $count 台工作機動態領取，每台最多 8 個執行緒，不使用學習值" >> "$GITHUB_STEP_SUMMARY"
       - name: 上傳精簡工作機請求清單
         if: ${{ steps.existing.outputs.found != 'true' }}
@@ -800,30 +799,14 @@ jobs:
           retention-days: 5
           if-no-files-found: warn
 
-  report:
-    name: 彙整本次繁體中文爬蟲報告
-    needs: [discover_once, crawl_shard, crawl_recovery_workers, crawl_recovery_workers_2, crawl_recovery_workers_3, ingest]
-    if: ${{ !cancelled() && needs.ingest.result != 'skipped' }}
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 5
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
-      - name: 下載本次統計指標
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: foodradar-run-metrics
-          path: action-reports/metrics
       - name: 產生繁體中文抓取與更新報告
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         env:
           DISCOVER_RESULT: ${{ needs.discover_once.result }}
           SHARD_RESULT: ${{ (needs.crawl_recovery_workers_3.result == 'failure' || needs.crawl_recovery_workers_2.result == 'failure' || needs.crawl_recovery_workers.result == 'failure') && 'failure' || needs.crawl_shard.result }}
           GH_TOKEN: ${{ github.token }}
-          INGEST_RESULT: ${{ needs.ingest.result }}
+          INGEST_RESULT: ${{ job.status }}
         run: python scripts/action_summary.py crawl
 
   db_plan:
@@ -949,6 +932,19 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      - name: 打包 DB seed 專用歷史索引（不含 Raw frames 或 State pack）
+        if: ${{ steps.existing.outputs.found != 'true' && steps.plan.outputs.active == 'true' }}
+        run: python frt/db_seed_metadata.py package --plan data/frt-db-plan.json --inputs data/db-inputs --output data/db-seed-metadata
+      - name: 保存 DB seed 專用歷史索引
+        uses: actions/upload-artifact@v4
+        if: ${{ steps.existing.outputs.found != 'true' && steps.plan.outputs.active == 'true' }}
+        with:
+          name: fr-db-historical-metadata
+          path: data/db-seed-metadata/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
   raw_index:
     name: 驗證歷史 HF Raw ${{ matrix.batch }}（只串流一次）
     needs: [db_plan]
@@ -1037,10 +1033,16 @@ jobs:
           run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
           github-token: ${{ github.token }}
           path: data/db-inputs/current
-      - name: 取得前階段成果
+      - name: 選擇原始 Run 的精簡歷史索引（舊 Run 相容完整包）
+        id: seed_history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HISTORY_RUN: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
+        run: python frt/db_seed_metadata.py choose --run "$HISTORY_RUN"
+      - name: 下載 DB seed 歷史索引
         uses: actions/download-artifact@v4
         with:
-          name: fr-db-historical-inputs
+          name: ${{ steps.seed_history.outputs.name }}
           run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
           github-token: ${{ github.token }}
           path: data/db-inputs/history

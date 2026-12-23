@@ -66,7 +66,7 @@ def protected_state_paths(paths, state, computed=None):
     return protected
 
 
-def selection(paths, state, now=None, computed=None):
+def selection(paths, state, now=None, computed=None, *, include_legacy_db=False):
     protected = protected_state_paths(paths, state, computed)
     batch = state["batch_id"]
     tz = timezone(timedelta(hours=8))
@@ -77,7 +77,11 @@ def selection(paths, state, now=None, computed=None):
     recovery_cutoff = ref_now - timedelta(days=7)
     targets = set()
     for p in paths:
-        if p.startswith("DB/") or p == PENDING:
+        if p.startswith("DB/"):
+            if include_legacy_db:
+                targets.add(p)
+            continue
+        if p == PENDING:
             targets.add(p)
             continue
         if p.startswith("State/versions/") and p not in protected:
@@ -120,7 +124,10 @@ def cleanup(apply=False, db_only=False):
     sizes = {getattr(x, "path", ""): int(getattr(x, "size", 0) or 0) for x in tree}
     paths = set(sizes)
     protected = protected_state_paths(paths, state, computed)
-    targets = selection(paths, state, computed=computed)
+    targets = selection(paths, state, computed=computed, include_legacy_db=db_only)
+    legacy = sum(p.startswith("DB/") for p in paths)
+    if legacy and not db_only:
+        print(f"::warning::發現 {legacy} 個退役 HF DB 檔案，請使用 03 db_only 維護入口。", flush=True)
     if db_only:
         targets = [p for p in targets if p.startswith("DB/")]
     require_reader(state["db"])
@@ -129,7 +136,7 @@ def cleanup(apply=False, db_only=False):
     print("FRT_HF_RETIRED_BYTES", retired_bytes, flush=True)
     print(
         "FRT_STATIC_HF_CLEANUP",
-        json.dumps({"apply": apply, "targets": len(targets), "obsolete_hf_db_files": sum(p.startswith("DB/") for p in targets)}),
+        json.dumps({"apply": apply, "targets": len(targets), "obsolete_hf_db_files": legacy}),
         flush=True,
     )
     print(f"【HF 清理盤點】預計清理 {len(targets):,} 個檔案，約 {retired_bytes / 1048576:,.2f} MiB；保護現行資料與歷史保留範圍。", flush=True)
@@ -165,7 +172,7 @@ def cleanup(apply=False, db_only=False):
     if db_only and any(not p.startswith("DB/") for p in target_set):
         raise ValueError("Unexpected deletion target")
     require_reader(state["db"])
-    if any(p.startswith("DB/") for p in remaining):
+    if db_only and any(p.startswith("DB/") for p in remaining):
         raise ValueError("Obsolete HF DB still exists")
     print("FRT_HF_CLEANUP_DONE", True, flush=True)
     print(f"【HF 清理成果】已確認移除 {len(targets):,} 個檔案，原檔大小約 {retired_bytes / 1048576:,.2f} MiB；現行資料仍受保護。", flush=True)

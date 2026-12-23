@@ -6,6 +6,7 @@ ready for Cloudflare Pages (`wrangler pages deploy`) and GitHub Pages.
 """
 import argparse, base64, gzip, hashlib, json, math, sys, urllib.parse, uuid
 from collections import defaultdict, deque
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import msgpack
@@ -129,6 +130,56 @@ def read_bin_table(native_dir, table, manifest):
         if blob.read(1) or offset != spec["payload_bytes"] or h.hexdigest() != spec["payload_sha256"]:
             raise ValueError(f"Binary payload checksum mismatch in {table}")
     return rows
+
+
+class ChunkReader:
+    """Validate the complete binary stream once; decode only chunks in use.
+
+    With geographic cell order, most consecutive stores reuse the same chunk.
+    The bound applies to decoded chunks, not the number of stores in State.
+    """
+    def __init__(self, directory, table, manifest, decoder):
+        spec = manifest["tables"][table]
+        self.path = directory / (table + ".bin")
+        self.decoder = decoder
+        self.ranges = {}
+        offset = 0
+        identity = hashlib.sha256()
+        with (directory / (table + ".jsonl")).open(encoding="utf-8") as index, self.path.open("rb") as stream:
+            for line in index:
+                row = json.loads(line)
+                start, size = row["payload"]
+                if row["id"] in self.ranges or type(start) is not int or type(size) is not int or start != offset or size <= 0:
+                    raise ValueError("Invalid chunk range")
+                left = size
+                while left:
+                    data = stream.read(min(left, 1024 * 1024))
+                    if not data:
+                        raise ValueError("Truncated chunk")
+                    identity.update(data)
+                    left -= len(data)
+                self.ranges[row["id"]] = (start, size)
+                offset += size
+            if stream.read(1) or offset != spec["payload_bytes"] or identity.hexdigest() != spec["payload_sha256"] or len(self.ranges) != spec["rows"]:
+                raise ValueError("Binary payload checksum mismatch in " + table)
+        self._cached = lru_cache(maxsize=4)(self._decode)
+
+    def _decode(self, key):
+        start, size = self.ranges[key]
+        with self.path.open("rb") as stream:
+            stream.seek(start)
+            data = stream.read(size)
+        if len(data) != size:
+            raise ValueError("Truncated verified chunk")
+        return self.decoder(data)
+
+    def get(self, key, default=None):
+        if key not in self.ranges:
+            return default
+        return self._cached(key)
+
+    def close(self):
+        self._cached.cache_clear()
 
 
 def unpack_mp(raw):
@@ -448,12 +499,13 @@ def _build(native_dir, proj_dir, out_dir, writers, *, max_file_bytes=MAX_FILE_BY
     manifest_src = json.loads((native_dir / "manifest.json").read_text(encoding="utf-8"))
     if (
         manifest_src.get("format") != "frt-native-transient-msgpack-v1"
-        or manifest_src.get("detail_codec") != "native-indexed-v2"
+        or manifest_src.get("detail_codec") not in ("native-indexed-v2", "direct-msgpack-v1")
         or manifest_src.get("dictionary_codec") != "plain-text-msgpack-v1"
         or manifest_src.get("search_codec") != "sql-store-columns-v1"
     ):
         raise ValueError("Unsupported native row format for direct static shard build")
 
+    decode_detail = unpack_mp if manifest_src["detail_codec"] == "direct-msgpack-v1" else native_decode
     meta_map = {r["key"]: json.loads(r["value"]) for r in jsonlines(native_dir / "relational_meta.jsonl")}
     batch = meta_map["batch"]
     sha = manifest_src["sha256"]
@@ -541,7 +593,7 @@ def _build(native_dir, proj_dir, out_dir, writers, *, max_file_bytes=MAX_FILE_BY
                 headers[sid] = h
         elif k.startswith("sql-deal:"):
             sid = int(k.split(":")[1])
-            deals_by_store[sid] = {row[0]: (row[1], row[2]) for row in native_decode(raw)}
+            deals_by_store[sid] = {row[0]: (row[1], row[2]) for row in decode_detail(raw)}
 
     # Prices
     prices_map = {
@@ -555,7 +607,7 @@ def _build(native_dir, proj_dir, out_dir, writers, *, max_file_bytes=MAX_FILE_BY
         search_by_store[r[0]] = r
 
     # Shop chunks (native-indexed-v2 binary)
-    shop_chunks_decoded = {cid: native_decode(raw) for cid, raw in read_bin_table(native_dir, "shop_chunks", manifest_src)}
+    shop_chunks_decoded = ChunkReader(native_dir, "shop_chunks", manifest_src, decode_detail)
 
     # Optional per-item Uber Eats deep-link metadata (item_b64, section_uuid, subsection_uuid)
     item_links_by_store = {}
@@ -601,32 +653,37 @@ def _build(native_dir, proj_dir, out_dir, writers, *, max_file_bytes=MAX_FILE_BY
     link_est_bytes = 0
     link_target_bytes = min(LINK_BLOCK_TARGET_BYTES, max(1024, max_file_bytes // 2))
 
-    def _write_link_blocks(stores_entries):
+    pending_links = deque()
+
+    def compress_link_blocks(stores_entries):
         if not stores_entries:
-            return
-        raw = encode_link_block(stores_entries)
-        gz = gzip.compress(raw, compresslevel=9, mtime=0)
+            return []
+        gz = gzip.compress(encode_link_block(stores_entries), compresslevel=9, mtime=0)
         if len(gz) >= max_file_bytes:
             if len(stores_entries) > 1:
                 mid = len(stores_entries) // 2
-                _write_link_blocks(stores_entries[:mid])
-                _write_link_blocks(stores_entries[mid:])
-                return
+                return compress_link_blocks(stores_entries[:mid]) + compress_link_blocks(stores_entries[mid:])
             raise ValueError(
                 f"Single store {stores_entries[0][0]} link block exceeds max_file_bytes ({len(gz)} >= {max_file_bytes})"
             )
-        bi = len(link_block_sizes)
-        links_dir.mkdir(parents=True, exist_ok=True)
-        (links_dir / f"{bi:03d}.bin.gz").write_bytes(gz)
-        link_block_sizes.append(len(gz))
-        for sid0, _ in stores_entries:
-            store_link_block[str(sid0)] = bi
+        return [(gz, [sid for sid, _ in stores_entries])]
+
+    def finish_links():
+        for gz, ids in pending_links.popleft().result():
+            bi = len(link_block_sizes)
+            links_dir.mkdir(parents=True, exist_ok=True)
+            (links_dir / f"{bi:03d}.bin.gz").write_bytes(gz)
+            link_block_sizes.append(len(gz))
+            for sid0 in ids:
+                store_link_block[str(sid0)] = bi
 
     def flush_links():
         nonlocal link_buf, link_est_bytes
         if not link_buf:
             return
-        _write_link_blocks(link_buf)
+        if len(pending_links) >= 2:
+            finish_links()
+        pending_links.append(writers.submit(compress_link_blocks, link_buf))
         link_buf = []
         link_est_bytes = 0
 
@@ -671,6 +728,18 @@ def _build(native_dir, proj_dir, out_dir, writers, *, max_file_bytes=MAX_FILE_BY
         cell_items = {}
         cell_products = 0
 
+        # Geographic chunks use Morton order while cell output preserves
+        # store order. Read each relevant chunk once per cell, keeping only
+        # that cell's records, rather than repeatedly decoding random chunks.
+        detail_by_store = {}
+        for st, q, m_sr, uuid_str, lat, lon, rating, h in sorted(entries, key=lambda row: row[-1][6]):
+            sid = st["id"]
+            sr = search_by_store.get(sid)
+            if not sr or not sr[1]:
+                continue
+            chunk = shop_chunks_decoded.get(h[6])
+            rec = chunk[3][h[7]] if chunk and h[7] < len(chunk[3]) else None
+            detail_by_store[sid] = (rec, chunk[2] if chunk else [])
         for st, q, m_sr, uuid_str, lat, lon, rating, h in entries:
             sid = st["id"]
             cell_store_arr.append([
@@ -687,9 +756,7 @@ def _build(native_dir, proj_dir, out_dir, writers, *, max_file_bytes=MAX_FILE_BY
             _, name_ids, category_ids, price_ids, flags_arr, disc_arr, sav_arr, ver_arr, seen_ids, first_ids = sr
             n = len(name_ids)
 
-            chunk = shop_chunks_decoded.get(h[6])
-            rec = chunk[3][h[7]] if chunk and h[7] < len(chunk[3]) else None
-            chunk_descs = chunk[2] if chunk else []
+            rec, chunk_descs = detail_by_store.pop(sid)
             sm = rec[0] if rec else [-1, -1, 0]
             cols = rec[1] if rec else None
 
@@ -828,16 +895,22 @@ def _build(native_dir, proj_dir, out_dir, writers, *, max_file_bytes=MAX_FILE_BY
     while pending_cells:
         finish_cell()
     flush_links()
+    while pending_links:
+        finish_links()
     total_cell_bytes = sum(cell["bytes"] for cell in cells_meta.values())
     total_link_bytes = sum(link_block_sizes)
 
+    shop_chunks_decoded.close()
     del shop_chunks_decoded
     item_links_by_store.clear()
 
     # Build lossless history buckets (all crawl batch observations preserved)
-    hist_chunks_decoded = {cid: native_decode(raw) for cid, raw in read_bin_table(native_dir, "history_chunks", manifest_src)}
+    hist_chunks_decoded = ChunkReader(native_dir, "history_chunks", manifest_src, decode_detail)
     buckets = [{} for _ in range(HIST_BUCKETS)]
-    for sid_str in store_cell:
+    # The output store order is retained below, but decoding in chunk order
+    # avoids rereading the same giant history frame for random store UUIDs.
+    history_order = sorted(store_cell, key=lambda sid: (headers.get(int(sid)) or [0]*10)[8])
+    for sid_str in history_order:
         sid = int(sid_str)
         h = headers.get(sid)
         if not h or len(h) < 10 or not h[8]:
@@ -899,7 +972,16 @@ def _build(native_dir, proj_dir, out_dir, writers, *, max_file_bytes=MAX_FILE_BY
         if store_hist:
             buckets[sid % HIST_BUCKETS][sid_str] = store_hist
 
+    hist_chunks_decoded.close()
     del hist_chunks_decoded
+    # Restore the exact previous serialization order and compressed sizes.
+    ordered_buckets = [{} for _ in range(HIST_BUCKETS)]
+    for sid_str in store_cell:
+        bi = int(sid_str) % HIST_BUCKETS
+        records = buckets[bi].pop(sid_str, None)
+        if records is not None:
+            ordered_buckets[bi][sid_str] = records
+    buckets = ordered_buckets
 
     def _write_history(pair):
         bi, bdata = pair
