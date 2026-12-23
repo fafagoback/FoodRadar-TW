@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS "FRT".feedback (
   page_url text,
   app_version text,
   client_ip text,
+  location text,
   device text,
   browser text,
   -- context jsonb consolidates stage, tab, location, filters, sort, and device/ua metadata
@@ -22,6 +23,7 @@ CREATE TABLE IF NOT EXISTS "FRT".feedback (
 
 ALTER TABLE "FRT".feedback
   ADD COLUMN IF NOT EXISTS client_ip text,
+  ADD COLUMN IF NOT EXISTS location text,
   ADD COLUMN IF NOT EXISTS device text,
   ADD COLUMN IF NOT EXISTS browser text;
 
@@ -36,6 +38,7 @@ DECLARE
   headers_raw text;
   headers jsonb := '{}'::jsonb;
   header_ip text;
+  existing_ip text;
   ua text;
   is_touch boolean := false;
   android_model text;
@@ -49,7 +52,7 @@ BEGIN
     END;
   END IF;
 
-  -- 1. Client IP from PostgREST request headers (overrides or backfills client-sent value)
+  -- 1. Client IP: support dual-stack format "ipv4 (ipv6)"
   header_ip := NULLIF(btrim(COALESCE(
     headers->>'cf-connecting-ip',
     split_part(COALESCE(headers->>'x-forwarded-for', ''), ',', 1),
@@ -57,13 +60,29 @@ BEGIN
     ''
   )), '');
 
+  existing_ip := NULLIF(btrim(COALESCE(NEW.client_ip, '')), '');
+  IF existing_ip IS NULL THEN
+    existing_ip := NULLIF(btrim(COALESCE(NEW.context->>'ip', '')), '');
+  END IF;
+
   IF header_ip IS NOT NULL THEN
-    IF NULLIF(btrim(COALESCE(NEW.client_ip, '')), '') IS NULL
-       OR (header_ip ~ '^[0-9.]+$' AND NEW.client_ip !~ '^[0-9.]+$') THEN
+    IF existing_ip IS NULL THEN
       NEW.client_ip := header_ip;
+    ELSIF position('(' in existing_ip) = 0 THEN
+      IF existing_ip ~ '^[0-9.]+$' AND header_ip LIKE '%:%' THEN
+        NEW.client_ip := existing_ip || ' (' || header_ip || ')';
+      ELSIF existing_ip LIKE '%:%' AND header_ip ~ '^[0-9.]+$' THEN
+        NEW.client_ip := header_ip || ' (' || existing_ip || ')';
+      ELSE
+        NEW.client_ip := existing_ip;
+      END IF;
     END IF;
-  ELSIF NEW.client_ip IS NULL THEN
-    NEW.client_ip := NULLIF(btrim(COALESCE(NEW.context->>'ip', '')), '');
+  ELSIF existing_ip IS NOT NULL THEN
+    NEW.client_ip := existing_ip;
+  END IF;
+
+  IF NULLIF(btrim(COALESCE(NEW.location, '')), '') IS NULL THEN
+    NEW.location := NULLIF(btrim(COALESCE(NEW.context->>'ip_location', '')), '');
   END IF;
 
   ua := COALESCE(

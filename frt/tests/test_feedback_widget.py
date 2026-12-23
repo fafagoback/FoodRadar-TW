@@ -36,7 +36,19 @@ class FeedbackWidgetTest(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def _open_page(self, browser, width, height, imgbb_fail=False, cf_trace_ip="2402:7500::1", ipify_ip="203.0.113.42", user_agent=None):
+    def _open_page(
+        self,
+        browser,
+        width,
+        height,
+        imgbb_fail=False,
+        cf_trace_ip="2402:7500::1",
+        ipify_ip="203.0.113.42",
+        ipify_v6=None,
+        ipwho_payload=None,
+        geojs_payload=None,
+        user_agent=None,
+    ):
         ctx_kwargs = {"viewport": {"width": width, "height": height}}
         if user_agent:
             ctx_kwargs["user_agent"] = user_agent
@@ -44,6 +56,8 @@ class FeedbackWidgetTest(unittest.TestCase):
         page = context.new_page()
         captured = []
         imgbb_calls = []
+        default_geo = {"success": True, "ip": ipify_ip, "country_code": "TW", "country": "台湾", "region": "臺北市", "city": "臺北"}
+        effective_ipwho = default_geo if ipwho_payload is None else ipwho_payload
 
         def handle_route(route):
             req = route.request
@@ -63,6 +77,36 @@ class FeedbackWidgetTest(unittest.TestCase):
                         status=200,
                         content_type="application/json",
                         body=json.dumps({"ip": ipify_ip}),
+                    )
+                else:
+                    route.abort()
+                return
+            if "api64.ipify.org" in req.url:
+                if ipify_v6:
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps({"ip": ipify_v6}),
+                    )
+                else:
+                    route.abort()
+                return
+            if "ipwho.is" in req.url:
+                if effective_ipwho:
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(effective_ipwho),
+                    )
+                else:
+                    route.abort()
+                return
+            if "get.geojs.io" in req.url:
+                if geojs_payload:
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(geojs_payload),
                     )
                 else:
                     route.abort()
@@ -172,7 +216,8 @@ class FeedbackWidgetTest(unittest.TestCase):
                     self.assertIsNone(ctx_data["location"]["lat"])
                     self.assertIsNone(ctx_data["location"]["lng"])
                     self.assertEqual(ctx_data["location"]["radius_km"], 3)
-                    self.assertEqual(body["client_ip"], "203.0.113.42")
+                    self.assertEqual(body["client_ip"], "203.0.113.42 (2402:7500::1)")
+                    self.assertEqual(body["location"], "台灣(台北)")
                     self.assertTrue(body["device"])
                     self.assertTrue(body["browser"])
                     self.assertEqual(ctx_data["device"]["type"], "desktop")
@@ -375,13 +420,16 @@ class FeedbackWidgetTest(unittest.TestCase):
         with sync_playwright() as p:
             browser = p.chromium.launch()
             try:
-                # 1. iPhone Safari + ipify fallback (when /cdn-cgi/trace returns 404, e.g. GitHub Pages)
+                # 1. iPhone Safari + ipify v4/v6 + geojs fallback returning 中國(重慶)
                 ctx, page, captured, _ = self._open_page(
                     browser,
                     390,
                     844,
                     cf_trace_ip=None,
                     ipify_ip="198.51.100.77",
+                    ipify_v6="2402:7500:406::1",
+                    ipwho_payload=False,
+                    geojs_payload={"ip": "198.51.100.77", "country_code": "CN", "country": "China", "city": "Chongqing"},
                     user_agent=iphone_safari_ua,
                 )
                 try:
@@ -393,7 +441,8 @@ class FeedbackWidgetTest(unittest.TestCase):
                     self.assertEqual(len(captured), 1)
                     body = captured[0]["body"]
                     ctx_data = body["context"]
-                    self.assertEqual(body["client_ip"], "198.51.100.77")
+                    self.assertEqual(body["client_ip"], "198.51.100.77 (2402:7500:406::1)")
+                    self.assertEqual(body["location"], "中國(重慶)")
                     self.assertEqual(body["device"], "iPhone")
                     self.assertEqual(body["browser"], "Safari")
                     self.assertEqual(ctx_data["device"]["os"], "iOS 18.1")
@@ -445,13 +494,16 @@ class FeedbackWidgetTest(unittest.TestCase):
                 finally:
                     ctx.close()
 
-                # 2. Both IP endpoints fail -> feedback still submits with client_ip = None
+                # 2. All IP & geo endpoints fail -> feedback still submits with client_ip = None, location = None
                 ctx, page, captured, _ = self._open_page(
                     browser,
                     1280,
                     800,
                     cf_trace_ip=None,
                     ipify_ip=None,
+                    ipify_v6=None,
+                    ipwho_payload=False,
+                    geojs_payload=None,
                 )
                 try:
                     page.locator("#frt-feedback-fab").click()
@@ -460,6 +512,7 @@ class FeedbackWidgetTest(unittest.TestCase):
                     page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
                     self.assertEqual(len(captured), 1)
                     self.assertIsNone(captured[0]["body"]["client_ip"])
+                    self.assertIsNone(captured[0]["body"]["location"])
                 finally:
                     ctx.close()
             finally:

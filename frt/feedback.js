@@ -7,8 +7,11 @@
   const IMGBB_API_KEY = 'b4b27635234ffd87e62d656266984900';
   const IMGBB_UPLOAD_URL = `https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`;
   const CF_TRACE_URL = '/cdn-cgi/trace';
-  const IPIFY_URL = 'https://api.ipify.org?format=json';
-  const IP_FETCH_TIMEOUT_MS = 2000;
+  const IPIFY_V4_URL = 'https://api.ipify.org?format=json';
+  const IPIFY_V6_URL = 'https://api64.ipify.org?format=json';
+  const IPWHO_URL = 'https://ipwho.is/?lang=zh-CN';
+  const GEOJS_URL = 'https://get.geojs.io/v1/ip/geo.json';
+  const IP_FETCH_TIMEOUT_MS = 2500;
   const MAX_IMAGES = 3;
   const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
   const MAX_IMAGE_WIDTH = 1280;
@@ -32,8 +35,68 @@
     savings: '現省'
   };
 
-  let cachedClientIp = null;
-  let clientIpPromise = null;
+  const CITY_ZH_MAP = {
+    taipei: '台北',
+    'taipei city': '台北',
+    'new taipei': '新北',
+    'new taipei city': '新北',
+    taoyuan: '桃園',
+    'taoyuan city': '桃園',
+    taichung: '台中',
+    'taichung city': '台中',
+    tainan: '台南',
+    'tainan city': '台南',
+    kaohsiung: '高雄',
+    'kaohsiung city': '高雄',
+    keelung: '基隆',
+    hsinchu: '新竹',
+    chiayi: '嘉義',
+    changhua: '彰化',
+    pingtung: '屏東',
+    yilan: '宜蘭',
+    hualien: '花蓮',
+    taitung: '台東',
+    miaoli: '苗栗',
+    nantou: '南投',
+    yunlin: '雲林',
+    penghu: '澎湖',
+    kinmen: '金門',
+    chongqing: '重慶',
+    beijing: '北京',
+    shanghai: '上海',
+    shenzhen: '深圳',
+    guangzhou: '廣州',
+    chengdu: '成都',
+    hangzhou: '杭州',
+    wuhan: '武漢',
+    nanjing: '南京',
+    tianjin: '天津',
+    suzhou: '蘇州',
+    xiamen: '廈門',
+    fuzhou: '福州',
+    "xi'an": '西安',
+    xian: '西安',
+    'hong kong': '香港',
+    macau: '澳門',
+    macao: '澳門',
+    tokyo: '東京',
+    osaka: '大阪',
+    kyoto: '京都',
+    seoul: '首爾',
+    singapore: '新加坡'
+  };
+
+  const SIMP_TO_TRAD = {
+    台: '台', 臺: '台', 湾: '灣', 国: '國', 庆: '慶', 广: '廣', 东: '東',
+    汉: '漢', 阳: '陽', 宁: '寧', 苏: '蘇', 门: '門', 岛: '島', 尔: '爾',
+    区: '區', 县: '縣', 镇: '鎮', 乡: '鄉', 庄: '莊', 郑: '鄭', 沈: '瀋',
+    长: '長', 贵: '貴', 兰: '蘭', 乌: '烏', 鲁: '魯', 齐: '齊', 温: '溫',
+    济: '濟', 潍: '濰', 烟: '煙', 连: '連', 厦: '廈', 汕: '汕', 佛: '佛',
+    莞: '莞', 顺: '順', 珠: '珠', 澳: '澳', 华: '華', 凤: '鳳', 龙: '龍'
+  };
+
+  let cachedNetworkInfo = null;
+  let networkInfoPromise = null;
 
   function getDeviceType(width) {
     if (width < 640) return 'mobile';
@@ -41,10 +104,54 @@
     return 'desktop';
   }
 
-  function isValidIp(value) {
+  function isIpv4(value) {
     const ip = String(value || '').trim();
-    if (!ip || ip.length > 64) return false;
-    return /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip) || (ip.includes(':') && /^[0-9a-fA-F:]+$/.test(ip));
+    return /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip);
+  }
+
+  function isIpv6(value) {
+    const ip = String(value || '').trim();
+    return Boolean(ip && ip.length <= 64 && ip.includes(':') && /^[0-9a-fA-F:]+$/.test(ip));
+  }
+
+  function formatClientIp(ipv4, ipv6) {
+    const v4 = isIpv4(ipv4) ? String(ipv4).trim() : '';
+    const v6 = isIpv6(ipv6) ? String(ipv6).trim() : '';
+    if (v4 && v6) return `${v4} (${v6})`;
+    return v4 || v6 || null;
+  }
+
+  function toTraditionalText(str) {
+    return String(str || '').replace(/[\u4e00-\u9fff]/g, ch => SIMP_TO_TRAD[ch] || ch);
+  }
+
+  function resolveCountryZh(countryCode, fallbackName) {
+    const code = String(countryCode || '').trim().toUpperCase();
+    if (code && /^[A-Z]{2}$/.test(code) && typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+      try {
+        const display = new Intl.DisplayNames(['zh-Hant'], { type: 'region' });
+        const name = display.of(code);
+        if (name && name !== code) return toTraditionalText(name);
+      } catch (_) {}
+    }
+    const clean = toTraditionalText(String(fallbackName || '').trim());
+    return clean || null;
+  }
+
+  function resolveCityZh(city, region) {
+    const raw = String(city || region || '').trim();
+    if (!raw) return null;
+    const mapped = CITY_ZH_MAP[raw.toLowerCase()];
+    if (mapped) return mapped;
+    return toTraditionalText(raw).replace(/[市]$/, '');
+  }
+
+  function formatIpLocation(geo) {
+    if (!geo) return null;
+    const country = resolveCountryZh(geo.countryCode, geo.country);
+    const city = resolveCityZh(geo.city, geo.region);
+    if (country && city) return `${country}(${city})`;
+    return country || city || null;
   }
 
   async function fetchWithTimeout(url, timeoutMs) {
@@ -61,40 +168,114 @@
     }
   }
 
-  async function resolveClientIp() {
-    if (cachedClientIp) return cachedClientIp;
-    if (clientIpPromise) return clientIpPromise;
+  async function fetchIpv4() {
+    try {
+      const res = await fetchWithTimeout(IPIFY_V4_URL, IP_FETCH_TIMEOUT_MS);
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data && isIpv4(data.ip)) return data.ip.trim();
+      }
+    } catch (_) {}
+    return null;
+  }
 
-    clientIpPromise = (async () => {
+  async function fetchTraceAndIpv6() {
+    let ipv4 = null;
+    let ipv6 = null;
+    let traceCountryCode = null;
+
+    try {
+      const res = await fetchWithTimeout(CF_TRACE_URL, IP_FETCH_TIMEOUT_MS);
+      if (res && res.ok) {
+        const text = await res.text();
+        const ipMatch = text.match(/^ip=([^\s]+)$/m);
+        if (ipMatch) {
+          const val = ipMatch[1].trim();
+          if (isIpv6(val)) ipv6 = val;
+          else if (isIpv4(val)) ipv4 = val;
+        }
+        const locMatch = text.match(/^loc=([A-Z]{2})$/m);
+        if (locMatch) traceCountryCode = locMatch[1];
+      }
+    } catch (_) {}
+
+    if (!ipv6) {
       try {
-        const res = await fetchWithTimeout(IPIFY_URL, IP_FETCH_TIMEOUT_MS);
+        const res = await fetchWithTimeout(IPIFY_V6_URL, IP_FETCH_TIMEOUT_MS);
         if (res && res.ok) {
           const data = await res.json();
-          if (data && isValidIp(data.ip)) {
-            cachedClientIp = data.ip.trim();
-            return cachedClientIp;
-          }
+          if (data && isIpv6(data.ip)) ipv6 = data.ip.trim();
+          else if (!ipv4 && data && isIpv4(data.ip)) ipv4 = data.ip.trim();
         }
       } catch (_) {}
+    }
 
-      try {
-        const res = await fetchWithTimeout(CF_TRACE_URL, IP_FETCH_TIMEOUT_MS);
-        if (res && res.ok) {
-          const text = await res.text();
-          const match = text.match(/^ip=([^\s]+)$/m);
-          if (match && isValidIp(match[1])) {
-            cachedClientIp = match[1].trim();
-            return cachedClientIp;
-          }
+    return { ipv4, ipv6, traceCountryCode };
+  }
+
+  async function fetchGeoInfo() {
+    try {
+      const res = await fetchWithTimeout(IPWHO_URL, IP_FETCH_TIMEOUT_MS);
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data && data.success !== false && (data.country_code || data.country || data.city)) {
+          return {
+            ip: data.ip || null,
+            countryCode: data.country_code || null,
+            country: data.country || null,
+            city: data.city || null,
+            region: data.region || null
+          };
         }
-      } catch (_) {}
+      }
+    } catch (_) {}
 
-      return null;
+    try {
+      const res = await fetchWithTimeout(GEOJS_URL, IP_FETCH_TIMEOUT_MS);
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data && (data.country_code || data.country || data.city)) {
+          return {
+            ip: data.ip || null,
+            countryCode: data.country_code || null,
+            country: data.country || null,
+            city: data.city || null,
+            region: data.region || null
+          };
+        }
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  async function resolveClientNetwork() {
+    if (cachedNetworkInfo) return cachedNetworkInfo;
+    if (networkInfoPromise) return networkInfoPromise;
+
+    networkInfoPromise = (async () => {
+      const [v4Direct, traceInfo, geo] = await Promise.all([
+        fetchIpv4(),
+        fetchTraceAndIpv6(),
+        fetchGeoInfo()
+      ]);
+
+      const geoIp = geo?.ip ? String(geo.ip).trim() : null;
+      const ipv4 = v4Direct || traceInfo.ipv4 || (isIpv4(geoIp) ? geoIp : null);
+      const ipv6 = traceInfo.ipv6 || (isIpv6(geoIp) ? geoIp : null);
+      const ip = formatClientIp(ipv4, ipv6);
+      const locationText = formatIpLocation(
+        geo || (traceInfo.traceCountryCode ? { countryCode: traceInfo.traceCountryCode } : null)
+      );
+
+      const info = { ip, location: locationText };
+      if (ip || locationText) cachedNetworkInfo = info;
+      return info;
     })().finally(() => {
-      clientIpPromise = null;
+      networkInfoPromise = null;
     });
 
-    return clientIpPromise;
+    return networkInfoPromise;
   }
 
   function parseUserAgent(uaString, opts = {}) {
@@ -346,7 +527,7 @@
     return { summary: null, active: {} };
   }
 
-  function collectContext(clientIp = cachedClientIp) {
+  function collectContext(networkInfo = cachedNetworkInfo) {
     const state = typeof APP_STATE !== 'undefined' && APP_STATE ? APP_STATE : {};
     const loc = state.locationFilter || {};
     const locationReady = document.documentElement.classList.contains('frt-location-ready')
@@ -376,7 +557,8 @@
     return {
       page_url: location.href,
       app_version: appVersion,
-      client_ip: clientIp || null,
+      client_ip: networkInfo?.ip || null,
+      location: networkInfo?.location || null,
       device: parsedUa.device,
       browser: parsedUa.browser,
       context: {
@@ -493,7 +675,7 @@
 
     let currentPayload = payload;
     let response = await post(currentPayload);
-    const optionalCols = ['client_ip', 'device', 'browser', 'image_urls'];
+    const optionalCols = ['client_ip', 'location', 'device', 'browser', 'image_urls'];
     for (let attempt = 0; attempt < optionalCols.length && !response.ok; attempt += 1) {
       let errBody = null;
       try {
@@ -510,10 +692,12 @@
       }
 
       const nextPayload = { ...currentPayload };
-      if (missingCol === 'client_ip' || missingCol === 'device' || missingCol === 'browser') {
+      if (missingCol === 'client_ip' || missingCol === 'location' || missingCol === 'device' || missingCol === 'browser') {
         const nextCtx = { ...(nextPayload.context || {}) };
         if (missingCol === 'client_ip') {
           nextCtx.ip = nextPayload.client_ip;
+        } else if (missingCol === 'location') {
+          nextCtx.ip_location = nextPayload.location;
         } else {
           nextCtx.device = {
             ...(nextCtx.device || {}),
@@ -767,7 +951,7 @@
     function openDialog() {
       if (isOpen) return;
       isOpen = true;
-      resolveClientIp();
+      resolveClientNetwork();
       backdrop.hidden = false;
       dialog.hidden = false;
       fab.setAttribute('aria-expanded', 'true');
@@ -937,8 +1121,8 @@
         }
 
         submitLabel.textContent = '送出中…';
-        const clientIp = await resolveClientIp();
-        const env = collectContext(clientIp);
+        const networkInfo = await resolveClientNetwork();
+        const env = collectContext(networkInfo);
         const contact = contactEl.value.trim();
         const payload = {
           category: selectedCategory,
@@ -969,7 +1153,9 @@
       close: closeDialog,
       collectContext,
       parseUserAgent,
-      resolveClientIp,
+      formatClientIp,
+      formatIpLocation,
+      resolveClientNetwork,
       endpoint: FEEDBACK_ENDPOINT,
       imgbbEndpoint: IMGBB_UPLOAD_URL,
       schema: SUPABASE_SCHEMA
