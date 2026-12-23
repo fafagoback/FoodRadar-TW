@@ -58,7 +58,10 @@ BEGIN
   )), '');
 
   IF header_ip IS NOT NULL THEN
-    NEW.client_ip := header_ip;
+    IF NULLIF(btrim(COALESCE(NEW.client_ip, '')), '') IS NULL
+       OR (header_ip ~ '^[0-9.]+$' AND NEW.client_ip !~ '^[0-9.]+$') THEN
+      NEW.client_ip := header_ip;
+    END IF;
   ELSIF NEW.client_ip IS NULL THEN
     NEW.client_ip := NULLIF(btrim(COALESCE(NEW.context->>'ip', '')), '');
   END IF;

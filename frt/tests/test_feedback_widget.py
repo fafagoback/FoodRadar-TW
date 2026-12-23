@@ -36,7 +36,7 @@ class FeedbackWidgetTest(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def _open_page(self, browser, width, height, imgbb_fail=False, cf_trace_ip="203.0.113.42", ipify_ip="198.51.100.7", user_agent=None):
+    def _open_page(self, browser, width, height, imgbb_fail=False, cf_trace_ip="2402:7500::1", ipify_ip="203.0.113.42", user_agent=None):
         ctx_kwargs = {"viewport": {"width": width, "height": height}}
         if user_agent:
             ctx_kwargs["user_agent"] = user_agent
@@ -57,7 +57,7 @@ class FeedbackWidgetTest(unittest.TestCase):
                 else:
                     route.fulfill(status=404, body="Not Found")
                 return
-            if "api64.ipify.org" in req.url:
+            if "api.ipify.org" in req.url:
                 if ipify_ip:
                     route.fulfill(
                         status=200,

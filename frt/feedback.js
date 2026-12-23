@@ -7,7 +7,7 @@
   const IMGBB_API_KEY = 'b4b27635234ffd87e62d656266984900';
   const IMGBB_UPLOAD_URL = `https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`;
   const CF_TRACE_URL = '/cdn-cgi/trace';
-  const IPIFY_URL = 'https://api64.ipify.org?format=json';
+  const IPIFY_URL = 'https://api.ipify.org?format=json';
   const IP_FETCH_TIMEOUT_MS = 2000;
   const MAX_IMAGES = 3;
   const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
@@ -67,23 +67,23 @@
 
     clientIpPromise = (async () => {
       try {
-        const res = await fetchWithTimeout(CF_TRACE_URL, IP_FETCH_TIMEOUT_MS);
+        const res = await fetchWithTimeout(IPIFY_URL, IP_FETCH_TIMEOUT_MS);
         if (res && res.ok) {
-          const text = await res.text();
-          const match = text.match(/^ip=([^\s]+)$/m);
-          if (match && isValidIp(match[1])) {
-            cachedClientIp = match[1].trim();
+          const data = await res.json();
+          if (data && isValidIp(data.ip)) {
+            cachedClientIp = data.ip.trim();
             return cachedClientIp;
           }
         }
       } catch (_) {}
 
       try {
-        const res = await fetchWithTimeout(IPIFY_URL, IP_FETCH_TIMEOUT_MS);
+        const res = await fetchWithTimeout(CF_TRACE_URL, IP_FETCH_TIMEOUT_MS);
         if (res && res.ok) {
-          const data = await res.json();
-          if (data && isValidIp(data.ip)) {
-            cachedClientIp = data.ip.trim();
+          const text = await res.text();
+          const match = text.match(/^ip=([^\s]+)$/m);
+          if (match && isValidIp(match[1])) {
+            cachedClientIp = match[1].trim();
             return cachedClientIp;
           }
         }
