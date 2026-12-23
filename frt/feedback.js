@@ -6,6 +6,9 @@
   const FEEDBACK_ENDPOINT = `${SUPABASE_URL}/rest/v1/feedback`;
   const IMGBB_API_KEY = 'b4b27635234ffd87e62d656266984900';
   const IMGBB_UPLOAD_URL = `https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`;
+  const CF_TRACE_URL = '/cdn-cgi/trace';
+  const IPIFY_URL = 'https://api64.ipify.org?format=json';
+  const IP_FETCH_TIMEOUT_MS = 2000;
   const MAX_IMAGES = 3;
   const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
   const MAX_IMAGE_WIDTH = 1280;
@@ -29,10 +32,157 @@
     savings: '現省'
   };
 
+  let cachedClientIp = null;
+  let clientIpPromise = null;
+
   function getDeviceType(width) {
     if (width < 640) return 'mobile';
     if (width <= 1024) return 'tablet';
     return 'desktop';
+  }
+
+  function isValidIp(value) {
+    const ip = String(value || '').trim();
+    if (!ip || ip.length > 64) return false;
+    return /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip) || (ip.includes(':') && /^[0-9a-fA-F:]+$/.test(ip));
+  }
+
+  async function fetchWithTimeout(url, timeoutMs) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function resolveClientIp() {
+    if (cachedClientIp) return cachedClientIp;
+    if (clientIpPromise) return clientIpPromise;
+
+    clientIpPromise = (async () => {
+      try {
+        const res = await fetchWithTimeout(CF_TRACE_URL, IP_FETCH_TIMEOUT_MS);
+        if (res && res.ok) {
+          const text = await res.text();
+          const match = text.match(/^ip=([^\s]+)$/m);
+          if (match && isValidIp(match[1])) {
+            cachedClientIp = match[1].trim();
+            return cachedClientIp;
+          }
+        }
+      } catch (_) {}
+
+      try {
+        const res = await fetchWithTimeout(IPIFY_URL, IP_FETCH_TIMEOUT_MS);
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data && isValidIp(data.ip)) {
+            cachedClientIp = data.ip.trim();
+            return cachedClientIp;
+          }
+        }
+      } catch (_) {}
+
+      return null;
+    })().finally(() => {
+      clientIpPromise = null;
+    });
+
+    return clientIpPromise;
+  }
+
+  function parseUserAgent(uaString, opts = {}) {
+    const ua = String(uaString || '');
+    const maxTouchPoints = Number(opts.maxTouchPoints ?? (typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0)) || 0;
+
+    let device = 'Unknown';
+    let os = 'Unknown';
+
+    if (/iPhone/i.test(ua)) {
+      device = 'iPhone';
+      const m = ua.match(/CPU iPhone OS (\d+[._\d]*)/i);
+      os = m ? `iOS ${m[1].replace(/_/g, '.')}` : 'iOS';
+    } else if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && maxTouchPoints > 1)) {
+      device = 'iPad';
+      const m = ua.match(/CPU OS (\d+[._\d]*)/i) || ua.match(/Mac OS X (\d+[._\d]*)/i);
+      os = m ? `iPadOS ${m[1].replace(/_/g, '.')}` : 'iPadOS';
+    } else if (/iPod/i.test(ua)) {
+      device = 'iPod';
+      const m = ua.match(/CPU iPhone OS (\d+[._\d]*)/i);
+      os = m ? `iOS ${m[1].replace(/_/g, '.')}` : 'iOS';
+    } else if (/Android/i.test(ua)) {
+      const verMatch = ua.match(/Android\s+([\d.]+)/i);
+      os = verMatch ? `Android ${verMatch[1]}` : 'Android';
+      let model = '';
+      const paren = ua.match(/\(([^)]+)\)/);
+      if (paren) {
+        const tokens = paren[1].split(';').map(t => t.trim()).filter(Boolean);
+        for (const token of tokens) {
+          if (/^(Linux|U|Android\b.*|wv|Mobile|Tablet|[a-z]{2}(?:-[A-Z]{2})?)$/i.test(token)) continue;
+          const cleaned = token.replace(/\s+Build\/.*$/i, '').trim();
+          if (!cleaned || cleaned === 'K') continue;
+          model = cleaned;
+          break;
+        }
+      }
+      if (model) {
+        device = `Android (${model})`;
+      } else {
+        device = /Mobile/i.test(ua) ? 'Android' : 'Android Tablet';
+      }
+    } else if (/CrOS/i.test(ua)) {
+      device = 'Chromebook';
+      os = 'ChromeOS';
+    } else if (/Windows/i.test(ua)) {
+      device = 'Windows';
+      const m = ua.match(/Windows NT ([\d.]+)/i);
+      const ntMap = { '10.0': 'Windows 10/11', '6.3': 'Windows 8.1', '6.2': 'Windows 8', '6.1': 'Windows 7' };
+      os = (m && ntMap[m[1]]) ? ntMap[m[1]] : 'Windows';
+    } else if (/Macintosh|Mac OS X/i.test(ua)) {
+      device = 'Mac';
+      const m = ua.match(/Mac OS X (\d+[._\d]*)/i);
+      os = m ? `macOS ${m[1].replace(/_/g, '.')}` : 'macOS';
+    } else if (/Linux/i.test(ua)) {
+      device = 'Linux';
+      os = 'Linux';
+    }
+
+    let browser = 'Unknown';
+    if (/Line\//i.test(ua)) {
+      browser = 'LINE';
+    } else if (/FBAN|FBAV/i.test(ua)) {
+      browser = 'Facebook';
+    } else if (/Instagram/i.test(ua)) {
+      browser = 'Instagram';
+    } else if (/MicroMessenger/i.test(ua)) {
+      browser = 'WeChat';
+    } else if (/EdgA?\/|EdgiOS\//i.test(ua)) {
+      browser = 'Edge';
+    } else if (/OPR\/|OPT\/|Opera/i.test(ua)) {
+      browser = 'Opera';
+    } else if (/SamsungBrowser\//i.test(ua)) {
+      browser = 'Samsung Internet';
+    } else if (/DuckDuckGo\//i.test(ua)) {
+      browser = 'DuckDuckGo';
+    } else if (/CriOS\//i.test(ua)) {
+      browser = 'Chrome';
+    } else if (/FxiOS\/|Firefox\//i.test(ua)) {
+      browser = 'Firefox';
+    } else if (/Chrome\/|Chromium\//i.test(ua)) {
+      browser = 'Chrome';
+    } else if (/Safari\//i.test(ua)) {
+      browser = 'Safari';
+    } else if (/AppleWebKit/i.test(ua) && /iPhone|iPad|iPod/i.test(ua)) {
+      browser = 'Safari (WebView)';
+    }
+
+    return { device, browser, os };
   }
 
   function selectedText(id) {
@@ -196,7 +346,7 @@
     return { summary: null, active: {} };
   }
 
-  function collectContext() {
+  function collectContext(clientIp = cachedClientIp) {
     const state = typeof APP_STATE !== 'undefined' && APP_STATE ? APP_STATE : {};
     const loc = state.locationFilter || {};
     const locationReady = document.documentElement.classList.contains('frt-location-ready')
@@ -217,6 +367,8 @@
     const width = window.innerWidth || 0;
     const height = window.innerHeight || 0;
     const deviceType = getDeviceType(width);
+    const ua = navigator.userAgent || '';
+    const parsedUa = parseUserAgent(ua, { maxTouchPoints: navigator.maxTouchPoints });
     const appVersion = typeof window.__APP_LOAD_TIME__ === 'string' && !window.__APP_LOAD_TIME__.startsWith('__')
       ? window.__APP_LOAD_TIME__
       : null;
@@ -224,6 +376,9 @@
     return {
       page_url: location.href,
       app_version: appVersion,
+      client_ip: clientIp || null,
+      device: parsedUa.device,
+      browser: parsedUa.browser,
       context: {
         stage: pageStage,
         tab: currentTab,
@@ -238,10 +393,11 @@
         sort: sortInfo,
         device: {
           type: deviceType,
+          os: parsedUa.os,
           viewport: `${width}x${height}`,
           dpr: window.devicePixelRatio || 1,
           touch: navigator.maxTouchPoints > 0,
-          ua: navigator.userAgent || ''
+          ua
         }
       }
     };
@@ -335,27 +491,47 @@
       body: JSON.stringify(body)
     });
 
-    let response = await post(payload);
-    if (!response.ok) {
+    let currentPayload = payload;
+    let response = await post(currentPayload);
+    const optionalCols = ['client_ip', 'device', 'browser', 'image_urls'];
+    for (let attempt = 0; attempt < optionalCols.length && !response.ok; attempt += 1) {
       let errBody = null;
       try {
         errBody = await response.json();
       } catch (_) {}
 
-      if (
-        response.status === 400
-        && Object.prototype.hasOwnProperty.call(payload, 'image_urls')
-        && (errBody?.code === 'PGRST204' || String(errBody?.message || '').includes('image_urls'))
-      ) {
-        const { image_urls: _omit, ...fallbackPayload } = payload;
-        response = await post(fallbackPayload);
-        if (response.ok) return true;
-        errBody = null;
-        try {
-          errBody = await response.json();
-        } catch (_) {}
+      const msg = String(errBody?.message || '');
+      const missingCol = response.status === 400 && errBody?.code === 'PGRST204'
+        ? optionalCols.find(col => Object.prototype.hasOwnProperty.call(currentPayload, col) && msg.includes(col))
+        : null;
+
+      if (!missingCol) {
+        throw new Error(msg || `HTTP ${response.status}`);
       }
 
+      const nextPayload = { ...currentPayload };
+      if (missingCol === 'client_ip' || missingCol === 'device' || missingCol === 'browser') {
+        const nextCtx = { ...(nextPayload.context || {}) };
+        if (missingCol === 'client_ip') {
+          nextCtx.ip = nextPayload.client_ip;
+        } else {
+          nextCtx.device = {
+            ...(nextCtx.device || {}),
+            [missingCol === 'device' ? 'name' : 'browser']: nextPayload[missingCol]
+          };
+        }
+        nextPayload.context = nextCtx;
+      }
+      delete nextPayload[missingCol];
+      currentPayload = nextPayload;
+      response = await post(currentPayload);
+    }
+
+    if (!response.ok) {
+      let errBody = null;
+      try {
+        errBody = await response.json();
+      } catch (_) {}
       throw new Error(errBody?.message || `HTTP ${response.status}`);
     }
     return true;
@@ -591,6 +767,7 @@
     function openDialog() {
       if (isOpen) return;
       isOpen = true;
+      resolveClientIp();
       backdrop.hidden = false;
       dialog.hidden = false;
       fab.setAttribute('aria-expanded', 'true');
@@ -760,7 +937,8 @@
         }
 
         submitLabel.textContent = '送出中…';
-        const env = collectContext();
+        const clientIp = await resolveClientIp();
+        const env = collectContext(clientIp);
         const contact = contactEl.value.trim();
         const payload = {
           category: selectedCategory,
@@ -790,6 +968,8 @@
       open: openDialog,
       close: closeDialog,
       collectContext,
+      parseUserAgent,
+      resolveClientIp,
       endpoint: FEEDBACK_ENDPOINT,
       imgbbEndpoint: IMGBB_UPLOAD_URL,
       schema: SUPABASE_SCHEMA

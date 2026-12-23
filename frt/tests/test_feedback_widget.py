@@ -36,14 +36,37 @@ class FeedbackWidgetTest(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def _open_page(self, browser, width, height, imgbb_fail=False):
-        context = browser.new_context(viewport={"width": width, "height": height})
+    def _open_page(self, browser, width, height, imgbb_fail=False, cf_trace_ip="203.0.113.42", ipify_ip="198.51.100.7", user_agent=None):
+        ctx_kwargs = {"viewport": {"width": width, "height": height}}
+        if user_agent:
+            ctx_kwargs["user_agent"] = user_agent
+        context = browser.new_context(**ctx_kwargs)
         page = context.new_page()
         captured = []
         imgbb_calls = []
 
         def handle_route(route):
             req = route.request
+            if "/cdn-cgi/trace" in req.url:
+                if cf_trace_ip:
+                    route.fulfill(
+                        status=200,
+                        content_type="text/plain",
+                        body=f"fl=123f45\nh=discount.monsterport.com\nip={cf_trace_ip}\nloc=TW\n",
+                    )
+                else:
+                    route.fulfill(status=404, body="Not Found")
+                return
+            if "api64.ipify.org" in req.url:
+                if ipify_ip:
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps({"ip": ipify_ip}),
+                    )
+                else:
+                    route.abort()
+                return
             if "api.imgbb.com/1/upload" in req.url:
                 idx = len(imgbb_calls) + 1
                 imgbb_calls.append({
@@ -149,6 +172,9 @@ class FeedbackWidgetTest(unittest.TestCase):
                     self.assertIsNone(ctx_data["location"]["lat"])
                     self.assertIsNone(ctx_data["location"]["lng"])
                     self.assertEqual(ctx_data["location"]["radius_km"], 3)
+                    self.assertEqual(body["client_ip"], "203.0.113.42")
+                    self.assertTrue(body["device"])
+                    self.assertTrue(body["browser"])
                     self.assertEqual(ctx_data["device"]["type"], "desktop")
 
                     # Simulate results screen with location + multi-sort active
@@ -336,6 +362,104 @@ class FeedbackWidgetTest(unittest.TestCase):
                     self.assertFalse(page.locator("#frt-fb-submit").is_disabled())
                     self.assertEqual(page.locator("#frt-fb-message").input_value(), "這段文字不能被清空")
                     self.assertEqual(page.locator(".frt-fb-thumb").count(), 1)
+                finally:
+                    ctx.close()
+            finally:
+                browser.close()
+
+    def test_ip_device_and_browser_capture(self):
+        iphone_safari_ua = (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+        )
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                # 1. iPhone Safari + ipify fallback (when /cdn-cgi/trace returns 404, e.g. GitHub Pages)
+                ctx, page, captured, _ = self._open_page(
+                    browser,
+                    390,
+                    844,
+                    cf_trace_ip=None,
+                    ipify_ip="198.51.100.77",
+                    user_agent=iphone_safari_ua,
+                )
+                try:
+                    page.locator("#frt-feedback-fab").click()
+                    page.locator("#frt-fb-message").fill("iPhone Safari 回報測試")
+                    page.locator("#frt-fb-submit").click()
+                    page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
+
+                    self.assertEqual(len(captured), 1)
+                    body = captured[0]["body"]
+                    ctx_data = body["context"]
+                    self.assertEqual(body["client_ip"], "198.51.100.77")
+                    self.assertEqual(body["device"], "iPhone")
+                    self.assertEqual(body["browser"], "Safari")
+                    self.assertEqual(ctx_data["device"]["os"], "iOS 18.1")
+
+                    # Verify parseUserAgent matrix across common devices & browsers
+                    cases = [
+                        (
+                            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.0.0 Mobile/15E148 Safari/604.1",
+                            {},
+                            {"device": "iPhone", "browser": "Chrome", "os": "iOS 17.5"},
+                        ),
+                        (
+                            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari Line/14.5.0",
+                            {},
+                            {"device": "iPhone", "browser": "LINE", "os": "iOS 17.4"},
+                        ),
+                        (
+                            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+                            {"maxTouchPoints": 5},
+                            {"device": "iPad", "browser": "Safari", "os": "iPadOS 10.15.7"},
+                        ),
+                        (
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240405.002) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+                            {},
+                            {"device": "Android (Pixel 8)", "browser": "Chrome", "os": "Android 14"},
+                        ),
+                        (
+                            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36",
+                            {},
+                            {"device": "Android", "browser": "Samsung Internet", "os": "Android 10"},
+                        ),
+                        (
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 Edg/125.0.0.0",
+                            {},
+                            {"device": "Windows", "browser": "Edge", "os": "Windows 10/11"},
+                        ),
+                        (
+                            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:126.0) Gecko/20100101 Firefox/126.0",
+                            {},
+                            {"device": "Mac", "browser": "Firefox", "os": "macOS 10.15"},
+                        ),
+                    ]
+                    for ua, opts, expected in cases:
+                        actual = page.evaluate(
+                            "([ua, opts]) => window.__FRT_FEEDBACK__.parseUserAgent(ua, opts)",
+                            [ua, opts],
+                        )
+                        self.assertEqual(actual, expected, f"Mismatch for UA: {ua}")
+                finally:
+                    ctx.close()
+
+                # 2. Both IP endpoints fail -> feedback still submits with client_ip = None
+                ctx, page, captured, _ = self._open_page(
+                    browser,
+                    1280,
+                    800,
+                    cf_trace_ip=None,
+                    ipify_ip=None,
+                )
+                try:
+                    page.locator("#frt-feedback-fab").click()
+                    page.locator("#frt-fb-message").fill("IP 取得失敗也要能送出")
+                    page.locator("#frt-fb-submit").click()
+                    page.wait_for_selector("#frt-fb-success", state="visible", timeout=5000)
+                    self.assertEqual(len(captured), 1)
+                    self.assertIsNone(captured[0]["body"]["client_ip"])
                 finally:
                     ctx.close()
             finally:
