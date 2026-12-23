@@ -4,6 +4,7 @@
 - 盤點版本：`main` / `bacac12bebd63605c565129052af53674e6316cf`
 - 共用 FR 核心版本：`b5c7072bdecef186dce59f1515082aaf85e6da68`（依 FRT config.json 釘選）
 - 狀態：**規格與現況盤點已完成；以下改版尚未實作或驗收。**
+- 覆核補充：2026-12-23（已對照現行程式碼完成技術覆核與補充建議，見第 9 節）
 - 原則：不為了縮短 YAML 而犧牲資料完整性、失敗接手能力、既有商品規則或網站功能。
 
 ## 1. 前因後果
@@ -236,3 +237,70 @@ DB16 原始紀錄：`FRT_STATIC_SECONDS={"native":1931.951354242,"projection":13
 實作者應逐項留下變更檔案、前後實測值、完整性比對、故障接續結果、原始 Action 連結。確認所有項目通過後，把實作合併至 main 並按現有 Wrangler 流程發布，驗證正式網站及後續完整爬蟲。不得把僅寫規格、建立 PR、單純縮短 YAML、僅完成離線測試、或未發布的候選程式當成正式完成。
 
 本文件只記錄現況、修改方案與驗收條件，不代表已改動爬蟲、DB、HF 儲存或部署，也不代表已驗證任何預估效能改善。GitHub Pages 是否停用、純備份儲存位置及定期清理頻率為待確認或待實測的設計決策。
+
+## 9. 實碼覆核與補充建議
+
+對照現行 `main` 程式碼（`frt/sql-serving/release.py`、`native.py`、`project.mjs`、`direct_state.py`、`direct_db16.py`、`frt/serving_preprocess.py`、`frt/cf-static/build_shards.py` 及 `.github/workflows/{pages,fr-retention}.yml`）覆核後，**這份規格的整體方向、數據盤點與安全護欄品質很高**，尤其正確抓到 DB16（59:37）與 `db_seed` 下載 4.02 GB 兩個真正的大瓶頸，也沒有落入「亂刪檢查、硬併 01/02、誤刪任務池 SQLite」的陷阱。
+
+但對照實際程式碼後，有以下 **6 個原規格未點破的具體實作瓶頸與風險**，以及 **可先做的低風險 Quick Wins**，建議納入改版設計：
+
+### 9.1 P0-1 的具體浪費點比原規格更明確，且關鍵解耦點在 `project.mjs`
+
+1. **非活躍店（~31%）被做了大量無效的編解碼**：
+   - `native.py` 對全量 94,595 家店全部做 `_pack_v3_records`、`shop_chunk`、`history_chunk`、`item-links.jsonl`、`search.jsonl` 編碼與寫檔；但 `build_shards.py` 讀回後才在組裝 cell 時把 `not active or lat is None or lon is None` 的約 29,410 家店直接丟棄。
+   - **建議**：在維持全域 ID / 統計 / State 語意不變的前提下，靜態分片路徑不應對非活躍店做商品詳情、價格歷史與連結的重複編解碼。
+2. **`uuid_chunks` 在靜態分片路徑完全未被消費**：
+   - `native.py` 在 `static=True` 時仍建置並寫出 `uuid_chunks.bin` / `uuid_chunks.jsonl` 並算 SHA256，但 `build_shards.py` 並未讀取它。
+3. **價格歷史在 DB16 單一 Job 內被序列化／反序列化達 4 次**：
+   - 流程為：`serving.frames.zst` → `ServingCache.histfile`（msgpack 重寫磁碟）→ `_pack_v3_records` → `history_chunks.bin`（`sql_native_codec` 寫磁碟）→ `build_shards.py` 解碼成 Python dict 再寫 `hist/*.json.gz`。直接由 `ServingCache` / worker 產出對接 `hist` 分桶即可消掉中間兩層磁碟編解碼。
+4. **`project.mjs` 本身不慢（13.3 秒），但它是逼迫 `native.py` 保留整套舊格式的主因**：
+   - `project.mjs --static-only` 實際只替 `build_shards.py` 產出三樣東西：`geo.json`（`seed_mesh.mjs` 外送三角網格）、`store-search.jsonl`（JS `Intl.Collator("zh-TW-u-co-stroke")` 筆畫排序 `name_rank` + `P.norm`）、`timestamps.json`。
+   - **建議**：不要保留整個 `native_dir` 中間層只為了餵 `project.mjs`；把「外送三角網格 + 筆畫排序」抽成極輕量的 JSON 輸入給 Node（只傳店家清單、外送點與時間戳），就能徹底切斷 `build_shards.py` 對 `relational_frontend_index` / `dictionary` / `search.jsonl` 的相依。
+   - 另外，`release.py` 的 `run_projection()` 每次執行都臨時 `git init` + `git fetch` FoodRadar repo + `npm install fzstd @msgpack/msgpack`，容易受外部網路抖動影響，應移入快取或預先準備。
+
+### 9.2 P0-1 必須防範 16 GB RAM OOM：不可全量常駐記憶體
+
+- GitHub-hosted `ubuntu-24.04` runner 僅有 **4 vCPU / 16 GB RAM**。
+- 新架構若把 65,185 家店、1,236 萬筆商品全部一次留在 Python 記憶體再分組輸出 cell，極易 OOM。
+- **建議**：採用 **兩階段串流（Two-pass streaming）或按地理格分桶暫存**：
+  - Pass 1：只掃輕量全域索引（店家座標 → cell 對應、全域 price/category/tokens 表、計數），記憶體極小。
+  - Pass 2：按 cell（或 `hist_bucket`）批次組裝、立即壓縮寫檔並釋放記憶體，同時方便搭配多程序平行。
+
+### 9.3 `build_shards.py`（552 秒）有明顯純 CPU／GIL 瓶頸，並非全是不可縮短的必要時間
+
+原規格將 552 秒歸類為「gzip、地理分組、歷史及連結等必要工作」，但實碼顯示有顯著加速空間且**零格式變動風險**：
+1. **GIL 卡住 JSON 序列化 + `compresslevel=9` 過重**：`build_shards.py` 用 `ThreadPoolExecutor(max_workers=4)` 跑 `json.dumps` + `gzip.compress(..., compresslevel=9)`。Python `json.dumps` 受 GIL 限制無法真正四核並行，而 `compresslevel=9` 耗時通常是 `level=6` 的 2–4 倍、體積卻往往只差 1–3%。
+2. **`_write_link_blocks` 完全卡在主執行緒**：216.5 MiB 的 Links 分塊直接在主迴圈同步做 `gzip.compress(..., compresslevel=9)`，完全沒丟進背景池。
+- **建議**：改用 `ProcessPoolExecutor`（或 `python-isal` 的 `igzip`）搭配實測 `level=6`（確認所有單檔仍遠低於 25 MiB 上限），並將 `_write_link_blocks` 納入並行池。這可作為 P0-1 完整重構前的立即可行止血方案。
+
+### 9.4 P0-2（15 台 DB 工作機傳輸）建議務實分兩階段，避免過度設計
+
+- **階段一（必做、低風險）**：只拆分 `db_seed` 用的輕量 metadata/index Artifact，立刻省下 `db_seed` 132 秒下載時間，100% 不動 15 台工作機的動態任務池邏輯。
+- **階段二（先量測再決定）**：對 15 台工作機，切勿在未實測前就急著改成 per-store 遠端 HTTP Range 按需讀取（小請求延遲、429 限流與替補複雜度高）。應先實測「工作機下載 4.02 GB Artifact 實際占 wall-clock 幾秒」；若同區下載只需 1–2 分鐘且 15 台並行，其投資報酬率遠低於把 DB16 從 60 分鐘砍半。
+
+### 9.5 P1-2（03 清理改每日獨立排程）有 Concurrency 撞車與配額風險
+
+- 檢視 `fr-retention.yml`：03 同時鎖定 `foodradar-pages-deployment` 與 `foodradar-database-publisher`，且 `safety` 偵測到 `active_crawl()` 或 `active_deploy()` 時會直接 `allowed=false` 跳過（不重試）。
+- 若改成每日固定排程且撞上 01/02，連續跳過會讓每輪 4 GB 歷史包 + 583 MiB 分片 + 15 台 worker Artifact 快速堆積，觸碰 GitHub Artifact 儲存配額。
+- **建議二擇一**：
+  1. **優先優化 03 本身速度**：#58 清理共 309 秒，其中 **278 秒全耗在 `cleanup_artifacts.py`**。若先找出該腳本為何耗時近 5 分鐘（多半是逐頁/逐筆同步呼叫 API），把 03 壓到 30 秒內，繼續由 02 串接執行反而最安全、不會撞車。
+  2. **若堅持改每日獨立排程**：必須排在早／中／晚爬蟲離峰時段、加入 Artifact 總量告警與跳過重試，並且把 `crawl_after_recovery` 的接續觸發責任移回 `02 pages.yml`，避免復原接續被獨立排程卡死。
+
+### 9.6 P2-3（YAML 精簡）的排序與 GitHub Actions 限制
+
+- `crawl.yml`（1,711 行）與 `pool-worker.yml`（1,907 行）精簡屬於**維護性重構，對實際耗時幾乎零幫助**，建議嚴格排在 P0-1、P0-2 穩定上線後再做，不要與資料管線重構混在同一波變更。
+- 抽成 reusable workflow 時需留意 GitHub Actions 硬限制（巢狀深度上限 4 層、單次 Run 呼叫上限 50 個 reusable workflow），避免重構時踩雷。
+
+### 9.7 建議調整後的實作節奏
+
+1. **Wave 0（1–2 天內可落地的 Quick Wins，零格式風險）**：
+   - `build_shards.py` 壓縮改 `ProcessPoolExecutor` / `igzip` + `level=6` 實測 + `_write_link_blocks` 並行化。
+   - `native.py` 在 `static=True` 跳過無消費者之 `uuid_chunks`；`release.py` 的 Node 依賴改快取不每次現場 `git fetch` + `npm install`。
+   - 順手清除 P2-2 確認無消費者的死參數（如 `allow_history_squash`、`discover_once.outputs.batch_count`）。
+2. **Wave 1（核心縮時）**：
+   - P0-2 階段一：拆出 `db_seed` 輕量 metadata Artifact。
+   - P0-1：先補齊 `native.py` 細分計時，再將 `project.mjs` 抽成輕量 JSON 呼叫，接著以「兩階段串流 / 分桶」直出靜態分片並做新舊雙路全量語意比對（A01–A03）。
+3. **Wave 2（清理與維運）**：
+   - 查明並加速 `cleanup_artifacts.py`（278 秒），再評估是否需要把 03 拆每日排程（P1-2）。
+   - 依序推進 P1-1（純備份分離）、P2-1（歷史相容入口分離）與 P2-3（YAML 精簡）。
+
