@@ -1,0 +1,48 @@
+name: FRT isolated read-only response classification
+on:
+  push:
+    branches:
+      - 'experiment/frt-authorized-live-rate-20261224'
+    paths:
+      - '.github/workflows/frt-authorized-live-diagnostic.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  classify:
+    if: github.ref == 'refs/heads/experiment/frt-authorized-live-rate-20261224'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read last nonaccepted response status from own sanitized artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import io,json,os,re,urllib.request,zipfile
+          class NoCredentialRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  if not newurl.startswith("https://"):raise RuntimeError("Insecure redirect")
+                  out=super().redirect_request(req,fp,code,msg,headers,newurl)
+                  if out:
+                      out.remove_header("Authorization")
+                      out.remove_header("authorization")
+                  return out
+          assert os.environ["GITHUB_REPOSITORY"]=="fafagoback/FoodRadar-TW"
+          req=urllib.request.Request("https://api.github.com/repos/fafagoback/FoodRadar-TW/actions/artifacts/17751057180/zip",headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"})
+          with urllib.request.build_opener(NoCredentialRedirect).open(req,timeout=30) as response:
+              raw=response.read(128*1024+1)
+          if len(raw)>128*1024:raise RuntimeError("Unexpected artifact size")
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+              names=[n for n in z.namelist() if n.endswith("/request-timings.json") or n=="request-timings.json"]
+              if len(names)!=1:raise RuntimeError("Unexpected artifact structure")
+              if z.getinfo(names[0]).file_size>1024*1024:raise RuntimeError("Too large")
+              data=json.loads(z.read(names[0]))
+          if len(data)!=219:raise RuntimeError("Unexpected rows")
+          invalid=[r for r in data if r.get("outcome")!="accepted"]
+          if len(invalid)!=1:raise RuntimeError("Unexpected nonaccepted rows")
+          row=invalid[0];http=row.get("http");app=row.get("application_code")
+          if type(http) is not int or not 100<=http<=599:http=None
+          if app is not None and not (isinstance(app,str) and re.fullmatch(r"[0-9]{3}",app)):app="unknown"
+          print("SANITIZED_RESPONSE_CLASS="+json.dumps({"http":http,"application_code":app,"outcome":"invalid_or_denied","upstream_requests":0}),flush=True)
+          PY
