@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(root/"src"), str(root/"frt")]
 from discovery_evidence import read_manifest, write_worker_roster, compact_bytes
 from dynamic_crawl import shared_identity, runtime_queue, initial_state
-from workload import freeze, select, observe, seen, export, SLOTS
+from frt_workload import freeze, select, observe, seen, export, SLOTS
 from fr_db.delivery_projection import project_verified_discovery
 
 base = Path(sys.argv[1])

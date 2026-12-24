@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'frt/analytics*.js'
+      - 'web/frt-analytics*.js'
       - 'frt/tests/analytics*.cjs'
       - 'frt/analytics_overlay.py'
       - '.github/workflows/frt-analytics-verify.yml'

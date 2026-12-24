@@ -5,7 +5,7 @@ function runtime(config={},host='localhost',existing=new Map(),options={}){
  ctx.window=ctx;Object.assign(ctx,options.globals||{});Object.assign(ctx.location,options.location||{});
  ctx.FRT_ANALYTICS_CONFIG={enabled:true,debug:true,hosts:['discount.monsterport.com'],...config};
  vm.createContext(ctx);
- ['analytics-schema.js','analytics.js'].forEach(name=>{let source=fs.readFileSync(path.join(__dirname,'..',name),'utf8');if(options.fakeVendor&&name==='analytics.js')source=source.replace("import('./frt-posthog-vendor.js')","Promise.resolve({default:__fakePh})").replace("import('./frt-vitals-vendor.js')","Promise.resolve({onCLS(){},onLCP(){},onINP(){}})");vm.runInContext(source,ctx)});
+ ['analytics-schema.js','analytics.js'].forEach(name=>{let source=fs.readFileSync(path.join(__dirname,'..','..','web','frt-'+name),'utf8');if(options.fakeVendor&&name==='analytics.js')source=source.replace("import('./frt-posthog-vendor.js')","Promise.resolve({default:__fakePh})").replace("import('./frt-vitals-vendor.js')","Promise.resolve({onCLS(){},onLCP(){},onINP(){}})");vm.runInContext(source,ctx)});
  return {api:ctx.analytics,emitted,ctx,scheduled,existing};
 }
 test('32 declared events and debug no vendor or persisted identity',()=>{

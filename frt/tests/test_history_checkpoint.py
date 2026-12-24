@@ -72,6 +72,6 @@ class HistoryCheckpointTests(unittest.TestCase):
                 self.assertEqual(receipt,prior)
                 self.assertEqual(uploads,[])
                 # A normal crawl with selected_batches must still reject same-batch checksum mismatch.
-                with self.assertRaisesRegex(ValueError,"Same-batch State checksum mismatch"):
+                with self.assertRaisesRegex(ValueError,"Conflicting historical State for same batch before upload"):
                     h.persist(verified,{**plan,"previous":prior},api)
 if __name__=="__main__":unittest.main()

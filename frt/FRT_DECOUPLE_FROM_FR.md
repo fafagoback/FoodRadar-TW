@@ -6,7 +6,7 @@
   - `fr_core_sha`: `b5c7072bdecef186dce59f1515082aaf85e6da68`
   - `fr_web_sha`: `07cc71eac6af49ec8b143b665ab1bb6c39e1ab79`
   - `fr_reader_sha`: `8a6c432c852d6a8496dec57d5813e321b8eb915d`
-- 狀態：**2026-12-24 歷史決策、Gemini 新增效能方案與實碼覆核（研究路線，非已批准實作）；僅修訂本 MD，尚未實作、部署或執行驗證。**
+- 狀態：**2026-12-24：第 1–7 節解耦已進行本地施工與驗證，正式週期驗證待完成；第 8 節效能研究仍未實作。**
 - 覆核依據：`FRT_PIPELINE_OPTIMIZATION.md` 第 0、9、10 節，FRT main 現行 bootstrap、config、prepare_web、DB16 release、seed_mesh、pool_slot_result、五個 workflow、State recovery 與 public_asset_guard，及釘選 FR 的 state_checkpoint、discovery_coverage、keepalive；另審核 Gemini 補充的 Run #422/#424/#428/#429 耗時及 12/22 回退 commit；第 8 節區分已確認實碼、原稿轉述的數據與待實測假設。施工前仍須以當時最新 main 完整掃描並實測，不能將本次靜態審查當成已通過。
 
 ---
@@ -347,3 +347,12 @@ Gemini 原稿以 [Run #429 / 51488621337](https://github.com/fafagoback/FoodRada
 - 修正不正確的假設、比例及已做 Wave 2 的歷史；明確否決每日一次留存裁剪和未實測的大型 Rust/Go 重寫、硬推 4 核及固定加速承諾。增量地理格亦不列近期，避免破壞全域字典與排序。
 - **一次性完成當前 FR 解耦**；未來效能工作採 repo 內單一可測變更、完整對照，再上 main。不是半成品分波上正式，不需要為測試額外爬取資料，不重新加回已拒絕內容。本次仍僅修改規格，未修改任何 runtime/YAML、未跑性能或遷移測試。
 
+
+## 9. 本次解耦施工紀錄（2026-12-24）
+
+- 本次只收編目前釘選的核心、工作流、DB reader、前端與點位來源；第 8 節效能研究不在施工範圍。
+- 重新計算原版 bootstrap 的 DIRECT_LAYOUT_CONTRACTS：實際為 `c8ea480c1e848baf01c14f1ce17c86743fcf8663bbf47728ccc0d2bc7e55f65f`，與收編後完全相同；原計畫中的 03188 為歷史預估，未以別名或常數強制修改。逐檔證據見 `frt/tests/decoupling-contract.json`。
+- 封存 31 個歷史 ref、148 組確切有序契約的摘要證據於 `src/checkpoint_history.json`，未知 ref／契約不允許復原，不需要 FR Git object。
+- 乾淨候選 checkout 的 FRT Python 測試 90 通過、30 subtests 通過；Node 點位／mesh（1,694 點／3,105 三角）、分析、搜尋／排序測試通過。前端 staging 與原釘選組裝結果逐檔相同（發布生成的 version.json 除外）。舊測試中的廢棄 DB pointer、import 路徑已按現行介面修正。
+- 真實完整 HF State／既有完整 Artifact 的恢復與正常早中晚正式發布尚未驗證；在這些證據完成前，不宣告可將 FR 改為 Private。
+- 併入施工期間 main 新增的獨立 Analytics SDK 驗證 workflow，更新其來源路徑；官方 PostHog SDK mock transport 測試通過，沒有送出真實事件。CF staging 的公開資產 guard 通過。使用者於 2026-12-24 明確覆蓋本次 Wave 3 的等待條件：不等待既有 01 #429 與後續交接，直接一次切 main；不取消既有 Run、不新增正式驗收工作、不額外重爬。正式部署、正常週期與真實 HF State 恢復證據仍待取得；FR 保持原狀。

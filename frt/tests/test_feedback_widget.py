@@ -4,6 +4,9 @@ import http.server
 import json
 import os
 import threading
+import subprocess
+import tempfile
+import sys
 import unittest
 from pathlib import Path
 
@@ -22,9 +25,9 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 class FeedbackWidgetTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not (WEB_DIR / "index.html").exists():
-            raise RuntimeError("web/index.html not found; run python3 frt/prepare_web.py first")
-        handler = functools.partial(QuietHandler, directory=str(WEB_DIR))
+        cls.stage = tempfile.TemporaryDirectory()
+        subprocess.run([sys.executable, str(ROOT / "frt/prepare_web.py"), "--out", cls.stage.name], check=True)
+        handler = functools.partial(QuietHandler, directory=cls.stage.name)
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -35,6 +38,7 @@ class FeedbackWidgetTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls.stage.cleanup()
 
     def _open_page(
         self,

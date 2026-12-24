@@ -16,7 +16,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_project_workflows(self):
         self.assertEqual(
             sorted(f.name for f in WORKFLOWS.glob("*.yml")),
-            ["04_keepalive.yml", "crawl.yml", "fr-retention.yml", "pages.yml", "pool-worker.yml"],
+            ["04_keepalive.yml", "crawl.yml", "fr-retention.yml", "frt-analytics-verify.yml", "pages.yml", "pool-worker.yml"],
         )
         self.assertNotIn("push", load("04_keepalive.yml")["on"])
 
@@ -78,7 +78,7 @@ class WorkflowContractTests(unittest.TestCase):
         pages_src = (WORKFLOWS / "pages.yml").read_text(encoding="utf-8")
         self.assertIn("dist-gh", pages_src)
         self.assertIn('content="noindex, follow"', pages_src)
-        client_src = (ROOT / "frt/cf-static/static-catalog-client.js").read_text(encoding="utf-8")
+        client_src = (ROOT / "web/frt-static-client.js").read_text(encoding="utf-8")
         self.assertIn("https://discount-data.monsterport.com/", client_src)
 
 

@@ -1,4 +1,4 @@
-"""Run after python frt/bootstrap.py: python frt/tests/test_entity_retention.py."""
+"""Rolling retention regression against the local FRT runtime."""
 import sys
 import unittest
 from datetime import datetime, timedelta

@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-spec = importlib.util.spec_from_file_location("db_input_repair", Path(__file__).resolve().parents[1] / "db_input_repair.py")
+spec = importlib.util.spec_from_file_location("db_input_repair", Path(__file__).resolve().parents[2] / "src" / "fr_db" / "frt_db_input_repair.py")
 repair = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(repair)
 

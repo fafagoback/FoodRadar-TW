@@ -113,7 +113,7 @@ class StaticParity(unittest.TestCase):
         script = f"""
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-const src = fs.readFileSync({json.dumps(str(ROOT / "frt/cf-static/static-catalog-client.js"))}, 'utf8');
+const src = fs.readFileSync({json.dumps(str(ROOT / "web/frt-static-client.js"))}, 'utf8');
 const fn = new Function(
   src.replace(/^export\\s+/gm, '') + '\\nreturn {{ b64ToUuid, buildItemOrderUrl }};'
 );
@@ -208,7 +208,7 @@ assert.equal(buildItemOrderUrl('https://example.com/shop', {json.dumps(IDS[0])},
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
-const src = fs.readFileSync({json.dumps(str(ROOT / "frt/cf-static/static-catalog-client.js"))}, 'utf8');
+const src = fs.readFileSync({json.dumps(str(ROOT / "web/frt-static-client.js"))}, 'utf8');
 const fn = new Function(
   src.replace(/^export\\s+/gm, '') + '\\nreturn {{ decodeLinkBlock, lookupBlockLink, buildItemOrderUrl, mergeCellParts }};'
 );

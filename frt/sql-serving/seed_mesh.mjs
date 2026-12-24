@@ -1,5 +1,6 @@
 // Shared seed validation for crawl preflight and SQL projection.
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseFRTRegions,buildFRTTriangles} from './scope.mjs';
@@ -60,8 +61,12 @@ export function deliveryProjection(points,regions,readBlock,decodeDeltas,geos,di
 }
 export function preflightFRTSeed(rootDir=root,actualPoints=null){
   const {config,regions}=loadFRTSeed(rootDir);
-  if(!Array.isArray(config.discovery_points)||config.discovery_expected_points!==regions.size)throw Error('FRT bootstrap did not populate the complete discovery point directory');
-  const points=actualPoints??config.discovery_points.map(p=>[p.id,p.latitude,p.longitude]);
+  if(config.discovery_expected_points!==regions.size||regions.size!==1694)throw Error('FRT seed point count mismatch');
+  const canonical=[...regions].map(([id,p])=>[id,p.lat,p.lon]);
+  if(canonical.some(([id],i)=>id!==100001+i))throw Error('FRT seed ID mismatch');
+  const digest=createHash('sha256').update(canonical.map(([,lat,lon])=>lat.toFixed(8)+','+lon.toFixed(8)+'\n').join(''),'ascii').digest('hex');
+  if(digest!=='b2f6fadb420dc25982b8c95b2ce4d6cd43c4028173719b5797bbf728c588158c')throw Error('FRT seed coordinate digest mismatch');
+  const points=actualPoints??canonical;
   // Same great-circle formula as the pinned FR reader.
   const distance=(a,b,c,d)=>{
     if(![a,b,c,d].every(Number.isFinite))return Infinity;

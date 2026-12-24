@@ -206,31 +206,31 @@ jobs:
           set -euo pipefail
           python3 -m pip install 'Pillow==11.3.0'
           node --test frt/tests/analytics.test.cjs
-          python3 frt/prepare_web.py
+          python3 frt/prepare_web.py --out dist-web-stage
           python3 - <<'PY'
           from pathlib import Path
           from PIL import Image
-          with Image.open("web/monster-share-v1.png") as im:
+          with Image.open("dist-web-stage/monster-share-v1.png") as im:
               assert im.format == "PNG" and im.size == (512, 512)
               im.verify()
-          html = Path("web/index.html").read_text(encoding="utf-8")
+          html = Path("dist-web-stage/index.html").read_text(encoding="utf-8")
           assert html.count('property="og:image"') == 1
           assert 'content="index, follow, max-image-preview:large"' in html
           assert 'href="https://discount.monsterport.com/"' in html
-          assert Path("web/robots.txt").exists() and Path("web/sitemap.xml").exists()
+          assert Path("dist-web-stage/robots.txt").exists() and Path("dist-web-stage/sitemap.xml").exists()
           PY
           npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0
           if [[ "$ANALYTICS_ENABLED" == "true" && "$ANALYTICS_DEBUG" != "true" && "$POSTHOG_KEY" == phc_* ]]; then
             npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0 posthog-js@1.234.0 web-vitals@4.2.4 esbuild@0.25.9
             printf 'export { default } from "posthog-js";\n' > .frt-posthog-entry.mjs
-            node_modules/.bin/esbuild .frt-posthog-entry.mjs --bundle --format=esm --minify --outfile=web/frt-posthog-vendor.js
+            node_modules/.bin/esbuild .frt-posthog-entry.mjs --bundle --format=esm --minify --outfile=dist-web-stage/frt-posthog-vendor.js
             printf 'export { onCLS, onINP, onLCP } from "web-vitals";\n' > .frt-vitals-entry.mjs
-            node_modules/.bin/esbuild .frt-vitals-entry.mjs --bundle --format=esm --minify --outfile=web/frt-vitals-vendor.js
+            node_modules/.bin/esbuild .frt-vitals-entry.mjs --bundle --format=esm --minify --outfile=dist-web-stage/frt-vitals-vendor.js
             rm .frt-posthog-entry.mjs .frt-vitals-entry.mjs
           fi
-          node frt/build_static_ui.mjs web
+          node frt/build_static_ui.mjs dist-web-stage
           rm -rf dist-cf dist-gh && mkdir -p dist-cf
-          cp -a web/. dist-cf/
+          cp -a dist-web-stage/. dist-cf/
           python3 frt/cf-static/mirror_address.py dist-cf/address-data
           python3 -m unittest discover -s frt/tests -p test_public_asset_guard.py
           python3 frt/cf-static/finalize_site.py --dist dist-cf
