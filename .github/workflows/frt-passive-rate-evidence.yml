@@ -1,0 +1,49 @@
+name: FRT isolated passive historical rate evidence
+on:
+  push:
+    branches:
+      - "experiment/frt-passive-rate-observer-20261224"
+    paths:
+      - ".github/workflows/frt-passive-rate-evidence.yml"
+      - "frt/rate-observer-experiment/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence:
+    if: github.ref == 'refs/heads/experiment/frt-passive-rate-observer-20261224'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      FRT_REQUEST_TELEMETRY_DIR: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify all official source stays byte-identical
+        run: |
+          mkdir -p rate-evidence
+          git diff --exit-code 3b373008e9125ef987ff4f9cefe21168720c29c0 HEAD -- src
+          git diff --name-only 3b373008e9125ef987ff4f9cefe21168720c29c0 HEAD > rate-evidence/changed-paths.txt
+          if grep -v -E '^(frt/rate-observer-experiment/|\.github/workflows/frt-passive-rate-evidence\.yml$)' rate-evidence/changed-paths.txt; then
+            echo "Unexpected changed files"
+            exit 1
+          fi
+      - name: Mock-only telemetry tests
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s frt/rate-observer-experiment -p test_request_telemetry.py -v 2>&1 | tee rate-evidence/mock-tests.txt
+      - name: Recompute evidence from existing GitHub Actions jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 frt/rate-observer-experiment/historical_analysis.py
+      - name: Upload sanitized aggregate evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: passive-frt-rate-evidence
+          path: rate-evidence/
+          retention-days: 1
+          if-no-files-found: error
