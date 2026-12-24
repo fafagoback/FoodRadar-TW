@@ -25,7 +25,9 @@
 - [首次純前端雙站部署](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51526630474) 成功，資料分片與清理 job 均跳過。兩站的首頁及 About 回應 200，版本均為 web-37a8dd699b0d6a87d39c，兩家識別碼存在且收集與 Replay 關閉。
 - Chrome 隔離測試發現 GA4 SDK 忽略以普通陣列加入 dataLayer 的命令，已改用標準 gtag Arguments 格式並納入回歸測試。以正式 About 頁、隔離覆寫設定與修正版 adapter 重測，實際 Google tag 產生 page_view 及 outbound_clicked HTTP 請求，確認 destination_type 存在且商品 ID 與測試關鍵字未外送。攔截所有分析請求，同時確認鏡像站拒收、退出持續有效及頁面無執行錯誤。供應商入庫仍待驗。
 
-## 待正式部署與驗收
+- [GA4 修正版純前端雙站部署](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51527158080) 成功，兩站首頁及 About 實測皆為 web-54758090f93d45a0e1c5。以實際部署的 adapter 重跑隔離測試，再次攔截 page_view 與 outbound_clicked，未送達供應商。正式收集與 Replay 維持關閉。
+
+## 待正式收集驗收
 - 兩家公開識別碼已由 GitHub CLI 設定。完成正式驗收後才能開啟 ANALYTICS_ENABLED 與 ANALYTICS_PRIVACY_VERIFIED。正式發版僅使用 source_run_id 留空的純前端部署。
 - Replay/原生 autocapture 尚未通過真實錄影隱私與免費用量驗收，保持 fail-closed。會員合併未有正式登入功能，尚無正式場景驗收；實驗未有正式假設，不發假曝光或結果。
 - 真實 GA4 network payload、實際 UI 各埋點、資料正式送達及報表數值仍須實測；無瀏覽器的本次工作僅能以隔離 SDK、DOM fixture 與 API 驗證。這不等於已收集正式使用者行為。
