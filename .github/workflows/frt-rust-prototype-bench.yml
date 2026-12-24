@@ -1,0 +1,119 @@
+# New branch-only synthetic benchmark; NOT a production DB16 or release workflow.
+# No workflow_dispatch, workflow_call, schedule, pull_request, or deployment.
+name: FRT DB16 Rust prototype (isolated QA)
+on:
+  push:
+    branches: ['prototype/db16-rust-isolated-20261224']
+    paths:
+      - 'frt/rust-shard-builder/**'
+      - '.github/workflows/frt-rust-prototype-bench.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frt-db16-rust-isolated-20261224
+  cancel-in-progress: false
+
+env:
+  HF_HUB_OFFLINE: '1'
+  HF_DATASETS_OFFLINE: '1'
+  HF_HUB_DISABLE_IMPLICIT_TOKEN: '1'
+  HF_HUB_DISABLE_TELEMETRY: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  RUSTUP_TOOLCHAIN: '1.100.1'
+
+jobs:
+  benchmark:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/prototype/db16-rust-isolated-20261224' && github.repository == 'fafagoback/FoodRadar-TW'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Set per-run synthetic data directory
+        run: echo "BENCH_ROOT=$RUNNER_TEMP/frt-rust-synthetic" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install benchmark dependencies outside timed runs
+        id: setup
+        run: |
+          mkdir -p "$RUNNER_TEMP/frt-rust-setup"
+          {
+            python -m pip install -r requirements.txt 'psutil>=6,<8'
+            npm ci --ignore-scripts --no-audit --no-fund --prefix frt/sql-serving/reader-core
+            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+            rustc --version
+            cargo --version
+            cargo fetch --locked --manifest-path frt/rust-shard-builder/Cargo.toml
+          } 2>&1 | tee "$RUNNER_TEMP/frt-rust-setup/setup.log"
+      - name: Same-host Rust versus Python (cold and original worker sidecars)
+        id: suite
+        continue-on-error: true
+        env:
+          REPEATS: '3'
+          LARGE_REPEATS: '2'
+          MID_STORES: '72'
+          MID_ITEMS: '80'
+          MID_HISTORY: '24'
+          MID_MAX_ITEMS: '768'
+          LARGE_STORES: '256'
+          LARGE_ITEMS: '96'
+          LARGE_HISTORY: '25'
+          LARGE_MAX_ITEMS: '1024'
+          SPLIT_STRESS: '1'
+        run: bash frt/rust-shard-builder/qa/run-bench.sh "$BENCH_ROOT"
+      - name: Record outcome before collecting artifact
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/frt-rust-setup"
+          {
+            printf 'setup=%s\n' "${{ steps.setup.outcome }}"
+            printf 'suite=%s\n' "${{ steps.suite.outcome }}"
+          } | tee "$RUNNER_TEMP/frt-rust-setup/workflow-outcomes.txt"
+          {
+            echo '### Isolated synthetic DB16 benchmark'
+            echo 'No production data, secrets, workflow dispatch, State writes or site publication.'
+            echo
+            if [[ -f "$BENCH_ROOT/evidence/SUMMARY.md" ]]; then
+              cat "$BENCH_ROOT/evidence/SUMMARY.md"
+            fi
+            echo
+            echo '~~~~'
+            cat "$RUNNER_TEMP/frt-rust-setup/workflow-outcomes.txt"
+            echo '~~~~'
+            if [[ -f "$BENCH_ROOT/evidence/step-outcomes.txt" ]]; then
+              echo '~~~~'
+              cat "$BENCH_ROOT/evidence/step-outcomes.txt"
+              echo '~~~~'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload small synthetic QA logs and JSON metrics (also on NO-GO)
+        id: evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-rust-isolated-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/frt-rust-setup/
+            ${{ runner.temp }}/frt-rust-synthetic/evidence/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 6
+      - name: Enforce NO-GO after artifact upload
+        if: always()
+        run: |
+          if [[ "${{ steps.setup.outcome }}" != success || "${{ steps.suite.outcome }}" != success || "${{ steps.evidence.outcome }}" != success ]]; then
+            echo "::error::NO-GO: setup, an independent test/benchmark gate, or evidence upload failed."
+            exit 1
+          fi
+          echo "Synthetic gates passed. Full-scale validation and human approval still required."

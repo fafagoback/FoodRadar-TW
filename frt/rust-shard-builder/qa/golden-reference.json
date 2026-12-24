@@ -1,0 +1,485 @@
+{
+  "edge-cold": {
+    "fixture": "frtgold-edge7512",
+    "mode": "cold",
+    "scope": "only native + unchanged node projection + Python shards; offline synthetic, no HF/CI/site",
+    "inputs": {
+      "stores_in_state": 12,
+      "products_in_state": 260,
+      "observations_in_state": 2599,
+      "three_state_files_bytes": 35289,
+      "prepared_stores": 0,
+      "row_cached_stores": 0,
+      "raw_frame_decodes": 12
+    },
+    "time_s": {
+      "total": 0.5647633780000092,
+      "native": 0.06681380099996659,
+      "projection": 0.29234601000001703,
+      "shards": 0.20560356700002558,
+      "native_substages": {
+        "source_load": 0.024987543999998252,
+        "token_pools": 0.0026836549999984527,
+        "pack_records": 0.006526313999984268,
+        "search_links": 0.028533969000022807,
+        "detail_encode": 0.000685755999995763,
+        "intermediate_write": 0.002070548000006056
+      }
+    },
+    "cpu_user_seconds": 0.565743,
+    "cpu_sys_seconds": 0.157015,
+    "avg_cores": 1.2797536599478097,
+    "linux_peak_rss_kib": {
+      "python": 29736,
+      "largest_finished_child": 70908
+    },
+    "retained_intermediates_bytes": 516900,
+    "outputs": {
+      "generation": "20261224060500_239f88466c9f40ea",
+      "batch": "20261224060500",
+      "sha256": "239f88466c9f40ea82cbe1e2b48ec63f8a98f03f68b6ab466f94043cff105b57",
+      "stores": 9,
+      "products": 223,
+      "cells": 3,
+      "cell_bytes": 4016,
+      "link_bytes": 3749,
+      "link_blocks": 1,
+      "hist_bytes": 6725,
+      "manifest_bytes": 65408,
+      "max_file_bytes": 65408,
+      "total_bytes": 79898,
+      "source_bytes": 121492
+    },
+    "published_tree_total_bytes": 80260,
+    "published_file_count": 263,
+    "expected_checks": {
+      "searchable_store_set_exact": true,
+      "store_count": true,
+      "product_count": true,
+      "disallowed_stores_excluded": true
+    },
+    "strict_compressed_limit_bytes": 26214400,
+    "independent_business_oracle": {
+      "visible_stores": 9,
+      "product_identity_category_description": 223,
+      "individual_history_fields_and_batch_time": 2230,
+      "compact_links_with_item_section_subsection": 197,
+      "expected_missing_link": 26,
+      "promotion_cards": 120
+    }
+  },
+  "sparse-cold": {
+    "fixture": "frt-gold-e2",
+    "mode": "cold",
+    "scope": "only native + unchanged node projection + Python shards; offline synthetic, no HF/CI/site",
+    "inputs": {
+      "stores_in_state": 12,
+      "products_in_state": 260,
+      "observations_in_state": 2599,
+      "three_state_files_bytes": 35272,
+      "prepared_stores": 0,
+      "row_cached_stores": 0,
+      "raw_frame_decodes": 12
+    },
+    "time_s": {
+      "total": 1.1564421790000097,
+      "native": 0.1820772160000388,
+      "projection": 0.5300147969999216,
+      "shards": 0.4443501660000493,
+      "native_substages": {
+        "source_load": 0.06944406799993885,
+        "token_pools": 0.001929055999994489,
+        "pack_records": 0.020798497999976462,
+        "search_links": 0.0737663940000175,
+        "detail_encode": 0.005318020000004253,
+        "intermediate_write": 0.009196301999963907
+      }
+    },
+    "cpu_user_seconds": 0.592806,
+    "cpu_sys_seconds": 0.09856699999999999,
+    "avg_cores": 0.5978448491024767,
+    "linux_peak_rss_kib": {
+      "python": 29604,
+      "largest_finished_child": 73148
+    },
+    "retained_intermediates_bytes": 517030,
+    "outputs": {
+      "generation": "20261224060500_9d054cbc3ba7a115",
+      "batch": "20261224060500",
+      "sha256": "9d054cbc3ba7a11577a7376ac77027e03fbc88f3c45696be0a11d08fcd598547",
+      "stores": 9,
+      "products": 223,
+      "cells": 3,
+      "cell_bytes": 4030,
+      "link_bytes": 3748,
+      "link_blocks": 1,
+      "hist_bytes": 6725,
+      "manifest_bytes": 65406,
+      "max_file_bytes": 65406,
+      "total_bytes": 79909,
+      "source_bytes": 121622
+    },
+    "published_tree_total_bytes": 80271,
+    "published_file_count": 263,
+    "expected_checks": {
+      "searchable_store_set_exact": true,
+      "store_count": true,
+      "product_count": true,
+      "disallowed_stores_excluded": true
+    },
+    "strict_compressed_limit_bytes": 26214400,
+    "independent_business_oracle": {
+      "visible_stores": 9,
+      "product_identity_category_description": 223,
+      "individual_history_fields_and_batch_time": 2230,
+      "compact_links_with_item_section_subsection": 197,
+      "expected_missing_link": 26,
+      "promotion_cards": 121
+    }
+  },
+  "sparse-prepared": {
+    "fixture": "frt-gold-e2",
+    "mode": "prepared",
+    "scope": "only native + unchanged node projection + Python shards; offline synthetic, no HF/CI/site",
+    "inputs": {
+      "stores_in_state": 12,
+      "products_in_state": 260,
+      "observations_in_state": 2599,
+      "three_state_files_bytes": 35272,
+      "prepared_stores": 12,
+      "row_cached_stores": 12,
+      "raw_frame_decodes": 0
+    },
+    "time_s": {
+      "total": 1.1795861970000487,
+      "native": 0.1548577360000536,
+      "projection": 0.6584859149999147,
+      "shards": 0.36624254600008044,
+      "native_substages": {
+        "source_load": 0.008833686000002672,
+        "token_pools": 9.816799990858271e-05,
+        "pack_records": 0.032858464000014465,
+        "search_links": 0.10554514700004347,
+        "detail_encode": 0.0010032719999344408,
+        "intermediate_write": 0.004244853999921361
+      }
+    },
+    "cpu_user_seconds": 0.5697429999999999,
+    "cpu_sys_seconds": 0.09246600000000005,
+    "avg_cores": 0.5613909366557063,
+    "linux_peak_rss_kib": {
+      "python": 27756,
+      "largest_finished_child": 75168
+    },
+    "retained_intermediates_bytes": 517030,
+    "outputs": {
+      "generation": "20261224060500_9d054cbc3ba7a115",
+      "batch": "20261224060500",
+      "sha256": "9d054cbc3ba7a11577a7376ac77027e03fbc88f3c45696be0a11d08fcd598547",
+      "stores": 9,
+      "products": 223,
+      "cells": 3,
+      "cell_bytes": 4030,
+      "link_bytes": 3748,
+      "link_blocks": 1,
+      "hist_bytes": 6725,
+      "manifest_bytes": 65406,
+      "max_file_bytes": 65406,
+      "total_bytes": 79909,
+      "source_bytes": 121622
+    },
+    "published_tree_total_bytes": 80271,
+    "published_file_count": 263,
+    "expected_checks": {
+      "searchable_store_set_exact": true,
+      "store_count": true,
+      "product_count": true,
+      "disallowed_stores_excluded": true
+    },
+    "strict_compressed_limit_bytes": 26214400,
+    "independent_business_oracle": {
+      "visible_stores": 9,
+      "product_identity_category_description": 223,
+      "individual_history_fields_and_batch_time": 2230,
+      "compact_links_with_item_section_subsection": 197,
+      "expected_missing_link": 26,
+      "promotion_cards": 121
+    }
+  },
+  "journey": {
+    "fixture": "frt-gold-journey",
+    "mode": "cold",
+    "scope": "only native + unchanged node projection + Python shards; offline synthetic, no HF/CI/site",
+    "inputs": {
+      "stores_in_state": 12,
+      "products_in_state": 260,
+      "observations_in_state": 2599,
+      "three_state_files_bytes": 35308,
+      "prepared_stores": 0,
+      "row_cached_stores": 0,
+      "raw_frame_decodes": 12
+    },
+    "time_s": {
+      "total": 0.5412777829999413,
+      "native": 0.09357702499994502,
+      "projection": 0.28626860100007434,
+      "shards": 0.16143215699992197,
+      "native_substages": {
+        "source_load": 0.02833210500000405,
+        "token_pools": 0.0018618839999362535,
+        "pack_records": 0.009860130999982175,
+        "search_links": 0.045482364999998026,
+        "detail_encode": 0.0019552139999632345,
+        "intermediate_write": 0.004217081999968286
+      }
+    },
+    "cpu_user_seconds": 0.545255,
+    "cpu_sys_seconds": 0.14329799999999998,
+    "avg_cores": 1.2720880509519723,
+    "linux_peak_rss_kib": {
+      "python": 28496,
+      "largest_finished_child": 76044
+    },
+    "retained_intermediates_bytes": 516687,
+    "outputs": {
+      "generation": "20261224060500_fc9c4ae1ba756dee",
+      "batch": "20261224060500",
+      "sha256": "fc9c4ae1ba756deeaace4dd08368c8d9bfff26d3850f34f070956030ca40719e",
+      "stores": 9,
+      "products": 223,
+      "cells": 3,
+      "cell_bytes": 4035,
+      "link_bytes": 3748,
+      "link_blocks": 1,
+      "hist_bytes": 6725,
+      "manifest_bytes": 65418,
+      "max_file_bytes": 65418,
+      "total_bytes": 79926,
+      "source_bytes": 121268
+    },
+    "published_tree_total_bytes": 80288,
+    "published_file_count": 263,
+    "expected_checks": {
+      "searchable_store_set_exact": true,
+      "store_count": true,
+      "product_count": true,
+      "disallowed_stores_excluded": true
+    },
+    "strict_compressed_limit_bytes": 26214400,
+    "independent_business_oracle": {
+      "visible_stores": 9,
+      "product_identity_category_description": 223,
+      "individual_history_fields_and_batch_time": 2230,
+      "compact_links_with_item_section_subsection": 197,
+      "expected_missing_link": 26,
+      "promotion_cards": 121
+    }
+  },
+  "mid-cold": {
+    "fixture": "frt-gold-mid",
+    "mode": "cold",
+    "scope": "only native + unchanged node projection + Python shards; offline synthetic, no HF/CI/site",
+    "inputs": {
+      "stores_in_state": 72,
+      "products_in_state": 6448,
+      "observations_in_state": 154751,
+      "three_state_files_bytes": 568108,
+      "prepared_stores": 0,
+      "row_cached_stores": 0,
+      "raw_frame_decodes": 72
+    },
+    "time_s": {
+      "total": 6.066359391999981,
+      "native": 4.646198966999918,
+      "projection": 0.9330312970000705,
+      "shards": 0.4871291279999923,
+      "native_substages": {
+        "source_load": 2.0582532989999436,
+        "token_pools": 0.37116029300000264,
+        "pack_records": 1.4316101469999012,
+        "search_links": 0.7481971820000126,
+        "detail_encode": 0.0018812840000919095,
+        "intermediate_write": 0.020684066999933748
+      }
+    },
+    "cpu_user_seconds": 4.506518999999999,
+    "cpu_sys_seconds": 0.352586,
+    "avg_cores": 0.8009919436042562,
+    "linux_peak_rss_kib": {
+      "python": 66624,
+      "largest_finished_child": 71788
+    },
+    "retained_intermediates_bytes": 1567442,
+    "outputs": {
+      "generation": "20261224060500_7f46fac217c4278f",
+      "batch": "20261224060500",
+      "sha256": "7f46fac217c4278fd7414ab7a680002eaae734c0411bd662068e7b15b9256fcf",
+      "stores": 69,
+      "products": 6207,
+      "cells": 3,
+      "cell_bytes": 38579,
+      "link_bytes": 96411,
+      "link_blocks": 1,
+      "hist_bytes": 26329,
+      "manifest_bytes": 68006,
+      "max_file_bytes": 96411,
+      "total_bytes": 229325,
+      "source_bytes": 681132
+    },
+    "published_tree_total_bytes": 229687,
+    "published_file_count": 263,
+    "expected_checks": {
+      "searchable_store_set_exact": true,
+      "store_count": true,
+      "product_count": true,
+      "disallowed_stores_excluded": true
+    },
+    "strict_compressed_limit_bytes": 26214400,
+    "independent_business_oracle": {
+      "visible_stores": 69,
+      "product_identity_category_description": 6207,
+      "individual_history_fields_and_batch_time": 148968,
+      "compact_links_with_item_section_subsection": 5350,
+      "expected_missing_link": 857,
+      "promotion_cards": 3497
+    }
+  },
+  "mid-prepared": {
+    "fixture": "frt-gold-mid",
+    "mode": "prepared",
+    "scope": "only native + unchanged node projection + Python shards; offline synthetic, no HF/CI/site",
+    "inputs": {
+      "stores_in_state": 72,
+      "products_in_state": 6448,
+      "observations_in_state": 154751,
+      "three_state_files_bytes": 568108,
+      "prepared_stores": 72,
+      "row_cached_stores": 72,
+      "raw_frame_decodes": 0
+    },
+    "time_s": {
+      "total": 2.3161855490000107,
+      "native": 1.0542562370000041,
+      "projection": 0.44794425999998566,
+      "shards": 0.8139850520000209,
+      "native_substages": {
+        "source_load": 0.0992798560000665,
+        "token_pools": 0.0003090760000077353,
+        "pack_records": 0.437323063000008,
+        "search_links": 0.4918432850000727,
+        "detail_encode": 0.001798177999944528,
+        "intermediate_write": 0.018337128999974084
+      }
+    },
+    "cpu_user_seconds": 1.642596,
+    "cpu_sys_seconds": 0.13701999999999998,
+    "avg_cores": 0.7683391344740627,
+    "linux_peak_rss_kib": {
+      "python": 42232,
+      "largest_finished_child": 70648
+    },
+    "retained_intermediates_bytes": 1567442,
+    "outputs": {
+      "generation": "20261224060500_7f46fac217c4278f",
+      "batch": "20261224060500",
+      "sha256": "7f46fac217c4278fd7414ab7a680002eaae734c0411bd662068e7b15b9256fcf",
+      "stores": 69,
+      "products": 6207,
+      "cells": 3,
+      "cell_bytes": 38579,
+      "link_bytes": 96411,
+      "link_blocks": 1,
+      "hist_bytes": 26329,
+      "manifest_bytes": 68006,
+      "max_file_bytes": 96411,
+      "total_bytes": 229325,
+      "source_bytes": 681132
+    },
+    "published_tree_total_bytes": 229687,
+    "published_file_count": 263,
+    "expected_checks": {
+      "searchable_store_set_exact": true,
+      "store_count": true,
+      "product_count": true,
+      "disallowed_stores_excluded": true
+    },
+    "strict_compressed_limit_bytes": 26214400,
+    "independent_business_oracle": {
+      "visible_stores": 69,
+      "product_identity_category_description": 6207,
+      "individual_history_fields_and_batch_time": 148968,
+      "compact_links_with_item_section_subsection": 5350,
+      "expected_missing_link": 857,
+      "promotion_cards": 3497
+    }
+  },
+  "25MiB": {
+    "fixture": "frt-gold-25m",
+    "mode": "cold",
+    "scope": "only native + unchanged node projection + Python shards; offline synthetic, no HF/CI/site",
+    "inputs": {
+      "stores_in_state": 32,
+      "products_in_state": 396,
+      "observations_in_state": 1187,
+      "three_state_files_bytes": 81439932,
+      "prepared_stores": 0,
+      "row_cached_stores": 0,
+      "raw_frame_decodes": 32
+    },
+    "time_s": {
+      "total": 19.575832784,
+      "native": 2.743074821999926,
+      "projection": 0.6572438299999703,
+      "shards": 16.175514132000103,
+      "native_substages": {
+        "source_load": 0.5638149850000218,
+        "token_pools": 0.034455537999974695,
+        "pack_records": 0.21640281099996628,
+        "search_links": 0.0843267109999033,
+        "detail_encode": 0.0008613670000841012,
+        "intermediate_write": 0.3133046660000218
+      }
+    },
+    "cpu_user_seconds": 14.512752,
+    "cpu_sys_seconds": 2.29697,
+    "avg_cores": 0.8586976700035548,
+    "linux_peak_rss_kib": {
+      "python": 520064,
+      "largest_finished_child": 501500
+    },
+    "retained_intermediates_bytes": 51392607,
+    "outputs": {
+      "generation": "20261224060500_8a46d2bc47c8df74",
+      "batch": "20261224060500",
+      "sha256": "8a46d2bc47c8df745c246f8081bd7473afa133cca169e3081c13aa880a587750",
+      "stores": 29,
+      "products": 359,
+      "cells": 3,
+      "cell_bytes": 37276658,
+      "link_bytes": 6065,
+      "link_blocks": 1,
+      "hist_bytes": 8180,
+      "manifest_bytes": 66219,
+      "max_file_bytes": 16152383,
+      "total_bytes": 37357122,
+      "source_bytes": 50974045
+    },
+    "published_tree_total_bytes": 37357484,
+    "published_file_count": 265,
+    "expected_checks": {
+      "searchable_store_set_exact": true,
+      "store_count": true,
+      "product_count": true,
+      "disallowed_stores_excluded": true
+    },
+    "strict_compressed_limit_bytes": 26214400,
+    "independent_business_oracle": {
+      "visible_stores": 29,
+      "product_identity_category_description": 359,
+      "individual_history_fields_and_batch_time": 1077,
+      "compact_links_with_item_section_subsection": 328,
+      "expected_missing_link": 31,
+      "promotion_cards": 182
+    }
+  }
+}
