@@ -1,0 +1,30 @@
+name: FRT Analytics SDK acceptance
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frt/analytics*.js'
+      - 'frt/tests/analytics*.cjs'
+      - 'frt/analytics_overlay.py'
+      - '.github/workflows/frt-analytics-verify.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test frt/tests/analytics.test.cjs
+      - run: npm install --no-save --ignore-scripts esbuild@0.25.9 posthog-js@1.234.0 web-vitals@4.2.4 jsdom@26.1.0
+      - run: node frt/tests/analytics-sdk-posthog.cjs
+      - name: Build deployment SDKs
+        run: |
+          printf 'export { default } from "posthog-js";\n' > .frt-posthog-entry.mjs
+          printf 'export { onCLS, onINP, onLCP } from "web-vitals";\n' > .frt-vitals-entry.mjs
+          node_modules/.bin/esbuild .frt-posthog-entry.mjs --bundle --format=esm --minify --outfile=/tmp/frt-posthog-vendor.js
+          node_modules/.bin/esbuild .frt-vitals-entry.mjs --bundle --format=esm --minify --outfile=/tmp/frt-vitals-vendor.js
