@@ -106,6 +106,19 @@ async function frtRunDashboard(task){
 }
 function initFRTLocation(){
   const form=document.getElementById('frt-location-form');
+  let analyticsLocation=null;
+  function analyticsEnd(success,error_reason,reason){
+    const q=analyticsLocation;analyticsLocation=null;if(!q)return;
+    const duration_ms=Math.max(0,Math.round(performance.now()-q.started));
+    const {request_id,method,radius_km,remember_location}=q;
+    window.analytics?.track(reason?'location_cancelled':'location_searched', {request_id,method,radius_km,remember_location,duration_ms,success,error_reason,reason});
+  }
+  function analyticsBegin(method){
+    if(!window.analytics?.isActive())return;
+    analyticsEnd(false,undefined,'superseded');
+    analyticsLocation={request_id:window.analytics.uuid(),method,radius_km:frtParseDecimal(radius.value),remember_location:remember.checked,started:performance.now()};
+    window.analytics.track('location_started',analyticsLocation);
+  }
   const lat=document.getElementById('frt-lat'),lon=document.getElementById('frt-lon'),radius=document.getElementById('frt-radius');
   radius.addEventListener('input',()=>{if(frtParseDecimal(radius.value)>5)radius.value='5';});
   radius.addEventListener('change',()=>{
@@ -113,6 +126,7 @@ function initFRTLocation(){
     const r=frtParseDecimal(radius.value);
     if(!frtValidRadius(r)||r===APP_STATE.locationFilter.radiusKm)return;
     const f=APP_STATE.locationFilter;
+    analyticsBegin('radius_change');
     apply({latitude:f.latitude,longitude:f.longitude,radiusKm:r,enabled:true},activeAddress);
   });
   const status=document.getElementById('frt-location-status');
@@ -146,6 +160,7 @@ function initFRTLocation(){
   function cancelAddress(){addressSeq++;clearTimeout(addressTimer);if(addressAbort){addressAbort.abort();addressAbort=null;}candidates.replaceChildren();search.removeAttribute('aria-busy');search.disabled=Boolean(frtLoading);}
   function showCandidates(items,choose){candidates.replaceChildren();for(const item of items){const b=document.createElement('button');b.type='button';b.textContent=item.address;b.addEventListener('click',()=>choose(item));candidates.append(b);}}
   address.addEventListener('input',()=>{
+    analyticsEnd(false,undefined,'superseded');
     cancelAddress();
     if(pendingGeolocate)finishGeolocate(pendingGeolocate);
     address.removeAttribute('aria-invalid');feedback('');
@@ -201,7 +216,7 @@ function initFRTLocation(){
     if(frtHasLocation())saveLocation(APP_STATE.locationFilter);
     else if(!remember.checked){try{localStorage.removeItem(key);}catch{}}
   });
-  if(frtHasLocation())saveLocation(APP_STATE.locationFilter);
+  if(frtHasLocation()){saveLocation(APP_STATE.locationFilter);analyticsBegin('auto_saved');analyticsEnd(true);}
   sync();
   if(window.FRT_DATA_PENDING)frtShowDataNotice('pending');
   document.getElementById('frt-data-retry')?.addEventListener('click',()=>window.location.reload());
@@ -241,6 +256,7 @@ function initFRTLocation(){
     feedback('');
     if(form.contains(document.activeElement))document.activeElement.blur();
     activeAddress=label;
+    analyticsEnd(true);
     APP_STATE.locationFilter=next;
     saveLocation(next);
     sync();
@@ -253,11 +269,12 @@ function initFRTLocation(){
     if(!canLocateWithRadius())return;
     if(changing||frtLoading||frtScopeRefresh){feedback('資料正在讀取，請於讀取完成後再搜尋。');return;}
     const raw=address.value.trim(),r=frtParseDecimal(radius.value);
+    analyticsBegin('manual_address');
     cancelAddress();
     if(pendingGeolocate)finishGeolocate(pendingGeolocate);
     if(!raw||raw===activeAddress){
       if(frtHasLocation()){const f=APP_STATE.locationFilter;await apply({latitude:f.latitude,longitude:f.longitude,radiusKm:r,enabled:true},raw?activeAddress:'');return;}
-      invalidField(address,'請輸入完整地址，或取得目前位置。');return;
+      analyticsEnd(false,'address_not_found');invalidField(address,'請輸入完整地址，或取得目前位置。');return;
     }
     const seq=addressSeq;
     const ctrl=new AbortController();addressAbort=ctrl;
@@ -277,9 +294,10 @@ function initFRTLocation(){
       if(seq!==addressSeq)return;
       if(['matched','inferred'].includes(result.status)&&api.valid(result)){select(result);return;}
       if(result.candidates.length){feedback('找到多個地址，請選擇正確門牌。');showCandidates(result.candidates,select);return;}
-      if(result.fallbackError){feedback(result.fallbackError);return;}
+      if(result.fallbackError){analyticsEnd(false,'address_lookup_failed');feedback(result.fallbackError);return;}
+      analyticsEnd(false,'address_not_found');
       feedback(result.status==='coordinate_review'?'此門牌座標待複核，請改用目前位置或其他地址。':'查無可確認的門牌，請輸入完整地址或取得目前位置。');
-    }catch(e){if(e?.name!=='AbortError'&&seq===addressSeq)feedback('地址資料暫時無法讀取，請再試一次或取得目前位置。');}
+    }catch(e){if(e?.name!=='AbortError'&&seq===addressSeq){analyticsEnd(false,'address_lookup_failed');feedback('地址資料暫時無法讀取，請再試一次或取得目前位置。');}}
     finally{if(seq===addressSeq){if(addressAbort===ctrl)addressAbort=null;search.removeAttribute('aria-busy');search.disabled=Boolean(frtLoading);}}
   });
   function invalidField(field,message){
@@ -326,10 +344,12 @@ function initFRTLocation(){
   }
   locate.addEventListener('click',()=>{
     if(externalBrowserRequired){openExternalBrowser();return;}
-    if(pendingGeolocate){finishGeolocate(pendingGeolocate);feedback('已取消定位。');return;}
+    if(pendingGeolocate){finishGeolocate(pendingGeolocate);analyticsEnd(false,undefined,'user_cancelled');feedback('已取消定位。');return;}
     if(!canLocateWithRadius())return;
     cancelAddress();
+    analyticsBegin('geolocation');
     function showFailure(code){
+      analyticsEnd(false,({1:'permission_denied',2:'position_unavailable',3:'timeout',4:'timeout',5:'invalid_position',6:'position_unavailable'})[code]||'position_unavailable');
       setManual(true);
       if(inApp){showExternalBrowser();return;}
       const permissionHint=appleMobile
@@ -386,6 +406,7 @@ function initFRTLocation(){
         clearTimeout(request.timer);
         request.timer=setTimeout(()=>{
           if(!finishGeolocate(request))return;
+          analyticsEnd(false,undefined,'data_busy');
           feedback('已取得位置，但資料仍在讀取。請稍後重新定位。');
         },30000);
         searchWhenReady(a,b);
@@ -393,3 +414,4 @@ function initFRTLocation(){
     }catch{fail(6);}
   });
 }
+

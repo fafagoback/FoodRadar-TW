@@ -179,9 +179,24 @@ jobs:
         with:
           node-version: '22'
       - name: 建置純前端靜態 UI（不含資料分片）
+        env:
+          ANALYTICS_ENABLED: ${{ vars.ANALYTICS_ENABLED }}
+          ANALYTICS_DEBUG: ${{ vars.ANALYTICS_DEBUG }}
+          GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID }}
+          POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+          ANALYTICS_SAMPLE_VERSION: ${{ vars.ANALYTICS_SAMPLE_VERSION }}
+          POSTHOG_EVENT_SAMPLE_RATE: ${{ vars.POSTHOG_EVENT_SAMPLE_RATE }}
+          POSTHOG_IMPRESSION_SAMPLE_RATE: ${{ vars.POSTHOG_IMPRESSION_SAMPLE_RATE }}
+          POSTHOG_DIAGNOSTIC_SAMPLE_RATE: ${{ vars.POSTHOG_DIAGNOSTIC_SAMPLE_RATE }}
+          POSTHOG_HEATMAP_ENABLED: ${{ vars.POSTHOG_HEATMAP_ENABLED }}
+          POSTHOG_AUTOCAPTURE_ENABLED: ${{ vars.POSTHOG_AUTOCAPTURE_ENABLED }}
+          POSTHOG_REPLAY_ENABLED: ${{ vars.POSTHOG_REPLAY_ENABLED }}
+          ANALYTICS_EXPERIMENTS_ENABLED: ${{ vars.ANALYTICS_EXPERIMENTS_ENABLED }}
         run: |
           set -euo pipefail
           python3 -m pip install 'Pillow==11.3.0'
+          node --test frt/tests/analytics.test.cjs
           python3 frt/prepare_web.py
           python3 - <<'PY'
           from pathlib import Path
@@ -196,6 +211,12 @@ jobs:
           assert Path("web/robots.txt").exists() and Path("web/sitemap.xml").exists()
           PY
           npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0
+          if [[ "$ANALYTICS_ENABLED" == "true" && "$ANALYTICS_DEBUG" != "true" && "$POSTHOG_KEY" == phc_* ]]; then
+            npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0 posthog-js@1.234.0 esbuild@0.25.9
+            printf 'export { default } from "posthog-js";\n' > .frt-posthog-entry.mjs
+            node_modules/.bin/esbuild .frt-posthog-entry.mjs --bundle --format=esm --minify --outfile=web/frt-posthog-vendor.js
+            rm .frt-posthog-entry.mjs
+          fi
           node frt/build_static_ui.mjs web
           rm -rf dist-cf dist-gh && mkdir -p dist-cf
           cp -a web/. dist-cf/
@@ -284,3 +305,4 @@ jobs:
           PAGE_HANDOFF_LABEL: ${{ inputs.handoff_label }}
           CRAWL_AFTER_RECOVERY: ${{ inputs.crawl_after_recovery || false }}
         run: python3 frt/pipeline_handoff.py cleanup
+

@@ -150,6 +150,7 @@ async function getManifest() {
       });
       if (!latestRes.ok) throw Error("Static catalog latest.json HTTP " + latestRes.status);
       const latest = await latestRes.json();
+      if (typeof window !== "undefined") window.analytics?.setGeneration(latest.generation);
       const m = await fetchGzJson(dataUrl(latest.manifest));
       const times = (m.crawl_batches || []).map(x => x[1]).filter(Boolean).sort();
       m._latestTime = times.length ? times[times.length - 1] : "";
@@ -1047,3 +1048,4 @@ export function __getCacheStats() {
     searches: searchCache.size,
   };
 }
+

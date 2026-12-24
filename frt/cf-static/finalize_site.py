@@ -61,7 +61,11 @@ def finalize(dist_dir: Path, commit: str, data_base: str = DEFAULT_DATA_BASE) ->
     html = bust_html_assets(html, tag)
     html_path.write_text(html, encoding="utf-8")
 
-    for js_name in ("app.js", "frt-location.js"):
+    about = dist_dir / "about.html"
+    if about.is_file():
+        about.write_text(bust_html_assets(about.read_text(encoding="utf-8"), tag), encoding="utf-8")
+
+    for js_name in ("app.js", "frt-location.js", "frt-analytics.js", "frt-analytics-events.js"):
         bust_js_imports(dist_dir / js_name, tag)
 
     (dist_dir / "_headers").write_text(
@@ -102,3 +106,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

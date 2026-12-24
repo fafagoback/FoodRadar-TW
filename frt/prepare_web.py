@@ -1415,7 +1415,10 @@ html #frt-location-panel .location-settings{grid-template-columns:repeat(2,minma
 """)
     apply_responsive_dashboard(web)
     apply_feedback_widget(web)
+    from analytics_overlay import apply_analytics
+    apply_analytics(web)
     print("FRT shared FR web revision:",SHA)
 
 if __name__ == "__main__":
     main()
+
