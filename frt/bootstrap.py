@@ -331,19 +331,6 @@ def main():
              ''),
         ])
 
-        # Record only the returned, durably committed result at the CLI boundary.
-        # The shared crawler stays byte-for-byte identical to the pinned FR.
-        replace_file("src/batch_crawl.py", [
-            ('        run(json.loads((ROOT/"config.json").read_text()),a.index,a.discovery_file)',
-             '        receipt = None\n'
-             '        if os.getenv("FR_RUNNER_POOL_REPLACEMENT") == "1" and os.getenv("RUNNER_TEMP"):\n'
-             '            receipt = Path(os.environ["RUNNER_TEMP"])/"frt-crawl-slot-result"\n'
-             '            receipt.unlink(missing_ok=True)\n'
-             '        report = run(json.loads((ROOT/"config.json").read_text()),a.index,a.discovery_file)\n'
-             '        if receipt is not None:\n'
-             '            receipt.write_text(("uploaded" if report["committed"] > 0 else "no_work")+"\\n",encoding="utf-8")'),
-        ])
-
         # FRT runner startup: allow delayed GitHub Artifact indexing and UDP
         # handshakes, without changing direct-only routing or lease semantics.
         # Fail fast when a direct-only coordinator or worker lands behind

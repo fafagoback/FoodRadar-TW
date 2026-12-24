@@ -42,7 +42,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -89,15 +88,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_2:
     name: 第 2 台
     needs: attempt_1
@@ -111,7 +101,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -158,15 +147,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_3:
     name: 第 3 台
     needs: attempt_2
@@ -180,7 +160,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -227,15 +206,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_4:
     name: 第 4 台
     needs: attempt_3
@@ -249,7 +219,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -296,15 +265,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_5:
     name: 第 5 台
     needs: attempt_4
@@ -318,7 +278,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -365,15 +324,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_6:
     name: 第 6 台
     needs: attempt_5
@@ -387,7 +337,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -434,15 +383,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_7:
     name: 第 7 台
     needs: attempt_6
@@ -456,7 +396,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -503,15 +442,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_8:
     name: 第 8 台
     needs: attempt_7
@@ -525,7 +455,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -572,15 +501,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_9:
     name: 第 9 台
     needs: attempt_8
@@ -594,7 +514,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -641,15 +560,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_10:
     name: 第 10 台
     needs: attempt_9
@@ -663,7 +573,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -710,15 +619,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_11:
     name: 第 11 台
     needs: attempt_10
@@ -732,7 +632,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -779,15 +678,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_12:
     name: 第 12 台
     needs: attempt_11
@@ -801,7 +691,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -848,15 +737,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_13:
     name: 第 13 台
     needs: attempt_12
@@ -870,7 +750,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -917,15 +796,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_14:
     name: 第 14 台
     needs: attempt_13
@@ -939,7 +809,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -986,15 +855,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_15:
     name: 第 15 台
     needs: attempt_14
@@ -1008,7 +868,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -1055,15 +914,6 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
   attempt_16:
     name: 第 16 台
     needs: attempt_15
@@ -1077,7 +927,6 @@ jobs:
       id-token: write
     outputs:
       retry: ${{ steps.gate.outputs.active == 'true' && steps.worker.outcome != 'skipped' && steps.retry.outputs.retry || 'false' }}
-      slot_result: ${{ steps.slot_result.outputs.result }}
     env:
       FR_QUEUE_BACKEND: runner
       FR_RUNNER_POOL_REPLACEMENT: '1'
@@ -1124,41 +973,3 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-      - name: 記錄本台實際結果（不改變原始退出碼）
-        id: slot_result
-        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
-        shell: bash
-        env:
-          ATTEMPT_STATUS: ${{ job.status }}
-          WORKER_OUTCOME: ${{ steps.worker.outcome }}
-          GATE_ACTIVE: ${{ steps.gate.outputs.active }}
-        run: bash -eo pipefail frt/pool_slot_result.sh
-  slot_result:
-    name: 整組最終結果
-    needs: [attempt_1, attempt_2, attempt_3, attempt_4, attempt_5, attempt_6, attempt_7, attempt_8, attempt_9, attempt_10, attempt_11, attempt_12, attempt_13, attempt_14, attempt_15, attempt_16]
-    if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (needs.attempt_16.outputs.slot_result || needs.attempt_15.outputs.slot_result || needs.attempt_14.outputs.slot_result || needs.attempt_13.outputs.slot_result || needs.attempt_12.outputs.slot_result || needs.attempt_11.outputs.slot_result || needs.attempt_10.outputs.slot_result || needs.attempt_9.outputs.slot_result || needs.attempt_8.outputs.slot_result || needs.attempt_7.outputs.slot_result || needs.attempt_6.outputs.slot_result || needs.attempt_5.outputs.slot_result || needs.attempt_4.outputs.slot_result || needs.attempt_3.outputs.slot_result || needs.attempt_2.outputs.slot_result || needs.attempt_1.outputs.slot_result) != 'no_work' }}
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 2
-    permissions:
-      contents: read
-    env:
-      ATTEMPTS: ${{ toJSON(needs) }}
-    steps:
-      - name: 只核對最後有效台次及成果
-        shell: bash
-        run: |
-          set -euo pipefail
-          for ((i=16; i>=1; i--)); do
-            row=$(jq -r --arg key "attempt_$i" '.[$key] | [.result, (.outputs.slot_result // "")] | @tsv' <<< "$ATTEMPTS")
-            IFS=$'\t' read -r status result <<< "$row"
-            [[ "$status" == skipped ]] && continue
-            if [[ "$status" == success && "$result" == uploaded ]]; then
-              echo "整組完成：第 $i 台成功執行並提交 Artifact。" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            echo "::error::整組未完成：第 $i 台沒有成功提交成果。"
-            exit 1
-          done
-          echo "::error::整組沒有有效執行紀錄。"
-          exit 1

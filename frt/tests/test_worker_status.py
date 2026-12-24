@@ -1,11 +1,6 @@
 """Regression coverage for native attempt failures and durable final status."""
 import ast
 import json
-import os
-import sys
-import tempfile
-from types import SimpleNamespace
-from unittest.mock import patch
 import shutil
 import subprocess
 import unittest
@@ -47,42 +42,16 @@ class WorkerStatusTests(unittest.TestCase):
             ["runner timeout", "completed", "timed_out"],
         ])
 
-    def test_receipt_written_only_after_successful_worker_completion(self):
-        source = ROOT / "src/live_crawl_worker.py"
-        if not source.exists():
+    def test_core_success_requires_durable_worker_completion(self):
+        crawl = ROOT / "src/live_crawl_worker.py"
+        db = ROOT / "src/fr_db/live_db_worker.py"
+        if not crawl.exists() or not db.exists():
             self.skipTest("Run frt/bootstrap.py before testing the pinned core")
-        content = source.read_text()
-        self.assertNotIn("frt-crawl-slot-result", content)
-        self.assertIn('raise RuntimeError("Artifact upload not durable")', content)
-        self.assertIn("queue._rpc_client.complete_worker()", content)
+        self.assertIn('raise RuntimeError("Artifact upload not durable")', crawl.read_text())
+        self.assertIn("queue._rpc_client.complete_worker()", crawl.read_text())
+        self.assertIn('raise RuntimeError("DB Artifact upload not durable")', db.read_text())
+        self.assertIn("pool._rpc_client.complete_worker()", db.read_text())
         self.assertNotIn("FR_INTERNAL_ATTEMPT_FAILED", (ROOT/"src/runner_pool/service.py").read_text())
-        cli = ast.parse((ROOT/"src/batch_crawl.py").read_text())
-        branch = next(n for n in ast.walk(cli) if isinstance(n, ast.If)
-                      and ast.unparse(n.test) == "a.command == 'live'")
-        code = compile(ast.Module(body=branch.body, type_ignores=[]), "<live entry>", "exec")
-        for committed, raises, expected in [(3, False, "uploaded"), (0, False, "no_work"), (3, True, None)]:
-            with self.subTest(committed=committed, raises=raises), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                (root/"config.json").write_text("{}")
-                receipt = root/"frt-crawl-slot-result"
-                receipt.write_text("uploaded\n")  # A stale receipt must never survive a failure.
-                def run(*args):
-                    self.assertFalse(receipt.exists())
-                    if raises:
-                        raise RuntimeError("upload failed")
-                    return {"committed": committed}
-                scope = dict(os=os, Path=Path, json=json, ROOT=root,
-                             a=SimpleNamespace(index=0, discovery_file=root/"roster"))
-                with patch.dict(sys.modules, {"live_crawl_worker": SimpleNamespace(run=run)}), patch.dict(os.environ, {"RUNNER_TEMP": tmp, "FR_RUNNER_POOL_REPLACEMENT": "1"}):
-                    if raises:
-                        with self.assertRaisesRegex(RuntimeError, "upload failed"):
-                            exec(code, scope)
-                    else:
-                        exec(code, scope)
-                if expected is None:
-                    self.assertFalse(receipt.exists())
-                else:
-                    self.assertEqual(receipt.read_text().strip(), expected)
 
 
 if __name__ == "__main__":
