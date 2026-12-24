@@ -1,0 +1,38 @@
+name: FRT authorized 16 req/s sustained 10-minute observation
+on:
+  push:
+    branches:
+      - 'experiment/frt-authorized-steady16-10min-20261224'
+    paths:
+      - '.github/workflows/frt-authorized-steady16.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  live:
+    if: github.ref == 'refs/heads/experiment/frt-authorized-steady16-10min-20261224'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm production sources unchanged
+        run: |
+          git diff --exit-code 55ee37cd365260d65bb6d5068634fa0d5892f7d3 HEAD -- src config.json
+          git diff --name-only 55ee37cd365260d65bb6d5068634fa0d5892f7d3 HEAD
+      - name: Install existing request and archive dependencies
+        run: python3 -m pip install 'requests>=2.32,<3' 'zstandard>=0.23,<1'
+      - name: Wait for official crawler to stop then observe authorized 16 req/s 600-second live sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUNBUFFERED: '1'
+        run: python3 frt/live-rate-experiment/observe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: authorized-steady16-observation
+          retention-days: 1
+          path: live-rate-evidence/
+          if-no-files-found: warn
