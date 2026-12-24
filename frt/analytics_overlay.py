@@ -20,7 +20,7 @@ def apply_analytics(web):
     for name in ("analytics", "analytics-schema", "analytics-events"):
         shutil.copy2(ROOT / (name + ".js"), web / ("frt-" + name + ".js"))
     cfg = {
-        "enabled": boolean("ANALYTICS_ENABLED") and boolean("ANALYTICS_DEBUG"), # Production activation gate: V3 acceptance not yet complete.
+        "enabled": boolean("ANALYTICS_ENABLED") and (boolean("ANALYTICS_DEBUG") or boolean("ANALYTICS_PRIVACY_VERIFIED")), # Explicit release acceptance required.
         "debug": boolean("ANALYTICS_DEBUG"),
         "hosts": ["discount.monsterport.com"],
         "ga4_id": os.environ.get("GA4_MEASUREMENT_ID", ""),
@@ -64,7 +64,7 @@ def apply_analytics(web):
     html.write_text(content, encoding="utf-8")
     about = web / "about.html"
     text = about.read_text(encoding="utf-8")
-    privacy = """<section><h2>網站使用分析與隱私</h2><p>本網站使用 Google Analytics 及 PostHog（如已啟用），以了解匿名或假名化訪客的使用情形、改善搜尋與位置服務。分析不收集精確定位、手動地址或回饋內容。供應商保存期限依實際方案設定；目前正式收集需完成隱私及額度驗證才啟用。</p><p><label><input type="checkbox" id="frt-analytics-optout"> 停用這個瀏覽器的網站使用分析</label></p><p>如需行使資料權利，請透過網站意見回饋功能聯繫。</p></section>"""
+    privacy = """<section><h2>網站使用分析與隱私</h2><p>本網站使用 Google Analytics 及 PostHog（如已啟用），以了解匿名或假名化訪客的使用情形、改善搜尋與位置服務。分析不收集精確定位、手動地址或回饋內容。供應商保存期限依實際方案設定；正式收集需完成隱私及額度驗證才啟用。</p><p><label><input type="checkbox" id="frt-analytics-optout"> 停用這個瀏覽器的網站使用分析</label></p><p>如需行使資料權利，請透過網站意見回饋功能聯繫。</p></section>"""
     text = text.replace("</body>", privacy + scripts + '<script src="frt-analytics-events.js"></script><script src="frt-analytics-privacy.js"></script></body>', 1)
     about.write_text(text, encoding="utf-8")
     (web / "frt-analytics-privacy.js").write_text("""const opt=document.getElementById('frt-analytics-optout');if(opt){try{opt.checked=localStorage.getItem('frt.analytics.optout')==='true'}catch{}opt.addEventListener('change',()=>window.analytics?.optOut(opt.checked));}\n""", encoding="utf-8")

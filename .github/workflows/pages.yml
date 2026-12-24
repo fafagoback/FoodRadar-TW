@@ -190,6 +190,7 @@ jobs:
         env:
           ANALYTICS_ENABLED: ${{ vars.ANALYTICS_ENABLED }}
           ANALYTICS_DEBUG: ${{ vars.ANALYTICS_DEBUG }}
+          ANALYTICS_PRIVACY_VERIFIED: ${{ vars.ANALYTICS_PRIVACY_VERIFIED }}
           GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID }}
           POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
           POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
@@ -220,10 +221,12 @@ jobs:
           PY
           npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0
           if [[ "$ANALYTICS_ENABLED" == "true" && "$ANALYTICS_DEBUG" != "true" && "$POSTHOG_KEY" == phc_* ]]; then
-            npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0 posthog-js@1.234.0 esbuild@0.25.9
+            npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0 posthog-js@1.234.0 web-vitals@4.2.4 esbuild@0.25.9
             printf 'export { default } from "posthog-js";\n' > .frt-posthog-entry.mjs
             node_modules/.bin/esbuild .frt-posthog-entry.mjs --bundle --format=esm --minify --outfile=web/frt-posthog-vendor.js
-            rm .frt-posthog-entry.mjs
+            printf 'export { onCLS, onINP, onLCP } from "web-vitals";\n' > .frt-vitals-entry.mjs
+            node_modules/.bin/esbuild .frt-vitals-entry.mjs --bundle --format=esm --minify --outfile=web/frt-vitals-vendor.js
+            rm .frt-posthog-entry.mjs .frt-vitals-entry.mjs
           fi
           node frt/build_static_ui.mjs web
           rm -rf dist-cf dist-gh && mkdir -p dist-cf
@@ -324,4 +327,3 @@ jobs:
           PAGE_HANDOFF_LABEL: ${{ inputs.handoff_label }}
           CRAWL_AFTER_RECOVERY: ${{ inputs.crawl_after_recovery || false }}
         run: python3 frt/pipeline_handoff.py cleanup
-
