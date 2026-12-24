@@ -35,14 +35,10 @@ class FRTOneSourceAcceptance(unittest.TestCase):
         clear_pool = (ROOT / "scripts/fr_clear_task_pool.py").read_text(encoding="utf-8")
         self.assertNotIn("supabase.co", clear_pool)
         self.assertIn("舊 SB 工作池清空入口已停用", clear_pool)
-        bootstrap = (ROOT / "frt/bootstrap.py").read_text(encoding="utf-8")
-        self.assertNotIn("frt_pool_rpc", bootstrap)
+        self.assertFalse((ROOT / "frt/bootstrap.py").exists())
         export_snap = (ROOT / "src/export_static_snapshots.py").read_text(encoding="utf-8")
         self.assertIn("hub-google/Foodradar-TW", export_snap)
         self.assertNotIn("hub-google/UberEat", export_snap)
-        version_script = (ROOT / "scripts/build_sqlite_site_version.py").read_text(encoding="utf-8")
-        self.assertIn("fafagoback.github.io/FoodRadar-TW/version.json", version_script)
-        self.assertNotIn("fafagoback.github.io/FoodRadar/version.json", version_script)
 
     def test_exact_reviewed_ue_coordinates(self):
         cfg = load(ROOT / "config.json")
@@ -92,78 +88,35 @@ class FRTOneSourceAcceptance(unittest.TestCase):
         ))
 
     def test_current_incremental_checkpoint_is_reusable_without_legacy_migration(self):
-        # DB16 publishes store packs and a versioned receipt, not the obsolete
-        # v4 compact checkpoint. Keep legacy digest rejection unchanged.
         import json
         sys.path.insert(0, str(ROOT / "src/fr_db"))
+        sys.path.insert(0, str(ROOT / "frt/sql-serving"))
         from hf_plan import read_current, select_batches
+        import state_recovery as recovery
         from unittest.mock import Mock
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            batch = "20261202011050"
-            pointer = {"batch": batch, "sha256": "a" * 64}
-            receipt = {"format": "frt-incremental-state-v1", "batch_id": batch,
-                       "batches": [batch], "db": pointer,
-                       "state": {"pack": {"sha256": "b" * 64},
-                                 "index": {"sha256": "c" * 64}}}
-            paths = {"State/current/receipt.json": root / "receipt.json",
-                     "DB/current.json": root / "pointer.json"}
-            paths["State/current/receipt.json"].write_text(json.dumps(receipt))
-            paths["DB/current.json"].write_text(json.dumps(pointer))
-            api = Mock()
-            api.file_exists.return_value = True
-            def download(repo, path, **kwargs):
-                self.assertEqual(repo, "hub-google/Foodradar-TW")
-                return str(paths[path])
-            with patch("hf_plan.hf_hub_download", side_effect=download), patch(
-                    "hf_plan.migrate_legacy", side_effect=AssertionError("Unexpected legacy migration")):
-                previous = read_current(api, "hub-google/Foodradar-TW", "fixture")
-                self.assertEqual(previous, receipt)
-                self.assertEqual(select_batches(["Raw/" + batch + "/manifest.json",
-                    "Raw/20261202103000/manifest.json"], previous), ["20261202103000"])
-                paths["DB/current.json"].write_text(json.dumps({**pointer, "sha256": "d" * 64}))
-                with self.assertRaisesRegex(ValueError, "do not match"):
-                    read_current(api, "hub-google/Foodradar-TW", "fixture")
-                paths["DB/current.json"].write_text(json.dumps(pointer))
-                paths["State/current/receipt.json"].write_text(json.dumps({**receipt, "format": "unknown"}))
-                with self.assertRaisesRegex(ValueError, "Invalid remote incremental provenance"):
-                    read_current(api, "hub-google/Foodradar-TW", "fixture")
-
-    def test_sql_serving_receipt_requires_matching_active_generation(self):
-        import io
-        import json
-        sys.path.insert(0, str(ROOT / "src/fr_db"))
-        from hf_plan import read_current
-        from unittest.mock import Mock
-        batch="20261205080000"
-        sha="a"*64
-        receipt={"format":"frt-incremental-state-v1","batch_id":batch,
-                 "batches":[batch],"db":{"backend":"supabase","sha256":sha},
-                 "state":{"pack":{"sha256":"b"*64},"index":{"sha256":"c"*64}}}
-        with tempfile.TemporaryDirectory() as tmp:
-            path=Path(tmp)/"receipt.json"
-            path.write_text(json.dumps(receipt))
-            api=Mock()
-            api.file_exists.return_value=True
-            def remote(pointer):
-                # The MAIN reader uses the authoritative two-DB route, not the
-                # legacy bare version response.
-                route={**pointer,"mode":"legacy","project_ref":"fanffwnhkxpfhttylntw",
-                    "generation":pointer["batch"]+"_"+pointer["sha256"][:16],
-                    "reader_format":"native-indexed-v2"}
-                return io.BytesIO(json.dumps(route).encode())
-            with patch("hf_plan.hf_hub_download",return_value=str(path)) as download, \
-                 patch("hf_plan.migrate_legacy",side_effect=AssertionError("must not rebuild history")), \
-                 patch("runpy.run_path",return_value={"PUBLISHABLE_KEY":"public-test"}), \
-                 patch("urllib.request.urlopen") as urlopen:
-                urlopen.return_value=remote({"batch":batch,"sha256":sha})
-                self.assertEqual(read_current(api,"hub-google/Foodradar-TW","fixture"),receipt)
-                self.assertEqual(download.call_args.args[1],"State/current/receipt.json")
-                for pointer in ({"batch":batch,"sha256":"d"*64},
-                                {"batch":"20261204080000","sha256":sha}):
-                    urlopen.return_value=remote(pointer)
-                    with self.assertRaisesRegex(ValueError,"do not match"):
-                        read_current(api,"hub-google/Foodradar-TW","fixture")
+        batch = "20261202011050"
+        receipt = {"format": "frt-incremental-state-v1", "batch_id": batch,
+                   "batches": [batch], "state": {
+                       key: {"path": f"State/versions/{batch}/{key}", "bytes": 1, "sha256": char * 64}
+                       for key, char in (("pack", "b"), ("index", "c"))}}
+        api = Mock()
+        api.file_exists.return_value = True
+        api.repo_info.return_value.sha = "fixture"
+        files = {recovery.STATE: receipt}
+        with patch.object(recovery, "read", side_effect=lambda api, repo, path, rev: files.get(path)), patch(
+                "hf_plan.migrate_legacy", side_effect=AssertionError("Unexpected legacy migration")):
+            previous = read_current(api, "fixture", "fixture")
+            self.assertEqual(previous, receipt)
+            self.assertEqual(select_batches(["Raw/" + batch + "/manifest.json",
+                "Raw/20261202103000/manifest.json"], previous), ["20261202103000"])
+            files[recovery.COMPUTED] = {**receipt, "state": {**receipt["state"],
+                "index": {**receipt["state"]["index"], "sha256": "d" * 64}}}
+            with self.assertRaisesRegex(ValueError, "differ for the same batch"):
+                read_current(api, "fixture", "fixture")
+            del files[recovery.COMPUTED]
+            files[recovery.STATE] = {**receipt, "format": "unknown"}
+            with self.assertRaisesRegex(ValueError, "Invalid historical State receipt"):
+                read_current(api, "fixture", "fixture")
 
     def test_15_way_concurrent_ue_scan_merges_into_genuine_fr_format(self):
         cfg = load(ROOT / "config.json")

@@ -8,3 +8,9 @@ web/data.json
 audit-results/
 action-reports/
 test-results/
+
+node_modules/
+dist-web-stage/
+dist-cf/
+dist-gh/
+dist-data/

@@ -1,6 +1,6 @@
 """FRT-only regression checks for the immutable nationwide Feed merge.
 
-Run after frt/bootstrap.py has provided the pinned FR core.
+Uses the tracked FRT runtime.
 The fixture is synthetic; it never accesses UE, Supabase, HF or GitHub.
 """
 import hashlib
@@ -11,7 +11,9 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from frt import national_discovery as adapter
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+import national_discovery as adapter
 
 
 class NationalMergeIOTests(unittest.TestCase):

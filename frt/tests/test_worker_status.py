@@ -13,8 +13,7 @@ MARKER = "動態工作機（失敗時自動替補）"
 class WorkerStatusTests(unittest.TestCase):
     def test_central_sees_native_failures_before_and_after_retry(self):
         source = ROOT / "src/runner_pool/service.py"
-        if not source.exists():
-            self.skipTest("Run frt/bootstrap.py before testing the pinned core")
+        self.assertTrue(source.is_file())
         self.assertIsNotNone(shutil.which("jq"), "jq is required for the real Jobs API filter")
         fn = next(n for n in ast.parse(source.read_text()).body
                   if isinstance(n, ast.FunctionDef) and n.name == "replacement_jobs")
@@ -45,8 +44,7 @@ class WorkerStatusTests(unittest.TestCase):
     def test_core_success_requires_durable_worker_completion(self):
         crawl = ROOT / "src/live_crawl_worker.py"
         db = ROOT / "src/fr_db/live_db_worker.py"
-        if not crawl.exists() or not db.exists():
-            self.skipTest("Run frt/bootstrap.py before testing the pinned core")
+        self.assertTrue(crawl.is_file() and db.is_file())
         self.assertIn('raise RuntimeError("Artifact upload not durable")', crawl.read_text())
         self.assertIn("queue._rpc_client.complete_worker()", crawl.read_text())
         self.assertIn('raise RuntimeError("DB Artifact upload not durable")', db.read_text())

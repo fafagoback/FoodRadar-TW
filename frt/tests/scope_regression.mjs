@@ -41,7 +41,7 @@ try{
   fs.writeFileSync(path.join(tmp,'config.json'),JSON.stringify({scan_points_csv:'data/seeds/missing.csv'}));
   assert.throws(()=>loadFRTSeed(tmp),/Missing FRT scan point CSV/);
 }finally{fs.rmSync(tmp,{recursive:true,force:true});}
-if(config.discovery_points)assert.deepEqual(preflightFRTSeed(),real);
+assert.deepEqual(preflightFRTSeed(),real);
 assert(real.length>0);
 assert.deepEqual(real,buildFRTTriangles([...actual].reverse(),seeds,distance));
 assert(real.every(t=>new Set(t.slice(0,3).map(id=>seeds.get(id).region)).size===1));

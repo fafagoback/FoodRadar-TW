@@ -5,7 +5,7 @@ import {
   expandDiscountGroup,
   packedHistory,
   __getCacheStats,
-} from '../cf-static/static-catalog-client.js';
+} from '../../web/frt-static-client.js';
 
 const NOW_ISO = '2026-12-21T12:00:00+08:00';
 const NOW_MS = Date.parse(NOW_ISO);

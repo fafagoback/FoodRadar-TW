@@ -3,7 +3,7 @@ import {
   parseDealDayKey,
   normalizeSortRules,
   compareProductByRules,
-} from '../cf-static/static-catalog-client.js';
+} from '../../web/frt-static-client.js';
 
 // 1. Day-level Taiwan date parsing across formats
 assert.equal(parseDealDayKey(''), null);

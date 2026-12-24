@@ -1,7 +1,7 @@
 /* CI integration: official PostHog SDK in a DOM emulator; all HTTP blocked. No browser, no real analytics events. */
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {JSDOM,VirtualConsole}=require('jsdom'),esbuild=require('esbuild');
-const ROOT=path.join(__dirname,'..');
+const ROOT=path.join(__dirname,'..','..','web');
 (async()=>{
  const dom=new JSDOM('<!doctype html><html><head></head><body></body></html>',{url:'https://discount.monsterport.com/',referrer:'https://example.com/?private=do_not_send',runScripts:'outside-only',virtualConsole:new VirtualConsole()});
  const w=dom.window,requests=[];
@@ -23,8 +23,8 @@ const ROOT=path.join(__dirname,'..');
  const ph=w.__actualPostHog;assert.ok(ph&&typeof ph.capture==='function');
  const original=ph.capture.bind(ph),events=[];
  ph.capture=(...args)=>{const result=original(...args);events.push({name:args[0],result});return result;};
- w.eval(fs.readFileSync(path.join(ROOT,'analytics-schema.js'),'utf8'));
- let source=fs.readFileSync(path.join(ROOT,'analytics.js'),'utf8');
+ w.eval(fs.readFileSync(path.join(ROOT,'frt-analytics-schema.js'),'utf8'));
+ let source=fs.readFileSync(path.join(ROOT,'frt-analytics.js'),'utf8');
  source=source.replace("import('./frt-posthog-vendor.js')","Promise.resolve({default:window.__actualPostHog})").replace("import('./frt-vitals-vendor.js')","Promise.resolve({onCLS(){},onLCP(){},onINP(){}})");
  w.eval(source);
  await new Promise(r=>setTimeout(r,150));

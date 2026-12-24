@@ -76,8 +76,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 frt/schedule.py capacity
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
       - name: 驗證掃描點設定及三角網格（爬取前）
         run: node frt/sql-serving/seed_mesh.mjs
       - name: 預先準備爬蟲及 Artifact 共用套件包
@@ -131,8 +129,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -176,8 +172,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: 使用唯一 FR 核心程式
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -289,8 +283,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -367,8 +359,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -412,8 +402,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -490,8 +478,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -535,8 +521,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -613,8 +597,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -658,8 +640,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -747,8 +727,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -915,8 +893,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 預先準備爬蟲及 Artifact 共用套件包
         uses: ./.github/actions/fr-runtime
         with:
@@ -1049,8 +1025,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1092,8 +1066,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1200,8 +1172,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1282,8 +1252,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1337,8 +1305,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1419,8 +1385,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1474,8 +1438,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 使用已安裝的共用執行環境
         uses: ./.github/actions/fr-runtime
         with:
@@ -1559,7 +1521,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 frt/bootstrap.py
       - uses: ./.github/actions/fr-runtime
         with:
           profile: db
@@ -1616,8 +1577,6 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 取得固定版本 FR 核心
-        run: python3 frt/bootstrap.py
       - name: 驗證掃描點設定及三角網格（DB16 合併前）
         run: node frt/sql-serving/seed_mesh.mjs
       - name: 準備 Python 執行環境

@@ -30,30 +30,16 @@ def _run(*args, cwd=None, timeout=600, retries=1):
 
 
 def run_projection(native_dir: Path, proj_dir: Path) -> None:
-    sha = CFG["fr_reader_sha"]
-    if not re.fullmatch(r"[a-f0-9]{40}", sha):
-        raise ValueError("Unpinned FR reader SHA")
+    core = ROOT / "frt/sql-serving/reader-core"
     proj_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="frt-proj-core-") as tmp:
-        core = Path(tmp) / "core"
-        _run("git", "init", "-q", str(core), timeout=60)
-        _run("git", "-C", str(core), "fetch", "-q", "--depth=1", "https://github.com/fafagoback/FoodRadar.git", sha, timeout=180, retries=3)
-        _run("git", "-C", str(core), "checkout", "-q", "--detach", "FETCH_HEAD", timeout=60)
-        if subprocess.check_output(["git", "-C", str(core), "rev-parse", "HEAD"], text=True, timeout=30).strip() != sha:
-            raise ValueError("FR reader SHA mismatch")
-        (core / "package.json").write_text('{"type":"module","private":true}', encoding="utf-8")
-        _run(shutil.which("npm") or "npm", "install", "--no-save", "--ignore-scripts", "fzstd@0.1.1", "@msgpack/msgpack@3.1.3", cwd=core, timeout=180, retries=3)
-        (core / "web/vendor").mkdir(exist_ok=True)
-        (core / "web/vendor/catalog-codecs.mjs").write_text(
-            'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n',
-            encoding="utf-8",
-        )
-        _run(
-            "node", "--max-old-space-size=4096",
-            str(ROOT / "frt/sql-serving/project.mjs"),
-            str(native_dir), str(core), str(proj_dir), "--static-only",
-            timeout=1800,
-        )
+    # Verified exact local modules; dependency install needs only package registry.
+    _run(shutil.which("npm") or "npm", "ci", "--ignore-scripts", cwd=core, timeout=180, retries=3)
+    _run(
+        "node", "--max-old-space-size=4096",
+        str(ROOT / "frt/sql-serving/project.mjs"),
+        str(native_dir), str(core), str(proj_dir), "--static-only",
+        timeout=1800,
+    )
 
 
 def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> None:
@@ -61,8 +47,6 @@ def release(verified: Path, plan: dict, directory: Path, shards_out: Path) -> No
         raise FileNotFoundError(verified)
     if directory.exists() and any(directory.iterdir()):
         raise ValueError("Release directory already used")
-    if not re.fullmatch(r"[a-f0-9]{40}", CFG.get("fr_reader_sha", "")):
-        raise ValueError("Unpinned FR reader SHA")
     roster = verified_delivery(plan)
     directory.mkdir(parents=True, exist_ok=True)
     if shards_out.exists():

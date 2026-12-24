@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "frt")]
-from workload import Ledger, select, unpack, summary
+from frt_workload import Ledger, select, unpack, summary
 from discovery_evidence import read_manifest
 
 

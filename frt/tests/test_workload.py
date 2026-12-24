@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT/"src"), str(ROOT/"frt")]
-from workload import Ledger, INDEX, freeze, select, observe, pack, unpack, slot, TW, datetime
+from frt_workload import Ledger, INDEX, freeze, select, observe, pack, unpack, slot, TW, datetime
 from discovery_evidence import scheduled_ids
 
 CFG = json.loads((ROOT/"config.json").read_bytes())
@@ -115,7 +115,7 @@ class WorkloadTests(unittest.TestCase):
             plan = dict(day="2026-12-16", slot="morning", started_at="2026-12-16T06:00:00+08:00")
             am,_ = ledger.prepare(plan,discovered)
             captured=[dict(store_uuid="b",success=True,catalog_complete=True,crawl_elapsed_ms=T+1)]
-            with patch("workload.export"):
+            with patch("frt_workload.export"):
                 ledger.finish(am,discovered,captured,"20261216063000")
                 first=ledger.read(INDEX).read_bytes()
                 ledger.finish(am,discovered,captured,"20261216063000")
