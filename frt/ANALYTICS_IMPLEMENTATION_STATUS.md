@@ -27,7 +27,16 @@
 
 - [GA4 修正版純前端雙站部署](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51527158080) 成功，兩站首頁及 About 實測皆為 web-54758090f93d45a0e1c5。以實際部署的 adapter 重跑隔離測試，再次攔截 page_view 與 outbound_clicked，未送達供應商。正式收集與 Replay 維持關閉。
 
+## 續驗結果
+
+- [純前端雙站部署](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51528754681) 與 [SDK CI](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51528754476) 成功。雙站首頁及 About 實測為 web-ae1312d695d82185f8fe。資料分片與清理均跳過。新版在實際 Google tag 的隔離測試中只出現一筆手動 page_view 與一筆測試 outbound_clicked，已排除先前重複的自動 page_view。鏡像站主機閘門、退出保存與正式站關閉狀態均複核通過。
+- 在正式站公開 About 頁用隔離瀏覽器載入官方 PostHog SDK，僅允許發送一筆合成 outbound_clicked。PostHog US ingestion 回 HTTP 200，專案 838931 的 HogQL 讀回 product=frt、destination_type=outbound_order、environment=acceptance、internal_test=true 各一筆，以相同驗收 ID 加上 production 條件為零筆。fixture ID 為 frt_acceptance_0159c2455994422b9b2ff49a58521444。既有 20 個 native 與 13 個 canonical 重建定義均只採用 production。此筆屬合成驗收，無正式使用者事件。
+- 以 Chrome 隔離模式操作公開首頁，成功定位與拒絕定位均各觸發一筆開始和一筆終態，拒絕原因為 permission_denied。成功情境觸發資料載入、四組查詢配對、一筆 value_reached、曝光、活躍時間、標頭操作及安全控制項互動。兩筆合成 Email 查詢在事件內均為 [redacted_pii]，封包沒有原位置或測試錯誤字串。此測試的事件全部在本地攔截。
+- GA4 設定工作流程先前讀回事件保留期為 2 個月。PostHog 專案 API 讀回 Replay 保留設定為 30 天且關閉，免費方案產品資料保留依官方方案為 1 年。80% 和 100% 用量告警仍缺啟用及送達證據。
+
 ## 待正式收集驗收
 - 兩家公開識別碼已由 GitHub CLI 設定。完成正式驗收後才能開啟 ANALYTICS_ENABLED 與 ANALYTICS_PRIVACY_VERIFIED。正式發版僅使用 source_run_id 留空的純前端部署。
 - Replay/原生 autocapture 尚未通過真實錄影隱私與免費用量驗收，保持 fail-closed。會員合併未有正式登入功能，尚無正式場景驗收；實驗未有正式假設，不發假曝光或結果。
 - 真實 GA4 network payload、實際 UI 各埋點、資料正式送達及報表數值仍須實測；無瀏覽器的本次工作僅能以隔離 SDK、DOM fixture 與 API 驗證。這不等於已收集正式使用者行為。
+
+- GA4 公開 Admin API 沒有一般 property 的 Developer Traffic Data Filter 設定或讀回介面。目前沒有證據顯示 G-VE6GV2970Z 所屬 property 已套用 Active 的 Developer Traffic Exclude filter。需由該 GA4 property 的 Editor 在 [GA4 管理介面](https://analytics.google.com/analytics/web/) 選取含此 stream 的 property，在 Data collection and modification → Data filters 確認現有 Developer Traffic filter 是 Exclude 且 Active。若已存在只需回報其狀態。此前 GA4 合成測試一律攔截，正式收集保持關閉。[Google Developer Traffic 說明](https://support.google.com/analytics/answer/13296662)
