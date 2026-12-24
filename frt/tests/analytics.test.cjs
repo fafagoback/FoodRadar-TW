@@ -82,6 +82,9 @@ test('actual GA adapter projects only low-cardinality fields',async()=>{
  const r=runtime({debug:false,ga4_id:'G-TEST123'},'discount.monsterport.com');
  r.scheduled.forEach(fn=>fn());await new Promise(resolve=>setImmediate(resolve));
  r.api.track('deal_clicked',{public_store_id:'private_id',public_item_id:'private_id',query_id:'private_query',action_name:'outbound_order',discount_band:'50_plus'});
+ const commands=r.ctx.dataLayer;
+ const globalPageViewSetting=commands.findIndex(x=>x[0]==='set'&&x[1].send_page_view===false);
+ assert.ok(globalPageViewSetting>=0 && globalPageViewSetting<commands.findIndex(x=>x[0]==='js'));
  const call=r.ctx.dataLayer.find(x=>x[0]==='event'&&x[1]==='deal_clicked');
  assert.ok(call);assert.equal(Object.prototype.toString.call(call),'[object Arguments]');assert.equal(call[2].action_name,'outbound_order');assert.equal(call[2].public_store_id,undefined);
  assert.ok(!JSON.stringify(r.ctx.dataLayer).includes('private'));

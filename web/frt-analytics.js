@@ -99,6 +99,7 @@
     if(/^G-[A-Z0-9]+$/.test(c.ga4_id||'')){
       window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments)}
       gtag('consent','default',{ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied',analytics_storage:'granted'});
+      gtag('set',{send_page_view:false});
       gtag('js',new Date());gtag('config',c.ga4_id,{send_page_view:false,allow_google_signals:false,allow_ad_personalization_signals:false,page_location:location.origin+safePath(),page_referrer:safeReferrer()});
       provider.ga4=e=>{if(!permitted())return;const p=Object.fromEntries(Object.entries(e.properties).filter(([k])=>gaFields.has(k)));gtag('event',e.event_name,{...p,product:'frt',send_to:c.ga4_id,page_location:location.origin+safePath(),page_referrer:safeReferrer()})};
       provider.page=panel=>permitted()&&gtag('event','page_view',{page_location:location.origin+safePath(),page_referrer:safeReferrer(),page_title:'省錢怪獸 '+panel,send_to:c.ga4_id,product:'frt',panel,source_category:session.source});
