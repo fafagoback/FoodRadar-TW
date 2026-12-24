@@ -22,6 +22,9 @@
 - 修正超長或疑似個資的搜尋詞直接遮蔽，避免進入詞彙比對。Node 回歸測試 18 項通過。
 - 核心報表既有 PostHog 定義以 production 環境篩選。現行 wrapper 尚無正式站合成事件的隔離路徑，GA4 亦尚缺測試流量排除證據。正式收集、供應商送達、實際 UI 事件矩陣、Replay 遮蔽與實際用量仍待驗收。此輪未送出任何正式或合成事件。
 
+- [首次純前端雙站部署](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51526630474) 成功，資料分片與清理 job 均跳過。兩站的首頁及 About 回應 200，版本均為 web-37a8dd699b0d6a87d39c，兩家識別碼存在且收集與 Replay 關閉。
+- Chrome 隔離測試發現 GA4 SDK 忽略以普通陣列加入 dataLayer 的命令，已改用標準 gtag Arguments 格式並納入回歸測試。以正式 About 頁、隔離覆寫設定與修正版 adapter 重測，實際 Google tag 產生 page_view 及 outbound_clicked HTTP 請求，確認 destination_type 存在且商品 ID 與測試關鍵字未外送。攔截所有分析請求，同時確認鏡像站拒收、退出持續有效及頁面無執行錯誤。供應商入庫仍待驗。
+
 ## 待正式部署與驗收
 - 兩家公開識別碼已由 GitHub CLI 設定。完成正式驗收後才能開啟 ANALYTICS_ENABLED 與 ANALYTICS_PRIVACY_VERIFIED。正式發版僅使用 source_run_id 留空的純前端部署。
 - Replay/原生 autocapture 尚未通過真實錄影隱私與免費用量驗收，保持 fail-closed。會員合併未有正式登入功能，尚無正式場景驗收；實驗未有正式假設，不發假曝光或結果。
