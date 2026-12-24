@@ -51,10 +51,17 @@ collect_evidence() {
     set +e
     for dir in "$ROOT"/golden-* "$ROOT"/bench-*; do
         [[ -d "$dir" ]] || continue
-        while IFS= read -r -d '' file; do
+        # Never match absolute "*/work/*": GitHub itself runs beneath /home/runner/work.
+        # Whitelist only the small evidence at a known position, not scratch or public outputs.
+        for file in "$dir"/benchmark.json "$dir"/golden.json "$dir"/sha256.json "$dir"/*.log "$dir"/*/log.txt; do
+            [[ -f "$file" ]] || continue
             install -D -m 0644 "$file" "$EVIDENCE/${file#"$ROOT"/}" || rc=1
-        done < <(find "$dir" -type f \( -name benchmark.json -o -name golden.json -o -name sha256.json -o -name log.txt -o -name '*.log' \) \
-            -not -path '*/out/*' -not -path '*/scratch/*' -not -path '*/work/*' -print0)
+        done
+    done
+    for profile in rich mid large; do
+        test -s "$EVIDENCE/bench-$profile/benchmark.json" || rc=1
+        test -s "$EVIDENCE/golden-$profile-cold/sha256.json" || rc=1
+        test -s "$EVIDENCE/bench-$profile/rust-0/log.txt" || rc=1
     done
     printf 'suite_exit=%s\n' "$rc" | tee -a "$EVIDENCE/step-outcomes.txt"
     {
