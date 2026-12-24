@@ -42,4 +42,11 @@
 - Replay/原生 autocapture 尚未通過真實錄影隱私與免費用量驗收，保持 fail-closed。會員合併未有正式登入功能，尚無正式場景驗收；實驗未有正式假設，不發假曝光或結果。
 - 真實 GA4 network payload、實際 UI 各埋點、資料正式送達及報表數值仍須實測；無瀏覽器的本次工作僅能以隔離 SDK、DOM fixture 與 API 驗證。這不等於已收集正式使用者行為。
 
-- GA4 公開 Admin API 沒有一般 property 的 Developer Traffic Data Filter 設定或讀回介面。目前沒有證據顯示 G-VE6GV2970Z 所屬 property 已套用 Active 的 Developer Traffic Exclude filter。需由該 GA4 property 的 Editor 在 [GA4 管理介面](https://analytics.google.com/analytics/web/) 選取含此 stream 的 property，在 Data collection and modification → Data filters 確認現有 Developer Traffic filter 是 Exclude 且 Active。若已存在只需回報其狀態。此前 GA4 合成測試一律攔截，正式收集保持關閉。[Google Developer Traffic 說明](https://support.google.com/analytics/answer/13296662)
+- GA4 公開 Admin API 沒有一般 property 的 Developer Traffic Data Filter 設定或讀回介面。G-VE6GV2970Z 所屬 property 的 Developer Traffic Exclude filter 狀態未經確認，GA4 合成測試仍須攔截或使用獨立測試環境。[Google Developer Traffic 說明](https://support.google.com/analytics/answer/13296662)
+
+## 核心正式收集上線
+
+- 2026-12-24 已依上線指示開啟核心正式收集。[純前端雙站部署](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51544664740) 與 [SDK 驗收](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51544837472) 均通過。雙站版本為 `web-f3b88ebbc70d79a5ad1d`，只允許 `https://discount.monsterport.com` 收集。資料分片與清理略過。
+- GA4 正式上線驗收改為透過 Data API 讀取已確認 FRT stream 的 Realtime 事件彙總，這次不送 GA4 合成事件，也不調整 property 層級的 Developer Traffic filter。該 filter 狀態仍待確認，合成測試仍須攔截或使用獨立測試環境。
+- [GA4 Realtime 正式驗收](https://github.com/lab-google/MonsterPort/actions/runs/51544946764) 已讀取 1 筆 `page_view`。PostHog 另以 Node.js 載入正式站同版設定、wrapper 和 SDK，攔截並確認 `visitor_first_observed`、`session_started`、`section_viewed` 已進入送出批次，且沒有把診斷流量送到正式報表。
+- PostHog 免費方案已透過帳務 API 確認。依供應商文件，免費額度達 80%／100% 時通知組織擁有者，實際通知送達須待達門檻。Replay、原生捕捉、熱點與實驗維持關閉。
