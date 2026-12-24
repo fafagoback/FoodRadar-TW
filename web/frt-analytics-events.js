@@ -91,8 +91,8 @@
   if(id==='frt-geolocate'&&target.dataset.externalBrowser==='true')t('external_browser_clicked',{browser_context:/Line\//i.test(navigator.userAgent)?'line':'in_app',action_name:'open_external'});
   if(card)setTimeout(()=>{updatePanel();t('filter_applied',{filter_type:'summary_card',filter_value:panel(),active_filters:filters()})},0);
   if(target.matches('.nav-tab'))setTimeout(updatePanel,0);
-  if(target.matches('[data-frt-discount-sort],[data-frt-global-sort]'))setTimeout(()=>t('filter_applied',{filter_type:'sort_toggle',active_filters:filters()}),0);
-  if(id==='frt-compact-clear')setTimeout(()=>t('filter_applied',{filter_type:'sort_clear',active_filters:filters()}),0);
+  if(target.matches('[data-frt-discount-sort],[data-frt-table-sort],[data-frt-global-sort]'))setTimeout(()=>t('filter_applied',{filter_type:'sort_toggle',active_filters:filters()}),0);
+  if(target.matches('.frt-compact-clear,.frt-clear-btn'))setTimeout(()=>t('filter_applied',{filter_type:'sort_clear',active_filters:filters()}),0);
   if(id==='frt-compact-toggle'||target.matches('.frt-filter-toggle'))setTimeout(()=>t('filter_panel_toggled',{expanded:target.getAttribute('aria-expanded')==='true'}),0);
   if(target.matches('.frt-group-extra'))setTimeout(()=>t('deal_group_expanded',{expanded:target.getAttribute('aria-expanded')==='true'}),0);
   if(safeControls.has(id)){

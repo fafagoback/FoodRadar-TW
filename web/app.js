@@ -621,7 +621,7 @@ async function copyListTable(gridId) {
     ? Array.from(body.rows).filter(row=>row.cells.length===header.cells.length) : [];
   if (!rows.length) {window.analytics?.track('table_copied',{row_count:0,success:false,error_reason:'empty'});showToast('沒有可複製的資料','請先完成搜尋。','info',2000);return;}
   const clean = v=>String(v??'').replace(/[\t\r\n]+/g,' ').trim();
-  const cells = row=>Array.from(row.cells).slice(0,-1).map(cell=>clean(cell.dataset.frtCopyText ?? cell.innerText)).join('\t');
+  const cells = row=>Array.from(row.cells).slice(0,-1).map(cell=>clean(cell.dataset.frtCopyText ?? (cell.tagName==='TH' ? cell.querySelector('[data-frt-table-sort] .frt-sort-label')?.textContent ?? cell.innerText : cell.innerText))).join('\t');
   const tsv = [cells(header), ...rows.map(cells)].join('\n');
   try {await navigator.clipboard.writeText(tsv);window.analytics?.track('table_copied',{row_count:rows.length,success:true});showToast('已複製','本頁 '+rows.length+' 筆可貼到 Excel。','check-circle',2500);}
   catch (_) {window.analytics?.track('table_copied',{row_count:rows.length,success:false,error_reason:'clipboard_failed'});showToast('無法自動複製','請直接選取表格內容複製。','alert-triangle',3500);}
@@ -951,14 +951,15 @@ function renderGlobalProducts() {
  // -----------------------------------------------------------------------------
 // 7. 事件監聽與排序控制器綁定
 // -----------------------------------------------------------------------------
-function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) {
-  const STORAGE_KEY='frt_discount_sort_v1';
-  const buttons=Array.from(root.querySelectorAll('#tab-discounts [data-frt-discount-sort]'));
-  const validKeys=new Set(buttons.map(b=>b.dataset.frtDiscountSort));
-  const labelMap=new Map(buttons.map(b=>[b.dataset.frtDiscountSort, b.querySelector('.frt-sort-label')?.textContent||'']));
-  const multiToggle=root.getElementById('frt-multi-toggle');
-  const clearBtn=root.getElementById('frt-multi-clear');
-  const readoutEl=root.getElementById('frt-multi-readout');
+function bindTableHeaderSort(reload, {tabId, filter, defaultSort, prefix, storageKey}, state=APP_STATE.filters, root=document) {
+  const STORAGE_KEY=storageKey;
+  const buttons=Array.from(root.querySelectorAll(`#${tabId} [data-frt-discount-sort], #${tabId} [data-frt-table-sort]`));
+  const keyOf=b=>b.dataset.frtTableSort || b.dataset.frtDiscountSort;
+  const validKeys=new Set(buttons.map(b=>keyOf(b)));
+  const labelMap=new Map(buttons.map(b=>[keyOf(b), b.querySelector('.frt-sort-label')?.textContent||'']));
+  const multiToggle=root.getElementById(prefix+'-multi-toggle');
+  const clearBtn=root.getElementById(prefix+'-multi-clear');
+  const readoutEl=root.getElementById(prefix+'-multi-readout');
   const listeners=new Set();
 
   function parseRuleString(raw){
@@ -973,8 +974,8 @@ function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) 
     return out;
   }
 
-  let rules=parseRuleString(state.discountSort||'discount_desc');
-  if(!rules.length)rules=[{key:'discount', dir:'desc'}];
+  let rules=parseRuleString(state[filter]||defaultSort);
+  if(!rules.length)rules=parseRuleString(defaultSort);
   let multiMode=rules.length>1;
 
   try{
@@ -989,11 +990,11 @@ function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) 
   }catch(_){}
 
   function serialize(list){
-    return list.length?list.map(r=>r.key+'_'+r.dir).join(','):'discount_desc';
+    return list.length?list.map(r=>r.key+'_'+r.dir).join(','):defaultSort;
   }
 
   function persist(){
-    state.discountSort=serialize(rules);
+    state[filter]=serialize(rules);
     try{
       if(rules.length){
         window.localStorage?.setItem(STORAGE_KEY, JSON.stringify({rules, multiMode}));
@@ -1004,9 +1005,11 @@ function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) 
   }
 
   function sync(){
-    state.discountSort=serialize(rules);
+    state[filter]=serialize(rules);
+    const headings=new Set(buttons.map(b=>b.closest('th')));
+    for(const th of headings)th.removeAttribute('aria-sort');
     for(const button of buttons){
-      const key=button.dataset.frtDiscountSort;
+      const key=keyOf(button);
       const idx=rules.findIndex(r=>r.key===key);
       const active=idx>=0;
       const direction=active?rules[idx].dir:'desc';
@@ -1016,8 +1019,7 @@ function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) 
       const rankEl=button.querySelector('.frt-sort-rank');
       if(rankEl)rankEl.textContent=(active&&(multiMode||rules.length>1))?String(idx+1):'';
       const th=button.closest('th');
-      if(active)th.setAttribute('aria-sort',direction==='asc'?'ascending':'descending');
-      else th.removeAttribute('aria-sort');
+      if(active && idx===0)th.setAttribute('aria-sort',direction==='asc'?'ascending':'descending');
       const label=labelMap.get(key)||'';
       const dirText=direction==='asc'?'升冪':'降冪';
       const nextText=direction==='asc'?'降冪':'升冪';
@@ -1047,7 +1049,8 @@ function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) 
     return {
       rules: rules.map(r=>({...r})),
       multiMode,
-      columns: buttons.map(b=>({key:b.dataset.frtDiscountSort, label:labelMap.get(b.dataset.frtDiscountSort)||''})),
+      defaultSort,
+      columns: buttons.map(b=>({key:keyOf(b), label:labelMap.get(keyOf(b))||''})),
     };
   }
 
@@ -1062,7 +1065,7 @@ function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) 
 
   for(const button of buttons){
     button.addEventListener('click',()=>{
-      const key=button.dataset.frtDiscountSort;
+      const key=keyOf(button);
       const idx=rules.findIndex(r=>r.key===key);
       if(multiMode){
         if(idx>=0){
@@ -1089,7 +1092,7 @@ function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) 
       let shouldReload=false;
       if(!multiMode){
         if(rules.length>1){rules=[rules[0]]; shouldReload=true;}
-        else if(!rules.length){rules=[{key:'discount', dir:'desc'}]; shouldReload=true;}
+        else if(!rules.length){rules=parseRuleString(defaultSort); shouldReload=true;}
       }
       persist();
       sync();
@@ -1107,13 +1110,20 @@ function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) 
     });
   }
 
-  window.__FRT_DISCOUNT_SORT__={
+  const controller={
     getSnapshot,
     setRules(nextRules, nextMultiMode){applyAndReload(nextRules, nextMultiMode);},
     subscribe(fn){listeners.add(fn); fn(getSnapshot()); return ()=>listeners.delete(fn);},
   };
 
   sync();
+  return controller;
+}
+
+function bindDiscountHeaderSort(reload, state=APP_STATE.filters, root=document) {
+  const ctrl=bindTableHeaderSort(reload,{tabId:'tab-discounts',filter:'discountSort',defaultSort:'discount_desc',prefix:'frt',storageKey:'frt_discount_sort_v1'},state,root);
+  window.__FRT_DISCOUNT_SORT__=ctrl;
+  return ctrl;
 }
 
 function syncGlobalHeaderSort(state=APP_STATE.filters, root=document) {
@@ -1144,27 +1154,6 @@ function bindGlobalHeaderSort(reload, state=APP_STATE.filters, root=document) {
     });
   }
   syncGlobalHeaderSort(state,root);
-}
-
-function bindSortControl(prefix, filter, reload) {
-  const field = document.getElementById(prefix + '-sort-select');
-  const direction = document.getElementById(prefix + '-sort-direction');
-  if (!field || !direction) return;
-  const special = () => ['promo_first', 'promo_only'].includes(field.value);
-  const apply = () => {
-    const dir = direction.dataset.direction === 'desc' ? 'desc' : 'asc';
-    direction.disabled = special();
-    direction.classList.toggle('opacity-50', special());
-    direction.textContent = dir === 'asc' ? '↑ 正序' : '↓ 倒序';
-    APP_STATE.filters[filter] = special() ? field.value : field.value + '_' + dir;
-  };
-  field.addEventListener('change', () => { apply(); reload(1); });
-  direction.addEventListener('click', () => {
-    direction.dataset.direction = direction.dataset.direction === 'asc' ? 'desc' : 'asc';
-    apply();
-    reload(1);
-  });
-  apply();
 }
 
 function initEventListeners() {
@@ -1230,7 +1219,7 @@ function initEventListeners() {
     APP_STATE.filters.discountMinSavings = parseFloat(e.target.value);
     fetchDiscounts(1);
   });
-  bindDiscountHeaderSort(fetchDiscounts);
+  window.__FRT_TABLE_SORTS__ = { 'tab-discounts': bindDiscountHeaderSort(fetchDiscounts) };
   (() => {
     const el = document.getElementById('discount-search-input');
     if (!el) return;
@@ -1275,7 +1264,7 @@ function initEventListeners() {
     APP_STATE.filters.storeCity = e.target.value;
     fetchNewStores(1);
   });
-  bindSortControl('store', 'storeSort', fetchNewStores);
+  window.__FRT_TABLE_SORTS__['tab-stores']=bindTableHeaderSort(fetchNewStores,{tabId:'tab-stores',filter:'storeSort',defaultSort:'new_desc',prefix:'frt-store',storageKey:'frt_store_sort_v1'});
   document.getElementById('store-scope-select')?.addEventListener('change', e => {
     APP_STATE.filters.storeScope = e.target.value;
     document.getElementById('new-stores-grid').innerHTML = '';
@@ -1291,7 +1280,7 @@ function initEventListeners() {
       fetchNewProducts(1);
     });
   }
-  bindSortControl('product', 'productSort', fetchNewProducts);
+  window.__FRT_TABLE_SORTS__['tab-products']=bindTableHeaderSort(fetchNewProducts,{tabId:'tab-products',filter:'productSort',defaultSort:'new_desc',prefix:'frt-product',storageKey:'frt_product_sort_v1'});
   (() => {
     const el = document.getElementById('product-search-input');
     if (!el) return;
@@ -1336,7 +1325,9 @@ function initEventListeners() {
     APP_STATE.filters.promoType = e.target.value;
     fetchPromotions(1);
   });
-  bindSortControl('promo', 'promoSort', fetchPromotions);
+  window.__FRT_TABLE_SORTS__['tab-promos']=bindTableHeaderSort(fetchPromotions,{tabId:'tab-promos',filter:'promoSort',defaultSort:'price_asc',prefix:'frt-promo',storageKey:'frt_promo_sort_v1'});
+
+  window.dispatchEvent(new Event('frt-table-sorts-ready'));
 
   // Tab 5 filters
   const globalInput = document.getElementById('global-search-input');

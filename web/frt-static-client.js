@@ -597,7 +597,7 @@ export async function searchStoresPage(opts = {}) {
   const newOnly = opts.newOnly !== false;
   const city = String(opts.city || "");
   const words = normText(opts.keyword || "").split(/\s+/).filter(Boolean);
-  const sort = opts.sort || "rating_desc";
+  const sortRules = normalizeSortRules(opts.sort, "rating_desc");
   const page = Math.max(1, Number(opts.page) || 1);
   const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 50));
 
@@ -609,31 +609,7 @@ export async function searchStoresPage(opts = {}) {
     return true;
   });
 
-  filtered.sort((A, B) => {
-    const a = A.st, b = B.st;
-    let d = 0;
-    if (sort === "name_asc" || sort === "store_name_asc") d = a[9] - b[9];
-    else if (sort === "store_name_desc") d = b[9] - a[9];
-    else if (sort === "new_asc") d = String(tok(m, "ts", a[19]) || "").localeCompare(String(tok(m, "ts", b[19]) || ""));
-    else if (sort === "new_desc") d = String(tok(m, "ts", b[19]) || "").localeCompare(String(tok(m, "ts", a[19]) || ""));
-    else if (sort === "items_asc") d = a[21] - b[21];
-    else if (sort === "items_desc") d = b[21] - a[21];
-    else if (sort === "reviews_asc") d = a[8] - b[8];
-    else if (sort === "reviews_desc") d = b[8] - a[8];
-    else if (sort === "rating_asc") {
-      if (a[7] == null && b[7] == null) d = b[8] - a[8];
-      else if (a[7] == null) d = 1;
-      else if (b[7] == null) d = -1;
-      else d = a[7] - b[7] || (b[8] - a[8]);
-    }
-    else if (sort === "rating_desc") {
-      if (a[7] == null && b[7] == null) d = b[8] - a[8];
-      else if (a[7] == null) d = 1;
-      else if (b[7] == null) d = -1;
-      else d = b[7] - a[7] || (b[8] - a[8]);
-    }
-    return d || (a[0] - b[0]);
-  });
+  filtered.sort((A, B) => compareStoreByRules(A.st, B.st, sortRules, m));
 
   const start = (page - 1) * pageSize;
   const rows = filtered.slice(start, start + pageSize).map(({ st, outside, dist }) => ({
@@ -705,7 +681,23 @@ function cmpNull(a, b, desc) {
   return desc ? b - a : a - b;
 }
 
+export function compareStoreByRules(a, b, rules, m) {
+  for (const rule of rules) {
+    let d = 0;
+    if (rule === "name_asc" || rule === "store_name_asc") d = a[9] - b[9];
+    else if (rule === "store_name_desc") d = b[9] - a[9];
+    else if (rule === "new_asc" || rule === "new_desc") d = cmpNull(parseTimestampMs(tok(m, "ts", a[19])), parseTimestampMs(tok(m, "ts", b[19])), rule.endsWith("_desc"));
+    else if (rule === "items_asc" || rule === "items_desc") d = cmpNull(a[21], b[21], rule.endsWith("_desc"));
+    else if (rule === "reviews_asc" || rule === "reviews_desc") d = cmpNull(a[8], b[8], rule.endsWith("_desc"));
+    else if (rule === "rating_asc" || rule === "rating_desc") d = cmpNull(a[7], b[7], rule.endsWith("_desc"));
+    if (d) return d;
+  }
+  return (rules.length === 1 && rules[0].startsWith("rating_") ? (b[8] || 0) - (a[8] || 0) : 0) || a[0] - b[0];
+}
+
 export function compareProductSortRule(a, b, sort) {
+  if (sort === "store_first_asc" || sort === "store_first_desc") return cmpNull(a.storeFirstSort, b.storeFirstSort, sort.endsWith("_desc"));
+  if (sort === "menu_price_asc" || sort === "menu_price_desc") return cmpNull(a.menuPrice, b.menuPrice, sort.endsWith("_desc"));
   if (sort === "price_asc") return cmpNull(a.unit, b.unit, false);
   if (sort === "price_desc") return cmpNull(a.unit, b.unit, true);
   if (sort === "discount_asc") return cmpNull(a.discountSort, b.discountSort, false);
@@ -839,7 +831,9 @@ async function runProductSearch(opts = {}) {
             dealStartedDay = parseDealDayKey(dealStartedStr);
           }
         }
-        candidates.push({ st, cell, it, outside, dist, unit, discountSort, dateSort, dealStartedMs, dealStartedDay, pr });
+        const storeFirstSort = kind === "newProducts" ? parseTimestampMs(tok(m, "ts", it[33]) || tok(m, "ts", st[19])) : null;
+        const menuPrice = kind === "promos" ? (it[12] || it[11] || null) : null;
+        candidates.push({ st, cell, it, outside, dist, unit, discountSort, dateSort, dealStartedMs, dealStartedDay, pr, storeFirstSort, menuPrice });
       }
     }
 

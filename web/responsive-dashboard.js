@@ -1,12 +1,13 @@
 (() => {
-  const summaryValue = document.getElementById('frt-compact-summary-value');
-  const toggleBtn = document.getElementById('frt-compact-toggle');
-  const panel = document.getElementById('frt-compact-panel');
-  const rowsContainer = document.getElementById('frt-compact-rows');
-  const addBtn = document.getElementById('frt-compact-add');
-  const clearBtn = document.getElementById('frt-compact-clear');
-  const doneBtn = document.getElementById('frt-compact-done');
-  const presetBtns = [...document.querySelectorAll('#frt-compact-panel [data-frt-preset]')];
+  function bindCompactSort(prefix, ctrl) {
+  const summaryValue = document.getElementById(prefix+'-compact-summary-value');
+  const toggleBtn = document.getElementById(prefix+'-compact-toggle');
+  const panel = document.getElementById(prefix+'-compact-panel');
+  const rowsContainer = document.getElementById(prefix+'-compact-rows');
+  const addBtn = document.getElementById(prefix+'-compact-add');
+  const clearBtn = document.getElementById(prefix+'-compact-clear');
+  const doneBtn = document.getElementById(prefix+'-compact-done');
+  const presetBtns = [...document.querySelectorAll(`#${prefix}-compact-panel [data-frt-preset]`)];
   if (!summaryValue || !toggleBtn || !panel || !rowsContainer) return;
 
   let panelOpen = false;
@@ -28,7 +29,8 @@
       const rules = snap.rules;
 
       if (!rules.length) {
-        summaryValue.textContent = '已清除（預設降幅 ↓）';
+        const match = snap.defaultSort.match(/^(.+)_(asc|desc)$/);
+        summaryValue.textContent = match ? `已清除（預設${labelOf(match[1])} ${match[2] === 'asc' ? '↑' : '↓'}）` : '已清除排序';
       } else {
         summaryValue.textContent = rules
           .map(r => `${labelOf(r.key)} ${r.dir === 'asc' ? '↑' : '↓'}`)
@@ -143,16 +145,17 @@
     ctrl.subscribe(render);
   }
 
+  initWithController(ctrl);
+  }
   function boot() {
-    if (window.__FRT_DISCOUNT_SORT__) {
-      initWithController(window.__FRT_DISCOUNT_SORT__);
-    } else {
-      window.addEventListener('DOMContentLoaded', () => {
-        if (window.__FRT_DISCOUNT_SORT__) initWithController(window.__FRT_DISCOUNT_SORT__);
-      }, { once: true });
+    const controllers = window.__FRT_TABLE_SORTS__;
+    if (!controllers) return;
+    for (const [tab, prefix] of Object.entries({'tab-discounts':'frt','tab-stores':'frt-store','tab-products':'frt-product','tab-promos':'frt-promo'})) {
+      if (controllers[tab]) bindCompactSort(prefix, controllers[tab]);
     }
   }
-  boot();
+  if (window.__FRT_TABLE_SORTS__?.['tab-promos']) boot();
+  else window.addEventListener('frt-table-sorts-ready', boot, { once: true });
 })();
 
 // Route FRT pagination through the original loaders and keep the results in view as each page loads.

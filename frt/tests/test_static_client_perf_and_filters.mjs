@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   resetGeneration,
   searchProductsPage,
+  searchStoresPage,
   expandDiscountGroup,
   packedHistory,
   __getCacheStats,
@@ -128,6 +129,18 @@ assert.deepEqual(promoNo.rows.map(r => r.product_name), ['Fresh Plain']);
 
 const globalNoPromo = await searchProductsPage({ kind: 'global', location: loc, newDays: 0, newPromo: 'no' });
 assert.deepEqual(globalNoPromo.rows.map(r => r.product_name), ['Fresh Plain']);
+
+// New multi-column sorting must operate on the complete filtered result before pagination.
+const stores1 = await searchStoresPage({ location: loc, newOnly: false, sort: 'items_desc,reviews_asc', pageSize: 2 });
+const stores2 = await searchStoresPage({ location: loc, newOnly: false, sort: 'items_desc,reviews_asc', pageSize: 2, page: 2 });
+assert.deepEqual([...stores1.rows, ...stores2.rows].map(r=>r.store_name), ['Store 4','Store 3','Store 2','Store 1']);
+const storesRev = await searchStoresPage({ location: loc, newOnly: false, sort: 'items_desc,reviews_desc' });
+assert.deepEqual(storesRev.rows.map(r=>r.store_name), ['Store 1','Store 2','Store 3','Store 4']);
+const newSorted = await searchProductsPage({kind:'newProducts',location:loc,sort:'price_asc,new_asc'});
+assert.deepEqual(newSorted.rows.map(r=>r.product_name), ['Old Promo','Fresh Plain','Fresh Promo']);
+const promoSorted = await searchProductsPage({kind:'promos',location:loc,sort:'price_asc,store_name_desc'});
+assert.ok(promoSorted.rows.length>1);
+assert.deepEqual(promoSorted.rows.map(r=>r.store_name), [...promoSorted.rows.map(r=>r.store_name)].sort().reverse());
 
 // 3. Pagination hits searchCache and expandDiscountGroup resolves all 4 members via groupKey
 const discPage1 = await searchProductsPage({ kind: 'discounts', location: loc, page: 1, pageSize: 1 });
