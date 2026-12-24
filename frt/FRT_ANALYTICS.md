@@ -1,4 +1,4 @@
-# FRT｜使用者行為分析與監控規格書（V1.0）
+# FRT｜使用者行為分析與監控規格書（V2.0）
 
 - 專案：FoodRadar-TW（省錢怪獸）
 - 正式站：https://discount.monsterport.com/
@@ -8,6 +8,20 @@
 
 ## 1. 目的與範圍
 
+### 1.1 產品目標（最高優先級）
+
+省錢怪獸建立使用者行為分析的目的，是**理解使用者實際如何使用網站、為什麼離開、為什麼回來，持續以數據優化網站，讓更多人願意使用、用得更深入、更頻繁，並長期回訪。**
+
+- Acquisition（獲客）：增加新訪客及真正獲得價值的訪客，找出有效流量來源。
+- Activation（啟用）：讓首次訪客更快完成定位並找到適合的優惠。
+- Engagement（參與）：提升有意義的探索、搜尋、優惠互動與前景活躍時間，而非刻意拖長停留；使用時間變長可能代表卡住，完成任務更快也可能是改善。
+- Retention/Frequency（留存與頻率）：增加有效回訪、每週使用天數及習慣性使用。
+- Value（價值）：提升使用者找到優惠及有效外部導流的機會；外部點擊不等同購買或實際省下金額。
+
+採成熟產品團隊常用的事件治理、供應商解耦、身分與資料契約、指標字典、可驗證的成長實驗架構。一開始即建立完整可擴充的地基，不以短期報表需求決定全站埋點方式。未來新增事件、報表、供應商或實驗仍需要增量維護，但不應因此推翻核心架構。
+
+### 1.2 必須回答的營運問題
+
 目標不是單純統計 PV，而是回答以下營運問題：
 
 1. 哪些類型的訪客在使用網站？從 SEO、Threads、PTT、直接造訪或其他來源進站？使用手機、桌機、Safari、Chrome 或 LINE 內嵌瀏覽器？
@@ -16,6 +30,9 @@
 4. 哪些商品、店家、折扣區間有較高曝光及點擊率？哪些搜尋找不到商品？
 5. 哪些裝置、瀏覽器、地區的定位或資料讀取特別慢？錯誤或狂點是否集中？
 6. 使用者是否回訪、形成使用習慣？之後介面改版是否改善轉換與留存？
+7. 哪些入口、使用路徑、使用時段、功能與日後回訪相關？高頻使用者與一次性訪客有何差異？（相關不等於因果。）
+8. 哪些操作未獲得價值、哪些功能被忽略、哪些搜尋需求沒有滿足？
+9. 每次版本改動到底讓什麼變好或變差，是否需要保留或回滾？
 
 本階段不新增登入、會員、收藏、付款、自建行為資料表、回饋功能或後端服務。不改爬蟲、排程、DB、HF、分片格式、查詢範圍、原有商品搜尋規則與意見回饋。未登入者只能做匿名或假名化分析，不能辨識真實身分，也不宣稱人口統計資料涵蓋所有使用者。完成導流不等同已下單或成交。
 
@@ -36,6 +53,8 @@
 | 路徑 | 責任 |
 |---|---|
 | frt/analytics.js | 統一公開 API、事件過濾、分派、同意狀態、傳輸與錯誤隔離 |
+| frt/analytics/ 下的 provider adapters（或等價模組） | 集中封裝 GA4/PostHog SDK、初始化、停止、事件投影、供應商限制 |
+| frt/analytics-metrics.md 或等價指標 registry | 指標定義、分母、依賴事件、時間窗、樣本及版本；本文件為初始規格 |
 | frt/analytics-events.js | FRT 專屬互動事件對應、查詢結果關聯、畫面/停留/曝光追蹤 |
 | frt/analytics-schema.js 或 JSON | 單一事件規範、屬性型別、傳送路由、抽樣策略、版本 |
 | frt/analytics_overlay.py | 在 prepare_web.py 最終 overlay 階段接入追蹤檔及 HTML 標記 |
@@ -61,6 +80,21 @@ flowchart TD
 - 供應商之間不是 ETL 串接；由 wrapper 決定每個事件的目的地，避免重複計費與重複埋點。
 - 任何 provider 停用、超額、網路錯誤、SDK 載入失敗、廣告阻擋、storage 不可用時，不得影響原功能。分析系統不是商品服務的相依項。
 
+### 3.0 長期架構邊界
+
+| 層次 | 固定責任 |
+|---|---|
+| Instrumentation | UI/業務流程只產生真實行為及結果 |
+| Contract | Canonical event envelope、registry、型別、版本、隱私分類 |
+| Collection/control | 身分、session、同意、取樣、去重、有限隊列、投遞及診斷 |
+| Provider adapters | canonical → 各供應商事件與屬性；不改商業語意 |
+| Semantic metrics | 指標字典、漏斗、cohort、聚合與報表查詢 |
+| Decision/experiment | 找問題、提出假設、對比版本、驗證改善、回滾 |
+
+PostHog 是產品行為分析的主要來源；GA4 是行銷/流量及低基數核心健康指標來源。第一期仍不新增資料庫、collector、付費服務或專用伺服器。供應商可替換，但不同平台的原生識別、session、計量及歷史不會自動相容。
+
+**資料可攜性**：將 registry、指標字典、provider mapping、報表查詢範本與部署設定納入 Git（禁止存真實訪客資料）。預留 export/warehouse adapter 接口，未來如需要獨立資料倉庫仍沿用原始事件契約，而非全面重埋點；本期不啟用，也不假設免費平台支援無限匯出或歷史保留。未收集、被阻擋、遭抽樣、逾期或無法匯出的資料不能事後補回。供應商遷移時須先確認資料匯出能力、同意範圍和成本，並短期雙寫或比較兩側資料（僅在免費和隱私限制容許時）。
+
 ### 3.1 統一公開介面
 
 | 介面 | 行為 |
@@ -76,7 +110,8 @@ flowchart TD
 
 ### 3.2 匿名與會員識別
 
-- 同意後才建立隨機 opaque 匿名 ID 或使用 SDK 自身匿名 ID，允許按相同瀏覽器的匿名訪客及 session 分析；不做裝置指紋，不用 IP、電話、地址、完整 LINE ID 當識別。
+- 同意後由 wrapper 建立站內隨機 opaque analytics_visitor_id，保持同一瀏覽器跨次造訪的穩定性；另建立 analytics_session_id（30 分鐘無有效互動後新 session）、page_view_id 及每個真實事件唯一 event_id。跨 tab 協調，refresh 不開新 session；儲存不可靠時清楚標記降級。PostHog 自訂產品事件用 canonical session 定義，GA4 保留原生 session，不強行覆蓋 SDK 原生 ID，也不將這些高基數 ID 註冊成 GA4 自訂維度。
+- 不做裝置指紋，不用 IP、電話、地址、完整 LINE ID 當識別。匿名 ID 不等同自然人；清除儲存、拒絕同意、跨裝置及瀏覽器會使觀察中斷。首次觀測不同於首次真實訪客。
 - PostHog 使用 SDK 的 anonymous → identify 合法合併語意；GA4 使用 User-ID 並遵循 GA4 合併限制。兩家匿名 ID 未必相同，不以兩套報表的唯一人數直接相加。
 - 未來明確登入時才呼叫 identify，userId 為站內不可推測 ID，traits 只接受已確認非個資的列舉型屬性。預留介面不代表本次開放會員。
 - 跨裝置需同一會員登入；不保證回補其他裝置、無 cookie、不同瀏覽器或未同意時的歷史。登出後必須 reset，避免共用設備造成錯誤縫合。
@@ -94,10 +129,13 @@ flowchart TD
 | ANALYTICS_ENABLED | false（未配置時） | 一鍵停用整套分析；正式發送需明確設 true |
 | ANALYTICS_DEBUG | true（本地）/ false（正式） | debug 只印出去識別化事件，不呼叫 SDK、不送網路、不建正式身分 |
 | ANALYTICS_ALLOWED_HOSTS | discount.monsterport.com | 正式允許清單，不包含鏡像及預覽 |
-| POSTHOG_EVENT_SAMPLE_RATE | 1.0（初始建議） | 0–1，依每月事件額度調整，採 session 級一致抽樣 |
+| POSTHOG_EVENT_SAMPLE_RATE | 1.0（按估算用量調低） | 0–1，核心事件採穩定 visitor cohort 取樣，保留跨次造訪可比性 |
+| ANALYTICS_SAMPLE_VERSION | v1 | 取樣規則版本，記錄門檻與生效日期 |
+| ANALYTICS_SESSION_TIMEOUT_MIN | 30 | canonical session 閒置期限 |
+| ANALYTICS_ACTIVE_IDLE_SEC | 60 | 活躍停留最大閒置秒數，與可見停留分開 |
 | POSTHOG_REPLAY_SAMPLE_RATE | 0.05（初始建議） | 0–1，僅符合同意與 replay 條件之 session |
-| POSTHOG_AUTOCAPTURE_ENABLED | true | 點擊白名單、禁止文字/敏感屬性；可關閉 |
-| POSTHOG_HEATMAP_ENABLED | true | 可關閉高頻熱點收集 |
+| POSTHOG_AUTOCAPTURE_ENABLED | false（驗收後按需啟用） | 點擊白名單、禁止文字/敏感屬性；可關閉 |
+| POSTHOG_HEATMAP_ENABLED | false（驗收後按需啟用） | 可關閉高頻熱點收集 |
 | POSTHOG_REPLAY_ENABLED | false（尚未完成隱私驗收） | 驗收並確認後才開啟抽樣錄影 |
 
 GitHub Actions 應由 repository Settings → Secrets and variables → Actions → Variables 注入上述公開設定，僅純前端 build step 使用。CF Pages 是 Wrangler direct upload 靜態檔案，不會在瀏覽器讀取 Pages runtime env；不要只在 Cloudflare 後台填變數而忘記建置。生成帶版本化的 analytics-config.js 或等價設定檔，兩站部署不可因舊快取拿到錯誤 ID。無需 Workers 或任何新 DB。
@@ -107,19 +145,24 @@ GitHub Actions 應由 repository Settings → Secrets and variables → Actions 
 ## 5. 事件命名、資料契約與送出規則
 
 - 使用小寫 snake_case、物件_動作（過去式），不得由使用者輸入生成事件名稱。
-- 每個事件具有固定 schema、明確事件意義、成功與否、資料型別、傳送路由及版本 schema_version（V1 = 1）。
-- 共通屬性：schema_version、panel（location / discounts / stores / products / promos / global_search / about 等固定列舉）、page_path（不含任意 query/hash）、site_variant、app_version（build/version）、必要時 request_id 或 impression_batch_id（僅短期隨機識別，不作 GA4 custom dimension）。事件時間由 SDK 收集，duration_ms 用 monotonic clock 計算。
+- 每個事件具有固定 schema、明確事件意義、成功與否、資料型別、傳送路由及 event_schema_version；全域 envelope_version、事件版本、app_version、metric_version 與文件版本獨立。
+- Canonical envelope：event_name、event_id（隨機 UUID，重試沿用）、event_schema_version、envelope_version、occurred_at（UTC ISO 8601）、analytics_visitor_id、analytics_session_id、page_view_id（有畫面時）、app_version、environment、site_variant、sample_version、sample_stream、sample_rate、properties。僅在同意後建立；依 adapter 白名單投影，不代表所有欄位必送 GA4。無法可靠保存身分、事件時間或對應 SDK 時標記降級；事件時間依平台能力接收。
+- Registry 每個事件記錄中文商業定義、owner、實際觸發點、required/optional 欄位、型別、列舉、單位、最大長度、隱私分類、cardinality、dedup key、抽樣層、provider mapping、active/deprecated 狀態及依賴的指標和測試。新增事件須先登記；未知事件/非法欄位拒送或安全剔除。事件重試沿用 ID，依供應商能力去重；不得宣稱 exactly-once。
+- request_id/query_id/impression_id 關聯由業務流程在開始時產生並傳至結果，不能靠時間近似硬拼。
+- 共通屬性：event_schema_version、panel（location / discounts / stores / products / promos / global_search / about 等固定列舉）、page_path（不含任意 query/hash）、site_variant、app_version（build/version）、必要時 request_id、query_id 或 impression_batch_id（僅短期隨機識別，不作 GA4 custom dimension）。事件時間保留 canonical 時間語意，並由 SDK 支援的欄位投影，duration_ms 用 monotonic clock 計算。
 - 計數整數 ≥ 0、duration_ms 非負、discount_rate 為百分點（30 表示降 30%）、savings_amount 為新台幣、radius_km 0.1–5（沿用網站規則）。boolean 為 true/false；不可將 unknown 當 0 或 false，未知欄位省略或使用明確 unknown 狀態。
 - GA4 自訂事件避免保留字；只送必要、低基數屬性，遵守 GA4 事件名/參數數量/值長度限制（一般參數值最多 100 字元，實作確認最新限制）。不將高基數 store/item ID、keyword、request_id、完整 URL、座標送 GA4 或設為 custom dimension。以白名單投影屬性，不直接傳整個 state、DOM、錯誤物件。
 - PostHog 允許必要的結構化產品屬性；所有 provider 各自再做嚴格的 payload 過濾。
 - SDK 原生 pageview、session 與 wrapper 的語意事件不可重複計數。session_started 代表一次邏輯造訪開始，原生 session_start 已提供時可映射，不另製 GA4 重複事件。
-- 來源：G=GA4，P=PostHog。核心漏斗兩家都可送低基數欄位；細節由 P 收集。P 事件以一致 session 抽樣為主，而不是每個漏斗事件獨立隨機抽樣；相關事件須同一抽樣群組。
+- 來源：G=GA4，P=PostHog。核心漏斗兩家都可送低基數欄位；細節由 P 收集。P 核心事件採穩定 visitor cohort 抽樣，整個匿名訪客跨所有 session 同樣保留或排除，避免破壞 D1/D7/D30；高頻診斷可另按 session 或曝光批次取樣，但相關事件須共用同一觀測資格。
 
 ### 5.1 事件規範表（V1）
 
 | 事件 | 觸發/去重規則 | 專屬屬性（共通屬性另計） | 目的地 |
 |---|---|---|---|
-| session_started | 邏輯 session 首次開始（或映射原生事件）；不是每次 refresh 都開新 session | landing_panel, source_category, device/browser 類別（SDK 原生維度優先） | G/P |
+| visitor_first_observed | 同意後新建匿名訪客 ID 時一次；不是首次真實訪問 | entry_panel, source_category, identity_status | P |
+| session_started | 邏輯 session 首次開始（或映射原生事件）；不是每次 refresh 都開新 session | landing_panel, source_category, entry_path（清潔後）, device/browser 類別（SDK 原生維度優先） | G/P |
+| session_engagement_measured | 分頁切換、隱藏、閒置或有限間隔結算尚未送出的可見/活躍增量；interval_id 去重，不每秒上報 | visible_duration_ms, active_duration_ms, interval_id, exit_reason | P |
 | location_started | 取得目前位置、手動地址送出、自動載入已記住位置、有效半徑變更；每次有效意圖一次 | method, radius_km, remember_location | G/P |
 | location_searched | 每次定位/地址解析成功或明確失敗時一次；結果不等同商品查詢成功 | method, radius_km, lat_rounded, lng_rounded, remember_location, success, duration_ms, error_reason | G/P，座標僅 P |
 | location_cancelled | 主動取消定位或尚未完成的查找；與 success/failure 結果區分 | method, duration_ms, reason | P |
@@ -128,17 +171,21 @@ GitHub Actions 應由 repository Settings → Secrets and variables → Actions 
 | data_load_completed | 同 request 結束；成功、失敗或已取消分開 | load_type, request_id, duration_ms, success, status, store_count, result_count, error_reason | G/P |
 | section_viewed | 真正進入或切換有效功能分頁，初次定位畫面也計；同狀態去重 | panel, from_panel | G/P |
 | section_exited | 離開分頁/隱藏/關閉時結算可見停留區間；恢復後接續或開新區間 | panel, duration_ms, scroll_depth, exit_reason | P |
-| keyword_searched | 連續輸入停止 1000ms 或 Enter；與最終有效查詢結果配對；舊請求不得覆蓋新請求 | keyword, keyword_length, result_count, is_zero_result, result_count_status, duration_ms | P（G 可送無字詞的計數/零結果分類） |
+| search_started | 每個有效搜尋意圖一次，支援一般及全部商品搜尋、篩選查詢；不是每次按鍵 | query_id, search_type, keyword_length | P |
+| search_completed | 有效 query 終態一次，區分 success/empty/error/cancelled/unknown；keyword_searched 為字詞分析子集，不重複作查詢成功計數 | query_id, search_type, status, result_count, result_count_status, duration_ms | G/P |
+| keyword_searched | 連續輸入停止 1000ms 或 Enter；與最終有效查詢結果配對；舊請求不得覆蓋新請求 | query_id, keyword, keyword_length, result_count, is_zero_result, result_count_status, duration_ms | P（G 可送無字詞的計數/零結果分類） |
 | filter_applied | 統計卡、降幅、現省、排序切換/清除，以及其他既有有效篩選；狀態變更後收集 | filter_type, filter_value, active_filters, sort_rules | G/P（G 僅簡化 filter_type/value） |
 | filter_panel_toggled | 手機篩選區展開/收合，使用者實際操作 | expanded | P |
-| deal_impression | 有效商品在 viewport 可見達 50% 且持續至少 1 秒，同一 impression ID/session/panel/query-generation/row 去重；批次合併 | impression_batch_id, items（限長陣列：public_store_id/public_item_id, position_index, discount_band）, row_count | P |
-| deal_clicked | 真實點擊店名、可互動商品列、價格歷史或導流；同一 click action 不重複計數 | public_store_id, public_item_id, store_name, item_name, discount_rate, savings_amount, position_index, search_radius_km, action_name, impression_id | G/P（G 只 action/band/position 等低基數欄位） |
+| value_reached | 同一 canonical session 首次成功呈現至少一筆可用優惠結果、且畫面前景可見時一次；不把預載或僅 API 成功算入 | value_type, query_id, time_to_value_ms | G/P |
+| deal_impression | 有效商品在 viewport 可見達 50% 且持續至少 1 秒，同一 impression ID/session/panel/query-generation/row 去重；批次合併 | query_id, impression_batch_id, items（限長陣列：impression_id, public_store_id/public_item_id, position_index, discount_band）, row_count | P |
+| deal_clicked | 真實點擊店名、可互動商品列、價格歷史或導流；同一 click action 不重複計數 | public_store_id, public_item_id, store_name, item_name, discount_rate, savings_amount, position_index, search_radius_km, action_name, query_id, impression_id（未達曝光條件時缺省，禁止捏造） | G/P（G 只 action/band/position 等低基數欄位） |
 | deal_group_expanded | 群組店家真正展開或收合，並可區分展開後的資料載入成敗 | expanded, group_count, public_item_id | P |
 | price_history_viewed | 歷史價格浮層真正顯示，與點擊嘗試分開 | public_item_id, public_store_id, success, duration_ms | P |
 | outbound_clicked | 使用者點擊 Google Maps/外送平台/其他核准導流；capture phase、支援中鍵，不阻擋原導向 | destination_type, outbound_url（僅允許域名/origin）, public_store_id, public_item_id, position_index | G/P |
 | table_copied | 按下複製表格並回報剪貼簿操作結果；無資料、讀取中、權限失敗也可區分 | row_count, active_filters, success, error_reason | G/P |
 | pagination_changed | 有效翻頁或跳頁，非程式內重繪 | from_page, to_page, action_name | P |
 | header_action_clicked | 右上更新資料／全部商品搜尋按鈕真實點擊一次 | action_name | G/P |
+| experiment_exposed | 預留；有正式實驗時首次真正接觸 variant，記錄 exposure 而不是只分組；同 visitor/experiment/version 去重 | experiment_id, experiment_version, variant, assignment_unit | P |
 | app_error_occurred | 目前有效的使用者請求出現資料/API/執行錯誤；避免預期 abort、重複錯誤與 SDK 自身錯誤風暴 | error_source, error_message（固定安全代碼）, error_reason, request_id | G/P |
 
 固定列舉：
@@ -157,8 +204,8 @@ GitHub Actions 應由 repository Settings → Secrets and variables → Actions 
 - 使用 query-generation/request correlation，記錄有效完成的結果；全庫搜尋若先顯示頁面、後續才有精確 count，等待有效 count 或標記 unknown，不得送出假的零結果或拿上一筆查詢數量。失敗單獨記錯誤/狀態，非 zero-result。
 - 商品曝光和點擊以相同的樣本/商品 ID、查詢世代、曝光條件及時間窗統計，實際可見而非 DOM 總筆數；群組列需明確區分群組曝光與具體店家導流。
 - 曝光採 IntersectionObserver，不對每筆 DOM 不斷輪詢；批次事件限制 items 數及大小。可依配額關閉曝光，關閉時不得拿點擊數冒充 CTR。若 PostHog 報表不能直接利用陣列計算個別曝光，採 SQL/HogQL 展開或經驗證的批次聚合，不額外建立 DB。
-- CTR = 符合相同觀測條件的有效點擊次數 / 曝光次數；可另計 unique-session CTR。30% vs 50% 折扣區間使用同一口徑。一次點擊可同時代表 deal_clicked 和 outbound_clicked 兩種不同語意，報表不要相加當作兩次操作。
-- 停留時間是目前分頁在前景可見時間，不是從進站到關閉的牆上時鐘差；visibilitychange、pagehide、pageshow/BFCache、分頁切換處理，避免重複結算。若要推估活躍時間，另標記 inactivity（例如 60 秒無互動，可配置）；不得將它與可見停留混為一談。
+- 主要 CTR = 同一曝光當中至少被有效點擊一次的 distinct impression_id / 可觀測的 distinct impression_id；點擊未達曝光條件另列，不納入 CTR 分子。可另計 unique-session CTR 或每曝光點擊次數，但不得混稱。30% vs 50% 折扣區間使用同一口徑。一次點擊可同時代表 deal_clicked 和 outbound_clicked 兩種不同語意，報表不要相加當作兩次操作。
+- 停留時間是目前分頁在前景可見時間，不是從進站到關閉的牆上時鐘差；visibilitychange、pagehide、pageshow/BFCache、分頁切換處理，避免重複結算。活躍時間只計前景且最近 60 秒內有效互動或初次進入後的可觀測區間（可配置）；不得將它與可見停留混為一談。session_engagement_measured 結算尚未送出的不重疊增量（多 tab 時只計有效前景區間）；section_exited 用於分頁分析，不再加到 session 總時長。最後一段無法送達時標示估計與漏失限制。
 - scroll_depth 以有效分頁的最大可見比例（0–100）結算，短頁面定義 100 或另記不可捲動；避免每個 scroll event 都送資料。
 - 原生 SPA history_change 未必能追蹤 FRT DOM tab，故改用手動 page()；如監測 history/hash/path/query 變化，僅用已允許的邏輯畫面名稱，去重且不可傳原始 query/hash。GA4 關閉自動重複 page_view，PostHog 設 manual pageview + capture_pageleave；手動 section_exited 用於可見停留時長。
 - 所有埋點不得阻止既有行為或要求事件送達才能刷新/下單。GA4 採支援的 beacon/非阻塞傳輸，PostHog 採 SDK 支援的 pageleave 及 unload 傳送；開發時確認版本行為。離站、斷網、瀏覽器限制或阻擋器仍可能失單，不能承諾 100%。
@@ -181,14 +228,21 @@ PostHog 公開免費月額度目前為產品分析 1,000,000 events、web replay
 
 - 必須遵守零新增固定或用量費用；使用不綁付款方式的免費方案，若既有帳號有付費設定，確認各產品預算/上限皆為 $0 且無自動升級或超額收費。Free plan 用完額度可能丟棄資料，應明確接受不能保證完整留存。
 - 不自行繞過計量或跨帳號規避免費限制；若高流量超出免費額度，先降低採樣或關閉高頻功能。
-- PostHog 每月估算 = sessions × 每 session 完整事件數（含 autocapture、pageviews、web vitals、狂點、熱點及其他 SDK 計量事件）× P 採樣率；replays = 符合錄影同意條件的 sessions × P replay 採樣率（兩種取樣不得混為一談）。
+- PostHog 每月估算 = sessions × 每 session 完整事件數（含 autocapture、pageviews、web vitals、狂點、熱點及其他 SDK 計量事件）× P 採樣率（按穩定 visitor cohort，估算以緩衝吸收訪客活躍度差異）；replays = 符合錄影同意條件的 sessions × P replay 採樣率（兩種取樣不得混為一談）。
 - 建議先留 20% 安全空間：每月 ≤ 800,000 事件、≤ 4,000 recordings，實測 3–7 日後以實際 session/事件量重估。估算不是硬限制，最終以供應商的計量/方案控制為準。
 - 例：每日 3,000 次 session、每次 15 筆，30 天約 135 萬筆；若 PostHog 60% 取樣，約 81 萬筆仍略高於預算；應再調低取樣或關閉冗餘 autocapture。5% replay 若所有 session 都同意，約 4,500 段，需再調低。這是估算，非目前 FRT 流量。
-- 降量順序：先減少重複與無意義 autocapture → 降 replay 抽樣/關閉 → 降曝光及熱點等非核心訊號 → 按整段 session 一致降低 PostHog 核心漏斗採樣。核心漏斗的前後兩端必須用相同樣本。GA4 保留全量「符合分析同意」的核心流量與重要事件，不用 PostHog 樣本代表全部使用者。
+- 降量順序：先減少重複與無意義 autocapture → 降 replay 抽樣/關閉 → 降曝光及熱點等非核心訊號 → 按跨 session 的穩定 visitor cohort 降低 PostHog 核心事件採樣。核心漏斗的前後兩端必須用相同樣本。GA4 保留全量「符合分析同意」的核心流量與重要事件，不用 PostHog 樣本代表全部使用者。
 - 錯誤事件依安全原因與請求/時間窗去重或限流；不捕捉分析 SDK 自己的失敗，不產生無限循環。
 - 並行、延後且非阻塞載入 SDK；優先正常網站載入及定位。未啟用或 Debug 模式不載入第三方 SDK。隊列僅有限記憶體與時效，滿/過期可捨棄；不以長期本地儲存私密資訊補送。確認頁面離開可用的 SDK 可靠傳輸選項，不手寫無限重傳。
 - 使用者不需要為分析增加 Cloudflare Workers / SB / R2 / HF 資料傳輸；不可把高頻行為送回商品分片或爬蟲資料庫。
 - 監控分析用量與告警（80%、100%）；每月定期核對儀表板，將採樣與產品配額更新記錄在規格或部署設定。不需增加專用排程或伺服器。
+
+### 7.1 取樣完整性、資料品質與成本防線
+
+- 將固定 visitor ID hash 到穩定 bucket；核心事件桶門檻固定，所有核心事件（含首次觀測、造訪、取得價值、互動、導流及後續回訪）同一訪客一致保留。不能用每次 session 重新抽樣的資料計算跨天留存。
+- 診斷 replay/heatmap 獨立 sample stream；曝光與 CTR 的 numerator/denominator 必須基於同一可測量子群。不得混合不同取樣層的原始數量。
+- 修改抽樣率記錄 sample_version、門檻及生效日；跨版本的留存只選全觀測窗始終符合資格的 cohort，無法確認則分開比較。對抽樣或同意變化導致的資料量波動標記，不當作流量真實變化。
+- 用量超標或斷流須在分析報表標註日期及影響範圍。監控需檢查可取得的事件量、未知 schema、重複 ID、開始/終態配對、缺欄位、採樣與 provider 健康；未接收到的事件不可假稱已完整計量。不要為監測 analytics 而無限發送 analytics 事件。
 
 ## 8. 儀表板與指標
 
@@ -197,7 +251,7 @@ PostHog 公開免費月額度目前為產品分析 1,000,000 events、web replay
 | 報表 | 主要資訊 / 切分 |
 |---|---|
 | 流量大盤（GA4） | DAU/WAU/MAU、sessions、新/回訪、來源/媒介、SEO、裝置、瀏覽器、縣市/大致區域、日期/小時；人口統計不強制開啟 Google Signals |
-| 使用者漏斗（PostHog） | session_started → location_started → location_searched(success=true) → data_load_completed(success=true) → section_viewed/keyword_searched/filter_applied → deal_clicked → outbound_clicked。auto_saved 回訪與首次手動定位分支分開；轉換窗先採同 session，另看 7 日回訪；同一 session 先後順序與去重 |
+| 使用者漏斗（PostHog） | session_started → location_started → location_searched(success=true) → data_load_completed(success=true) → value_reached → deal_clicked → outbound_clicked；另看 section_viewed/search_completed/filter_applied 的選擇性探索路徑。auto_saved 回訪與首次手動定位分支分開；轉換窗先採同 session，另看 7 日回訪；同一 session 先後順序與去重 |
 | 功能使用（PostHog） | 分頁 unique sessions、每 session 使用率、可見停留中位數/P90、排序使用率、篩選折疊/開啟、複製成功率、翻頁、群組展開、價格歷史 |
 | 商品偏好（PostHog） | 公開商品/店家曝光、點擊、CTR、折扣 band、順位、搜尋零結果率、優惠類別、模糊區域。樣本不足與 keyword 隱私遮蔽須標示 |
 | 體驗與異常（PostHog） | 定位、資料載入、搜尋耗時 P50/P75/P95；依 method/browser/device 分組，權限拒絕、逾時、回退率、Web Vitals(LCP/INP/CLS)、Rage Click、Heatmap、可用的抽樣 Replay |
@@ -206,6 +260,52 @@ PostHog 公開免費月額度目前為產品分析 1,000,000 events、web replay
 轉換率分母要清楚（session vs user）；依資料同意與抽樣範圍標示，直接流量可能含來源遺失；GA4 和 PostHog 計量因時區、同意、SDK 與抽樣不同，無須強求完全相同。報表時區統一 Asia/Taipei。以台灣時間看早餐/午餐/晚餐時段，避免將區域座標當實際住家地址。
 
 可定義初始營運指標：定位成功率（成功終態 / 有結果的定位意圖，取消與未回應另列）、資料載入成功率（成功 / 已結束有效請求）、關鍵字零結果率（已知精確 count=0 / 已知精確 count 的有效查詢）、導流率（至少有一次 outbound_clicked 的 session / 具備成功資料載入的 session）。成功指標不能被尚未完成、失敗、取消或過期請求誤分類。
+
+### 8.1 北極星指標與統一指標字典
+
+**北極星指標（初始提案）：每週取得價值的獨立訪客數（Weekly Value Users，WVU）**，即每個台灣曆週內至少一次 value_reached 的可觀測匿名訪客。以 PostHog 核心穩定樣本計算並標示採樣率；其反映「有多少人在網站找到可用優惠」，並以有效互動及回訪指標驗證有無真正改善，而非用 PV 或停留時間當唯一成功標準。不得稱為實際省錢人數或全站自然人數。GA4 的 active users 與此指標定義不同。
+
+| 成長構面 | 指標 | 初始統一口徑 |
+|---|---|---|
+| 獲客 | 新觀測訪客、有效新訪客率 | visitor_first_observed 的獨立 visitor；新觀測 cohort 首個 session 達 value_reached 的 visitor / 該 cohort |
+| 啟用 | 首次價值率、首次價值耗時 | 首 session value_reached 的 visitor / 可觀測首 session visitor；time_to_value_ms P50/P75/P95 |
+| 參與 | 有價值 session 比例、每次互動數、前景活躍時間 | 有 value_reached 的 session / 全部可觀測 session；對有效互動去重；各 session_engagement_measured 增量加總後統計 P50/P75 |
+| 功能 | 功能採用率、完成率、探索深度 | 使用某功能的獨立 session / 具使用條件的 session；成功完成 / 已發起；不同分頁/商品、有效搜尋次數 |
+| 留存 | D1/D7/D30 有效回訪 | 以首次達 value_reached 的台灣日期為 cohort day 0，day N 再次 value_reached 的獨立 visitor / 已滿 N 日觀察窗的合格 cohort visitor；另看所有造訪留存，不混用 |
+| 頻率 | 每週使用天數、每週有效 session 次數、WAU/MAU | 每名可觀測活躍 visitor 的獨立台灣日期與 session；rolling 7d / rolling 30d 同一活躍定義 |
+| 流失 | 7/30 天未有效回訪、漏斗流失 | 滿觀察窗的已啟用 cohort 中期間內無有效回訪；不等於永久流失 |
+| 價值/導流 | 優惠互動率、外部導流率 | 至少一次有效 deal_clicked/outbound_clicked 的 session / 有 value_reached 的 session，兩種分別計算 |
+| 體驗護欄 | 定位成功率、搜尋完成率、錯誤率、前景耗時、Web Vitals | 依終態或已啟動的明確分母；取消、unknown、逾時獨立報告；分裝置、版本檢查 |
+
+每個指標 registry 應固定 metric_id、metric_version、商業定義、分子/分母、時間窗、時區、事件版本、去重鍵、取樣/同意範圍、排除條件、數據來源、可切分維度及查詢範本。禁止不同口徑共用同名指標；修改定義必須升版並標明報表時間斷點。當期 cohort 未滿 D30 不算入完整 D30 分母；需標示樣本數、資料缺口及小樣本不確定性。第一版先收集基準值，不先捏造 KPI 目標或改善幅度。
+
+### 8.2 成長診斷：必須能由整體一路切到原因
+
+新增/回訪、取得價值/未取得價值、有效使用天數、裝置/瀏覽器、來源類別、入口、地區（僅允許模糊地理資訊）、早餐/午餐/晚餐、搜尋類別、優惠分類、資料/介面版本，均須有一致維度。以 cohort、漏斗和路徑分析找出掉在哪一個環節：
+
+- 有效獲客少：比較不同來源從進站到首次價值，再看 D7，不把高 PV 視為高品質。
+- 首訪流失：定位拒絕/逾時、載入慢、搜尋零筆、結果不可見、導流前放棄分開。
+- 使用不夠深入：比較分頁探索、篩選/排序、商品曝光→點擊、搜尋成功及重複搜尋；分辨高互動是真需求還是操作困難。
+- 回訪低：比較有/無首次價值、不同使用情境、回訪頻率與首次耗時。
+- 改版變差：按 app_version 剖析同類訪客、相同時段的成功率、性能、留存，排查爬取資料或流量來源差異。
+
+產品版本、資料版本（使用已有且安全的 catalog build id/更新時間或 freshness bucket）、搜尋結果品質分層要分開；不要因爬蟲或歷史價格規則變動誤判為 UI 改善。不得為取得版本資訊重新切片或動 DB。
+
+### 8.3 產品優化循環（固定工作方式）
+
+1. 每週看北極星、獲客、首次價值、留存、頻率及護欄，記錄各項基準與變動。
+2. 往下切分族群、漏斗、路徑和錯誤/耗時，找出影響人數最多且最可能可修的問題；必要時用已取得同意的抽樣 replay 驗證操作障礙。
+3. 在改版前記錄假設、受影響人群、主要成功指標、護欄、版本、觀察期與停止條件；先定義如何驗證，而不是改完才挑好看的數據。
+4. 部署後評估新/舊版及相同時段；若無真正隨機實驗，只能稱觀察性比較，不能宣稱因果。護欄惡化時回滾；修正後再驗證。
+5. 在 repo 保存不含個資的決策摘要、指標版本、實驗結論及下一步；不可只建立報表後放著不看。
+
+### 8.4 實驗與治理預留（第一版定契約，不啟動 A/B 功能）
+
+- 預留穩定 visitor 級 assignment、experiment_id/version、variant、真正 exposure、實驗 eligibility、開始/結束時間及對照組；分組需跨 session 持續，未同意不建分析識別。
+- 預先定主要指標、最小可偵測效果、所需樣本及實驗時間；不要每天找顯著就提前停止。檢查樣本分配偏差、干擾實驗、回訪成熟度與護欄。免費額度/樣本不足時不強行 A/B。
+- 任何事件語意重定義屬 breaking change；新增 optional 欄位通常向後相容。不可重用舊名稱代表新動作；新版本並行支援、報表切換、deprecated 記錄及 migration 範本，確保舊資料可解讀。
+- 設定 CI 檢查 schema、型別、未登記事件、禁止 direct vendor call、敏感欄位及事件契約測試；測試 fixture 不包含真實資料。追蹤計畫需和產品改版同 commit 更新，報表字典需可追溯。
+- 數據品質為正式交付條件：建立測試矩陣與 debug/測試站驗證，檢查事件次數、時間順序、去重、漏斗完整性、跨次回訪、抽樣穩定性、隱私和埋點性能；每次 release 自動檢查核心事件，不靠人肉逛網站猜測資料是否正確。
 
 ## 9. 實作與驗收流程（待核准，不在這次文件提交執行）
 
@@ -238,6 +338,11 @@ PostHog 公開免費月額度目前為產品分析 1,000,000 events、web replay
 | Debug / 缺 ID / 無效 HOST / 預覽 / GH 鏡像 | 不送任何正式事件；設定只在核准環境生效 |
 | 未來 identify/reset 測試 | 使用虛構 opaque ID，不傳身份資料，重置後新 session 不關聯舊會員 |
 | 行動版、Safari、LINE 內嵌情境、Chrome | 原定位/搜尋/排序/複製/外連/價格歷史與載入同意畫面無回歸；隱私選項可操作 |
+| 跨天回訪、跨 tab、refresh、閒置逾時、清除 storage | 同一可識別 visitor 重訪及抽樣結果一致；新 session 正確建立；隱私撤回/清理後不錯誤縫合 |
+| 核心漏斗、價值判定、增量停留 | 請求完成但白屏/背景/零結果不發 value_reached；重複展示不同商品不雙發；閒置及多 tab 重疊時間不得灌水 |
+| 事件契約與版本相容 | 未登記事件、PII、重複 event_id、未知 enum、舊版事件 fixture、供應商 adapter 替換、sample version 變更可驗證 |
+| 指標驗收 | 用固定合成事件資料集驗證 WVU、首次價值、D1/D7/D30、頻率、CTR、有效互動、分母及成熟 cohort；GA4 與 P 的不同口徑明確 |
+| 性能和用量 | analytics 停用/啟用下比較同裝置、相同網路和資料的載入與操作耗時、主執行緒負擔及事件量；不得造成有意義的 UI 回歸或超免費預算 |
 | 建置與部署回歸 | 生成資產與快取版本正確；正式網站前端可單獨部署，不爬資料、不重新切片、不修改 DB |
 
 ### Phase 3｜正式設定與驗證
@@ -259,7 +364,7 @@ PostHog 公開免費月額度目前為產品分析 1,000,000 events、web replay
 - 同意/拒絕及抽樣錄影的呈現方式與使用者告知文案。
 - Replay 起始抽樣比例（建議最多 5%，先估算後調整），是否啟用熱點及 autocapture。
 - 搜尋字詞是否接受安全白名單策略（尤其零結果字詞不得直接記原文）。
-- 主要轉換定義（本版以成功載入、有效商品點擊、外部導流為主，不稱為成交）。
+- 初始北極星採每週取得價值的可觀測獨立訪客（WVU）；轉換分為呈現可用優惠、有效商品互動及外部導流，不稱為成交。基準值與 KPI 目標須實測後再定。
 - 不開放新計費服務；正式免費額度及保留期設定確認。
 
 ## 11. 官方文件（實作時再核對最新 SDK 與額度）
@@ -274,4 +379,6 @@ PostHog 公開免費月額度目前為產品分析 1,000,000 events、web replay
 
 ## 12. 版本紀錄
 
-- V1.0：彙整 Gemini、ChatGPT 與使用者討論的第一版規格。新增統一追蹤、21 種事件、六組報表、匿名/會員預留、隱私隔離、免費配額/取樣、FRT 靜態部署接入位置及測試驗收。這一版僅提交 Markdown，尚未修改程式或部署。
+- V1.0：彙整 Gemini、ChatGPT 與使用者討論的第一版規格。新增統一追蹤、核心事件、六組報表、匿名/會員預留、隱私隔離、免費配額/取樣、FRT 靜態部署接入位置及測試驗收。這一版僅提交 Markdown，尚未修改程式或部署。
+
+- V2.0：明定獲客、啟用、深入使用、頻率及留存的產品成長目的；加入北極星、指標字典、產品優化循環、長期六層架構、canonical event/identity/session、訪客級穩定取樣、資料可攜性、版本與實驗治理及額外驗收。新增首次觀測、有效查詢開始及終態、增量活躍時間及取得價值事件；實驗曝光僅預留；診斷功能先關後驗收。僅改設計規格，不代表程式、儀表板或正式蒐集已上線。
