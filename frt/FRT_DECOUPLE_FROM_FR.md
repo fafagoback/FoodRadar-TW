@@ -1,13 +1,13 @@
 # FRT 徹底脫離 FR（完全獨立運行）架構移轉與風險控管計畫
 
 - 建立日期：2026-12-24（台灣時間）
-- 基準版本：`fafagoback/FoodRadar-TW` `main`（`291703d`）
+- 基準版本：`fafagoback/FoodRadar-TW` `main`（`2298b04`，原盤點起點 `291703d`）
 - 目前釘選上游 FR 版本：
   - `fr_core_sha`: `b5c7072bdecef186dce59f1515082aaf85e6da68`
   - `fr_web_sha`: `07cc71eac6af49ec8b143b665ab1bb6c39e1ab79`
   - `fr_reader_sha`: `8a6c432c852d6a8496dec57d5813e321b8eb915d`
-- 狀態：**2026-12-24 歷史決策與實碼覆核；僅修訂本 MD，尚未實作、部署或執行驗證。**
-- 覆核依據：`FRT_PIPELINE_OPTIMIZATION.md` 第 0、9、10 節，FRT main 現行 bootstrap、config、prepare_web、DB16 release、seed_mesh、pool_slot_result、五個 workflow、State recovery 與 public_asset_guard，及釘選 FR 的 state_checkpoint、discovery_coverage、keepalive。施工前仍須以當時最新 main 完整掃描並實測，不能將本次靜態審查當成已通過。
+- 狀態：**2026-12-24 歷史決策、實碼覆核與解耦後效能優化路線圖定稿；僅修訂本 MD，尚未實作、部署或執行驗證。**
+- 覆核依據：`FRT_PIPELINE_OPTIMIZATION.md` 第 0、9、10 節，FRT main 現行 bootstrap、config、prepare_web、DB16 release、seed_mesh、pool_slot_result、五個 workflow、State recovery 與 public_asset_guard，及釘選 FR 的 state_checkpoint、discovery_coverage、keepalive；另補充 Run `#422`、`#424`、`#428`、`#429` 實測耗時拆解作為第 8 節解耦後效能優化依據。施工前仍須以當時最新 main 完整掃描並實測，不能將本次靜態審查當成已通過。
 
 ---
 
@@ -206,10 +206,7 @@
 | **7** | **Python 套件缺失（重演 Run #420 `pyarrow` 故障）** | `.github/actions/fr-runtime/action.yml` 依賴 `requirements-crawl.txt` 與 `requirements.txt` 建置 venv 快取。 | 完整收編 3 份 `requirements*.txt` 與 `fr-runtime/action.yml` 原封不動，並在實機 Action 驗證 `FR_RUNTIME_PYTHON=BUILD/HIT`。 |
 | **8** | **`.gitignore` 影響追蹤檔案** | `.gitignore` 包含 `data/`，但 `data/seeds/taiwan_scan_points_3km_land_only.csv` 是強制追蹤的唯一探索點真源。 | 絕對不刪除或 untrack `data/seeds/taiwan_scan_points_3km_land_only.csv`；確認新增的 `src/`、`scripts/`、`web/`、`.github/actions/` 均不被 `.gitignore` 遮蔽。 |
 | **9** | **雙份程式碼分歧（`frt/*.py` vs `src/*.py`）** | 原本 7 個 FRT 檔案靠 `bootstrap.py` 複製到 `src/` 與 `.github/actions/`，若兩邊都留著，未來修改極易漏改其中一邊。 | 移轉時直接收斂為單一真源，消除重複副本。 |
-
----
-
-| **10** | Git 歷史隱性依賴 | 複製 FR 檔案不包含 `git show <FR_SHA>` 的物件；既有相容分支可能退化。 | D6：核對現行與實際留存舊契約；必要精確歷史證據本地化、無 FR checkout/cache 且網路禁止 FR 時實測；不放寬校驗。 |
+| **10** | **Git 歷史隱性依賴** | 複製 FR 檔案不包含 `git show <FR_SHA>` 的物件；既有相容分支可能退化。 | D6：核對現行與實際留存舊契約；必要精確歷史證據本地化、無 FR checkout/cache 且網路禁止 FR 時實測；不放寬校驗。 |
 | **11** | 混合版本與執行中 Run | 先新增 src 再移除 bootstrap 會直接報 duplicate component；舊 01 可能交接給新 main 的 02、03，或有午間與早晚重疊。 | 候選分支集中施工、一次合併；排程空窗確認 active Run、待交接／失敗待接手、HF current/computed 與可復原資料。若有舊 Run 必須保持原版續跑、證實跨版契約，不能擅自取消或清池。 |
 | **12** | 公開產物洩漏 | 內嵌後不再靠原 FR 字串替換，舊識別可能漏出；finalize 順序錯誤或 GH 硬連結改寫可污染 CF。 | guard 不變、使用 staging allowlist，針對 CF/GH 前端及 CF data 最終內容、manifest 解壓 metadata、公開版本與 source map 檢查；不發布內部證據。 |
 | **13** | 舊 artifact、Resume 與指標 | 僅正常 crawl 成功不能證明 resume、resume_db16、replay/rebuild_db、中央重啟、95% 終端名冊和跨版本 handoff 都可用。 | 使用已存在 artifact、fixture 與唯讀 State 驗證全部現行入口及舊版相容；禁止為測試重爬、寫正式 State 或清理尚在使用資料。 |
@@ -258,3 +255,80 @@
 - [ ] 先以無 FR 存取權的候選環境證明可運作；Private/Archived 仍可能被 token 讀取或下載，不能單憑封存觀察宣告「永久刪除後可運行」。永久刪除前另行確認備份及回退證據，須由使用者決定。
 
 **覆核結論：** 採納永久收編方向；否決半成品分波上 main、僅憑 source digest 宣告歷史安全、直接改替補條件、把後部署驗收擴回正式流程、借解耦改演算法/壓縮/排程/資料庫等做法。本修訂僅規格，所有正式執行與實測仍待完成。
+
+---
+
+## 8. 解耦後效能優化路線圖（2026-12-24 實測補充）
+
+> **執行順序硬界線**：本節所有效能優化皆屬於**「第 1–7 節徹底脫離 FR 完成、合併 `main` 並通過至少一輪早／中／晚真實排程驗證穩定之後」**的獨立後續階段（Post-Decoupling Phase），**嚴禁混入解耦候選分支一起施工**（避免重演 12/22 Run `#420` 混做解耦與重構導致回退）。脫離 FR 後，`src/fr_db/hf_plan.py`、`src/fr_db/db_worker.py`、`frt/sql-serving/direct_db16.py`、`native.py`、`build_shards.py` 均已成為 FRT 單一真源，不再需要透過 `bootstrap.py` 字串補丁改寫上游核心。
+
+### 8.1 前因後果：為什麼中午只爬 3,139 家大店家，DB 工作池卻排進 94,788 家？
+
+1. **現象與成因（以 Run `#429` / `51488621337` 為實證）**：
+   - 中午大型店家爬蟲本身確實只爬取 **3,139 家**（`FR_DB_WORKFLOW_RUN_SOURCE={"batch_id": "20261224100753", "stores": 3139}`）。
+   - 但在上游 `src/fr_db/hf_plan.py` 的 `plan()` 中，只要存在上一版 State（`if previous:`），程式就會將上一版 `stores.index.json.zst` 的**全部 94,788 家歷史店家**無條件併入 `weights` 名冊（`rosters["prior"] = set(old)`），接著 `hf_plan.py seed` 將全部 94,788 家排入 DB 工作池。
+2. **工作機對未異動的 91,649 家實際做了什麼**：
+   - 因為中午批次標記為 `scoped: True`，`src/fr_db/db_worker.py` 對未出現在本次 3,139 家中的 91,649 家**不會重算價格、優惠，也不會誤判下架**。
+   - 但仍會走完以下整套流程：**從舊 State 解壓 → 執行 `retain_shop(old, retention_at)`（只做 60 天過期價格／已下架實體清理）→ JSON 序列化 → Zstd level 9 重新壓縮 → 上傳 Artifact → DB 16 下載並再次解壓驗證、重寫進新版 `stores.pack.zst`**。
+3. **為什麼 `#429` 前 10 分鐘截圖預估剩餘 72.7 小時**：
+   - `hf_plan.py seed` 依權重由大到小派工（`(-weights[sid], sid)`），因此前 20 分鐘集中處理商品數與歷史報價最肥的前 1,215 家大店家（加上當下有 3 台工作機因對稱型 NAT precheck 失敗切換第 2 台替補）；後 10 分鐘進入未異動的中小型店家後，處理速度飆升至 **9,129 家／分鐘**，總計 **30 分 15 秒**全數跑完。
+
+### 8.2 三班次實測耗時拆解（決定優化優先順序的依據）
+
+依據 2026-12-22～12-24 實際完成的代表性 Run（早上 `#428`、中午 `#424`/`#429`、晚間 `#422`）：
+
+| 時段（實測 Run） | 15 台 DB 工作機 | DB 16 合併 State（`direct_db16.py`） | DB 16 產出靜態分片（`release.py`） | DB 階段總計 |
+|---|---:|---:|---:|---:|
+| **早上一般店家**（`#428`） | 13 分 58 秒 | 15 分 44 秒 | **40 分 06 秒** | **約 74 分** |
+| **中午大型店家**（`#424` / `#429`） | 30 分 15 秒 | 11 分 38 秒 | **45 分 01 秒** | **約 92 分** |
+| **晚間一般店家**（`#422`） | 14 分 09 秒 | 10 分 14 秒 | **36 分 39 秒** | **約 67 分** |
+
+進一步拆解耗時最大的 **`release.py`（以 `#428` 實測 `FRT_STATIC_SECONDS` + `FRT_NATIVE_STAGE_SECONDS`，合計 38.3 分鐘）**：
+
+| 子階段 | 實測耗時 | 佔比 | 瓶頸原因 |
+|---|---:|---:|---|
+| **`search_links`**（`native.py`） | **13.7 分**（822.6s） | 36% | 單核純 Python 逐筆處理 1,220 萬筆商品，序列化輸出巨大 `search.jsonl` 與 `item-links.jsonl` |
+| **`pack_records`**（`native.py`） | **12.3 分**（735.7s） | 32% | 單核純 Python 打包 94,788 家店與 **2.96 億筆**歷史報價 |
+| **`shards`**（`build_shards.py`） | **7.2 分**（432.8s） | 19% | 將剛寫出的巨大 JSONL／中介 bin 重新讀回、切分 563 個地理格並 gzip 9 壓縮 |
+| **`source_load`**（`native.py`） | **4.6 分**（277.2s） | 12% | 單核載入所有店家資料進記憶體 |
+| **`projection`**（`project.mjs`） | **11.5 秒** | 0.5% | Node 幾何與排序投影（已非瓶頸） |
+| **`token_pools`**（全域字典建立） | **0.65 秒** | <0.1% | 全站共用字典建立本身極快 |
+
+**實測結論**：
+1. **最大瓶頸在 DB 16 產出靜態分片（37～45 分鐘，佔 DB 階段 60%～70%）**：`ubuntu-24.04` 有 4 顆 CPU 核心，但這段 80% 以上時間為**單核純 Python**，且 `native.py` → `build_shards.py` 存在「寫出巨大 JSONL → 再全部讀回反序列化」的重複轉換。
+2. **Scoped 未異動店家旁路的實際節省約 5～10 分鐘／班**：
+   - 中午工作機 30 分鐘裡，超過 22 分鐘本來就花在本次有異動的 3,139 家大店家，跳過未異動 91,649 家約省 **6～8 分鐘**。
+   - 早／晚工作機本身僅 14 分鐘，跳過未異動 3,139 家大店家約省 **5～7 分鐘**。
+   - 且 `direct_db16.py` 目前在合併時順手幫 `release.py` 建立 `row-cache`，若單純跳過 `direct_db16.py` 解壓而未同步優化 `release.py` 讀取，解壓成本會轉移回 `release.py`。
+
+### 8.3 解耦後分階段優化策略與「不破壞全域去重複」硬原則
+
+**共同硬限制（承接第 1.4 節與 `FRT_PIPELINE_OPTIMIZATION.md`）**：
+- **絕不以較大成品換取速度**：嚴格保留 **0.65 秒建好的全站共用唯讀字典**（`product_name`、`category`、`prices`、`shared_descs`、全域排序與商品 ordinal），禁止改成各工作機或 563 個地理格各自去重，禁止調降 gzip 9 壓縮等級。
+- **先隔離基準實測再上正式**：每階段均須以同一份完整 State 與固定 `retention_at` 做隔離對照，驗證 **耗時、峰值 RAM/RSS（避免 4 進程複製全站資料 OOM）、成品逐檔語意／容量完全不劣化**。
+- **留意 `DIRECT_LAYOUT_CONTRACTS`**：若優化觸及 `state_checkpoint.py` 內受控檔案，須依契約升級程序處理，不得私自改壞歷史 State 相容性。
+
+#### 優先序 P1｜DB 16 靜態分片加速（收益最高，早／中／晚三班全面受惠）
+
+- **P1-A：低風險 Python 層提速（不動輸出格式與前端，目標 38–45 分 → 約 15–20 分）**
+  1. **快取與序列化替換**：將 `native.py`（`search_links`、`_write_item_links`）與 `build_shards.py` 中的標準庫 `json.dumps`/`json.loads` 替換為 `orjson`，並將 `search.jsonl` / `item-links.jsonl` 中介檔改為緊湊二進位（或直接串流給分片建置），消除巨大文字檔寫讀開銷。
+  2. **全域唯讀字典後的多核並行**：先單核跑完 `token_pools`（0.65 秒）建立唯一全站字典；再將彼此獨立的店家編碼（`pack_records` / `search_links`）與 563 個地理格壓縮（`build_shards.py`）改為**受控 4 核並行**（採切片分批與唯讀共享，實測並嚴控峰值 RSS 防 OOM）。
+  3. **逐步移除多餘中介層**：承接 `FRT_PIPELINE_OPTIMIZATION.md` Wave 2（P0-1），在保留 `project.mjs` 筆畫排序、字串規範化與外送三角網格語意前提下，拿掉僅為舊版 v10/SQLite 存在的多餘中介轉換。
+
+- **P1-B：長期極致方案——獨立 Rust（或 Go）靜態分片編碼器（目標 38–45 分 → 約 3–6 分）**
+  - 脫離 FR 且 P1-A 驗證介面收斂後，可將純 CPU 密集的 `pack_records` + `search_links` + `build_shards`（處理 1,220 萬商品與 2.96 億筆歷史報價）以 **Rust CLI** 實作（CI 快取編譯二進位），直接串流讀取 `stores.pack.zst`、4 核並行查同一份全站字典並以完全相同的 gzip 9 規格輸出 563 個靜態分片。
+  - 排序與外送三角仍保留由 `project.mjs` 提供或以嚴格 parity 測試保證逐筆一致，避免跨語言排序偏移。
+
+#### 優先序 P2｜`scoped` 批次未異動店家旁路（收益約 5～10 分／班，降低無用 CPU 與 Artifact 流量）
+
+待 P1 評估或完成後，若仍希望消除 15 台工作機對未異動店家的重複解壓／重壓：
+1. **`src/fr_db/hf_plan.py`**：當本輪為 `scoped` 批次且已有上一版 State 時，將 `frt-db-plan.json` 拆分為 `weights`（本次有抓到的異動店家，僅此群進入 DB 工作池）與 `carry_forward`（未異動、直接沿用的舊店名冊）。
+2. **`frt/sql-serving/direct_db16.py` 與 `crawl.yml` 終端驗收**：
+   - 驗收條件調整為「工作機已提交的異動店家 + `carry_forward` 沿用店家 = 完整全站名冊」（仍維持零少店與失敗率上限）。
+   - 對 `carry_forward` 店家，DB 16 直接依 index offset 從已驗證 SHA256 的上一版 `stores.pack.zst` **原樣位元拷貝（zero-recompress）**壓縮 frame 至新版 `stores.pack.zst`。
+   - 同步確認 `release.py` 讀取路徑（搭配 P1 的串流／Rust 讀取），確保省下的解壓時間不會轉移回 `release.py`。
+3. **60 天過期清理（`retain_shop`）策略**：局部批次僅對本次抓到的異動店家套用最新 `retention_at` 裁剪；全站 60 天過期清理統一由全量批次（或每日固定全量清一次）執行，維持 60 天歷史 State 與 23 小時 scoped 規則不變。
+
+#### 明確不優先執行
+- **增量地理格分片（只重算部分地理格）**：因牽動全站共用字典、全域排行、商品 ordinal 與前端解碼器，實作風險與維護成本遠高於 P1，不列入近期規劃。
+
