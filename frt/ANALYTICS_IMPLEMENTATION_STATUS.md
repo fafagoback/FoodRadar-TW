@@ -35,6 +35,9 @@
 - GA4 設定工作流程先前讀回事件保留期為 2 個月。PostHog 專案 API 讀回 Replay 保留設定為 30 天且關閉，免費方案產品資料保留依官方方案為 1 年。80% 和 100% 用量告警仍缺啟用及送達證據。
 
 ## 待正式收集驗收
+
+- [FRT 觀察頁](https://us.posthog.com/project/838931/dashboard/2553119) 已加入操作導覽，並將每週有效訪客、同次造訪漏斗、搜尋零結果、定位與載入成功率、導流率、成熟回訪置於前方。上述六張報表已由 PostHog API 強制重跑，均成功並回傳空資料。現場公開設定確認正式收集與 Replay 均關閉。
+- About 的分析告知已補上當前 GA4 與 PostHog 事件保留期間，退出控制仍可由 About 頁操作。
 - 兩家公開識別碼已由 GitHub CLI 設定。完成正式驗收後才能開啟 ANALYTICS_ENABLED 與 ANALYTICS_PRIVACY_VERIFIED。正式發版僅使用 source_run_id 留空的純前端部署。
 - Replay/原生 autocapture 尚未通過真實錄影隱私與免費用量驗收，保持 fail-closed。會員合併未有正式登入功能，尚無正式場景驗收；實驗未有正式假設，不發假曝光或結果。
 - 真實 GA4 network payload、實際 UI 各埋點、資料正式送達及報表數值仍須實測；無瀏覽器的本次工作僅能以隔離 SDK、DOM fixture 與 API 驗證。這不等於已收集正式使用者行為。
