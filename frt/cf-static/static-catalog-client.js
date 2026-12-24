@@ -566,7 +566,7 @@ export async function scopedOverview(location) {
   return {
     meta: {
       ...m.meta,
-      application: "FoodRadar",
+      application: "Discount Monster",
       latest_batch: m.batch,
       latest_processed_at: m._latestTime,
       baseline_processed_at: m._baselineTime,

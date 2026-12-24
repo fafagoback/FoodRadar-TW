@@ -1,6 +1,7 @@
 """Finalize static site dist directory: stamp release version, bust asset cache, write version.json."""
 import argparse, hashlib, json, os, re
 from pathlib import Path
+from public_asset_guard import sanitize_web, audit_public
 
 ASSET_EXTS = (".css", ".js", ".mjs")
 
@@ -10,8 +11,8 @@ def compute_asset_hash(dist_dir: Path) -> str:
     files = sorted(
         p for p in dist_dir.rglob("*")
         if p.is_file()
-        and p.suffix in ASSET_EXTS
-        and "data" not in p.relative_to(dist_dir).parts
+        and (p.suffix in (*ASSET_EXTS, ".html") or p.name == "manifest.json")
+        and "version.json" != p.name
     )
     for p in files:
         rel = p.relative_to(dist_dir).as_posix()
@@ -49,15 +50,20 @@ DEFAULT_DATA_BASE = "https://discount-data.monsterport.com/"
 
 
 def finalize(dist_dir: Path, commit: str, data_base: str = DEFAULT_DATA_BASE) -> dict:
+    sanitize_web(dist_dir)
     tag = compute_asset_hash(dist_dir)
-    version = f"web-{commit[:12]}-{tag[:8]}"
+    version = f"web-{tag}"
+    analytics_config = dist_dir / "frt-analytics-config.js"
+    if analytics_config.is_file():
+        text = analytics_config.read_text(encoding="utf-8")
+        analytics_config.write_text(text.replace("__PUBLIC_SITE_VERSION__", version), encoding="utf-8")
 
     html_path = dist_dir / "index.html"
     html = html_path.read_text(encoding="utf-8")
-    if "__FOODRADAR_RELEASE__" in html:
-        if html.count("__FOODRADAR_RELEASE__") != 1:
-            raise ValueError("Unexpected __FOODRADAR_RELEASE__ placeholder count")
-        html = html.replace("__FOODRADAR_RELEASE__", version)
+    if "__DISCOUNTCATALOG_RELEASE__" in html:
+        if html.count("__DISCOUNTCATALOG_RELEASE__") != 1:
+            raise ValueError("Unexpected __DISCOUNTCATALOG_RELEASE__ placeholder count")
+        html = html.replace("__DISCOUNTCATALOG_RELEASE__", version)
     html = bust_html_assets(html, tag)
     html_path.write_text(html, encoding="utf-8")
 
@@ -69,6 +75,14 @@ def finalize(dist_dir: Path, commit: str, data_base: str = DEFAULT_DATA_BASE) ->
         bust_js_imports(dist_dir / js_name, tag)
 
     (dist_dir / "_headers").write_text(
+        "/address-data/*\n"
+        "  Access-Control-Allow-Origin: *\n"
+        "/address-data/data/manifest.json\n"
+        "  Cache-Control: no-store\n"
+        "/address-data/engine.mjs\n"
+        "  Cache-Control: no-cache\n"
+        "/address-data/fallback-batch.mjs\n"
+        "  Cache-Control: no-cache\n"
         "/version.json\n"
         "  Cache-Control: no-store\n"
         "/*.css\n"
@@ -82,7 +96,6 @@ def finalize(dist_dir: Path, commit: str, data_base: str = DEFAULT_DATA_BASE) ->
 
     meta = {
         "version": version,
-        "commit": commit,
         "asset_hash": tag,
         "data_base": data_base.rstrip("/") + "/",
         "storage": "cf-static-shards-v1",
@@ -91,6 +104,7 @@ def finalize(dist_dir: Path, commit: str, data_base: str = DEFAULT_DATA_BASE) ->
         json.dumps(meta, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    audit_public(dist_dir, commit=commit)
     print("FRT_STATIC_SITE_FINALIZED=" + json.dumps(meta, ensure_ascii=False), flush=True)
     return meta
 

@@ -1,6 +1,12 @@
 name: FRT 02｜資料與網頁發布
 run-name: "FRT 02｜${{ inputs.source_run_id != '' && '資料分片發布' || '前端網頁部署' }}｜#${{ github.run_number }}${{ inputs.handoff_label && format('｜承接 {0}', inputs.handoff_label) || inputs.source_run_number && format('｜承接 01 #{0}', inputs.source_run_number) || inputs.source_run_id && '｜承接 01（來源編號未提供）' || '' }}"
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'frt/cf-static/public_asset_guard.py'
+      - 'frt/cf-static/mirror_address.py'
+      - 'frt/cf-static/finalize_site.py'
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -46,7 +52,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy_data:
-    if: ${{ inputs.source_run_id != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id != '' }}
     name: 靜態分片資料發布（discount-data.monsterport.com）
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -91,6 +97,8 @@ jobs:
             Cache-Control: no-store
           EOF
           fi
+      - name: 檢查資料索引無內部專案識別資訊
+        run: python3 frt/cf-static/public_asset_guard.py dist-data
       - name: 部署切片至 Cloudflare Pages 資料站（monsterport-discount-data）
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
@@ -161,10 +169,10 @@ jobs:
         run: python3 frt/action_report.py pages
 
   deploy_web:
-    if: ${{ inputs.source_run_id == '' || inputs.deploy_web == true }}
+    if: ${{ github.event_name == 'push' || inputs.source_run_id == '' || inputs.deploy_web == true }}
     name: 純前端雙站部署（CF Pages + GitHub Pages，不含切片）
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -220,8 +228,11 @@ jobs:
           node frt/build_static_ui.mjs web
           rm -rf dist-cf dist-gh && mkdir -p dist-cf
           cp -a web/. dist-cf/
+          python3 frt/cf-static/mirror_address.py dist-cf/address-data
+          python3 -m unittest discover -s frt/tests -p test_public_asset_guard.py
           python3 frt/cf-static/finalize_site.py --dist dist-cf
           cp -al dist-cf dist-gh
+          rm -rf dist-gh/address-data
           python3 - <<'PY'
           from pathlib import Path
           gh = Path("dist-gh")
@@ -236,6 +247,7 @@ jobs:
               p.unlink()
               p.write_text(text, encoding="utf-8")
           PY
+          python3 frt/cf-static/public_asset_guard.py dist-gh
       - name: 部署純前端至 Cloudflare Pages（discount.monsterport.com）
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
@@ -257,6 +269,7 @@ jobs:
           const fs = require('node:fs');
           const expected = JSON.parse(fs.readFileSync('dist-cf/version.json', 'utf8'));
           (async () => {
+            const addressBase = 'https://discount.monsterport.com/address-data/';
             for (const [name, base] of [
               ['CF Pages', 'https://discount.monsterport.com/'],
               ['GitHub Pages', 'https://fafagoback.github.io/FoodRadar-TW/'],
@@ -270,7 +283,7 @@ jobs:
                   });
                   if (!r.ok) throw Error(`HTTP ${r.status}`);
                   const ver = await r.json();
-                  if (ver.version === expected.version && ver.asset_hash === expected.asset_hash) {
+                  if (ver.version === expected.version && ver.asset_hash === expected.asset_hash && !('commit' in ver)) {
                     console.log(`FRT_WEB_VERIFIED [${name}]=` + JSON.stringify(ver));
                     ok = true;
                     break;
@@ -282,6 +295,12 @@ jobs:
               }
               if (!ok) throw Error(`${name} web version mismatch (expected ${expected.version})`);
             }
+            const addr = await fetch(addressBase + 'data/manifest.json', {signal: AbortSignal.timeout(15000)});
+            if (!addr.ok || addr.headers.get('access-control-allow-origin') !== '*') throw Error('Address mirror unavailable or CORS missing');
+            const m = await addr.json();
+            if (!m.total || !m.buckets?.length) throw Error('Address mirror manifest incomplete');
+            const engine = await fetch(addressBase + 'engine.mjs?v=' + m.revision, {signal: AbortSignal.timeout(15000)});
+            if (!engine.ok || engine.headers.get('access-control-allow-origin') !== '*') throw Error('Address module unavailable or CORS missing');
           })().catch(e => { console.error(e); process.exit(1); });
           JS
 

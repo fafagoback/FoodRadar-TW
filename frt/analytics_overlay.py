@@ -26,7 +26,7 @@ def apply_analytics(web):
         "ga4_id": os.environ.get("GA4_MEASUREMENT_ID", ""),
         "posthog_key": os.environ.get("POSTHOG_KEY", ""),
         "posthog_host": os.environ.get("POSTHOG_HOST") or "https://us.i.posthog.com",
-        "app_version": os.environ.get("GITHUB_SHA", "local"),
+        "app_version": "__PUBLIC_SITE_VERSION__",
         "sample_version": os.environ.get("ANALYTICS_SAMPLE_VERSION") or "v1",
         "event_sample_rate": number("POSTHOG_EVENT_SAMPLE_RATE", 1),
         "impression_sample_rate": number("POSTHOG_IMPRESSION_SAMPLE_RATE", 1),

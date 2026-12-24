@@ -7,7 +7,7 @@ const fs=require('node:fs/promises');
  const page=await context.newPage();
  const report={checks:[],errors:[],network:[]};const check=(name,details={})=>{report.checks.push({name,...details});console.log('PASS',name,JSON.stringify(details))};
  page.on('pageerror',e=>report.errors.push(e.message));
- page.on('response',r=>{if(r.url().includes('github.io/Address/'))report.network.push({url:r.url(),status:r.status()})});
+ page.on('response',r=>{if(r.url().includes('discount.monsterport.com/address-data/'))report.network.push({url:r.url(),status:r.status()})});
  await fs.mkdir('address-demo-results',{recursive:true});
  try{
  await page.goto('http://127.0.0.1:8765/frt/address-search-demo.html');

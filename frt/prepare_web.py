@@ -40,7 +40,7 @@ def build_share_logo(web):
 def apply_seo(web):
     """Site metadata and public help page; primary CF Pages site is indexable by default."""
     production = os.environ.get("FRT_SEO_PRODUCTION", "1") != "0"
-    url = "https://discount.monsterport.com/" if production else "https://fafagoback.github.io/FoodRadar-TW/"
+    url = "https://discount.monsterport.com/"
     title = "省錢怪獸｜找出真降價，排除假優惠｜Uber Eats 歷史價格比價"
     description = "拒絕假買一送一！省錢怪獸追蹤全台 Uber Eats 歷史優惠價格，以最後商品價格除以取得數量，換算實質單價，幫您查詢附近買一送一、商品降價及外送優惠。"
     build_share_logo(web)
@@ -72,7 +72,7 @@ def apply_seo(web):
             "@context": "https://schema.org",
             "@type": "WebSite",
             "name": "省錢怪獸",
-            "alternateName": ["Discount Monster", "FoodRadar-TW"],
+            "alternateName": "Discount Monster",
             "url": url,
             "description": description,
             "inLanguage": "zh-TW",
@@ -589,7 +589,7 @@ def main():
         (ROOT/"scripts"/"apply_fresh_dashboard.py").write_bytes(subprocess.check_output(["git","-C",str(checkout),"show",core+":scripts/apply_fresh_dashboard.py"]))
     web=ROOT/"web"
     # Remove unused legacy SQLite / HF V6 / V10 client scripts so they are never deployed.
-    for obsolete in ("sqlite-storage.js", "sqlite-catalog.js", "catalog-v10-engine.js", "catalog-v10-worker.js", "catalog-v10-client.js", "relational-v6-vfs-entry.js"):
+    for obsolete in ("sqlite-storage.js", "sqlite-catalog.js", "catalog-v10-engine.js", "catalog-v10-worker.js", "catalog-v10-client.js", "relational-v6-vfs-entry.js", "consumer-bridge.html", "consumer-bridge.js"):
         obsolete_path = web / obsolete
         if obsolete_path.exists():
             obsolete_path.unlink()
@@ -1391,7 +1391,7 @@ html{--frt-deal-stripe:#f3f3ef;--frt-deal-divider:#a5aaa4}
           <div class="frt-address-row"><input id="frt-address" type="search" autocomplete="off" enterkeyhint="search" placeholder="輸入縣市、道路及門牌" aria-describedby="frt-location-status"><button type="submit" id="frt-search-location">搜尋</button></div>
           <div id="frt-address-candidates" aria-label="地址搜尋結果"></div>
           <input id="frt-lat" type="hidden"><input id="frt-lon" type="hidden">
-          <a class="frt-address-source" href="https://lab-google.github.io/Address/" target="_blank" rel="noopener">地址資料來源</a>
+          <a class="frt-address-source" href="https://data.gov.tw/" target="_blank" rel="noopener">地址資料來源</a>
         </div>''', source, count=1, flags=re.S)
     if toggles != 1 or panels != 1:
         raise RuntimeError("FRT address entry contract changed")

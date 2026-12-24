@@ -6,9 +6,11 @@ function makeSignal(signal,ms=15000){const t=AbortSignal.timeout(ms);if(!signal)
 async function bytes(url,signal){const r=await fetch(url,{cache:'default',signal:makeSignal(signal)});if(!r.ok)throw Error('HTTP '+r.status);return r.arrayBuffer()}
 async function json(url,signal){return JSON.parse(new TextDecoder().decode(await bytes(url,signal)))}
 async function load(signal){if(!dataPromise)dataPromise=(async()=>{
- let last;for(const base of ['https://lab-google.github.io/Address/','https://hub-google.github.io/Address/']){
+ let last;for(const base of ['https://discount.monsterport.com/address-data/']){
  try{
- const [engine,meta,admin]=await Promise.all([import(base+'engine.mjs'),json(base+'data/manifest.json',signal),json(base+'data/admin.json',signal)]);
+ const meta=await json(base+'data/manifest.json',signal);
+ const v='?v='+encodeURIComponent(meta.revision);
+ const [engine,admin]=await Promise.all([import(base+'engine.mjs'+v),json(base+'data/admin.json'+v,signal)]);
  if(!meta.total||!meta.revision||!Array.isArray(meta.buckets)||!admin.roads)throw Error('地址索引不完整');
  meta.admin=admin;
  if(meta.quality_flags_sha256){const q=await json(base+'data/quality-review.json?v='+encodeURIComponent(meta.quality_flags_sha256),signal);if(q.generated_at!==meta.generated_at||q.points?.length!==meta.coordinate_review_count)throw Error('品質旗標不一致');meta.reviewPoints=new Set(q.points.map(([lat,lon])=>engine.coordinateKey(lat,lon)))}
@@ -31,7 +33,7 @@ export async function lookup(raw,opts={}){
  const canFallback=['not_found','normalized_only','data_unavailable'].includes(mapped.status)||(mapped.status==='invalid'&&p.textStructure?.kind==='missing_door');
  if(!canFallback)return mapped;
  try{
-  const {convertByAction}=await import(d.base+'fallback-batch.mjs');
+  const {convertByAction}=await import(d.base+'fallback-batch.mjs?v='+encodeURIComponent(d.meta.revision));
   const fb=await convertByAction(raw,{baseUrl:d.base,onStatus:opts.onFallback,signal:opts.signal});
   if(fb.status==='matched'&&valid(fb))return fb;
   return {...mapped,warning:fb.warning||mapped.warning};
