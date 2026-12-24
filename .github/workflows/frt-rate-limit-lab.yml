@@ -1,0 +1,38 @@
+name: FRT / isolated offline 429 policy lab (no crawler)
+on:
+  push:
+    branches: ["experiment/frt-rate-limit-offline-20261224"]
+    paths:
+      - "frt/rate-limit-lab/**"
+      - ".github/workflows/frt-rate-limit-lab.yml"
+
+permissions:
+  contents: read
+concurrency:
+  group: frt-offline-rate-limit-lab
+  cancel-in-progress: false
+
+jobs:
+  mock-benchmark:
+    if: github.ref == 'refs/heads/experiment/frt-rate-limit-offline-20261224' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Offline mock contract and 144 paired-seed scenarios
+        env:
+          PYTHONHASHSEED: "0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B frt/rate-limit-lab/benchmark.py --output rate-limit-lab-output
+          cat rate-limit-lab-output/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload only synthetic metrics (one day)
+        uses: actions/upload-artifact@v4
+        with:
+          name: frt-offline-rate-limit-results
+          path: rate-limit-lab-output/
+          retention-days: 1
+          if-no-files-found: error
