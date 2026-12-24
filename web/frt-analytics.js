@@ -13,7 +13,9 @@
     const normalized=String(raw||'').normalize('NFKC').trim();
     const unsafe=normalized.length>24||/[0-9@:/\\+\n\r]|[縣市區鄉鎮村里路街巷弄號樓]|(?:先生|小姐|聯絡|電話|地址|姓名)/u.test(normalized);
     const food=/(飯|麵|麺|湯|茶|咖啡|奶|餅|蛋|肉|雞|牛|豬|魚|蝦|豆|菜|堡|披薩|火鍋|壽司|便當|果汁|飲料|可樂|麥當勞|肯德基|星巴克|全家|全聯|滷味|水餃|甜點|冰淇淋|pizza|burger|coffee|sushi)/iu.test(normalized);
-    return {keyword:!unsafe&&food&&/^[\p{L}\s-]+$/u.test(normalized)?normalized:'[redacted_pii]',keyword_length:normalized.length,is_redacted:unsafe||!food||!/^[\p{L}\s-]+$/u.test(normalized)};
+    // Permit recognizable food/category compositions (including not-yet-listed combinations), not arbitrary names.
+    const recognizable=/^(?:(?:雞肉|牛肉|豬肉|魚肉|海鮮|雞腿|豬排|牛排|牛腩|雞排|雞塊|雞翅|鹹酥|炸|烤|炒|煮|蒸|滷|燒|煎|燉|香|辣|麻辣|酸辣|日式|韓式|台式|泰式|義式|美式|中式|黑松露|松露|奶油|起司|芝士|奶酪|番茄|咖哩|咖喱|椒麻|紅燒|清燉|蒜香|奶茶|紅茶|綠茶|烏龍|珍珠|無糖|微糖|全糖|半糖|少冰|去冰|雞|牛|豬|魚|蝦|豆|蔬|菜|蛋|飯|麵|麺|湯|茶|奶|咖啡|拿鐵|餅|肉|堡|披薩|火鍋|壽司|便當|果汁|飲料|可樂|麥當勞|肯德基|星巴克|全家|全聯|滷味|水餃|甜點|冰淇淋|布丁|蛋糕|麵包|吐司|三明治|漢堡|薯條|沙拉|可頌|義大利|拉麵|烏龍麵|米粉|粉絲|粥|餛飩|包子|饅頭|蘿蔔糕|鮮奶|豆漿|肉圓|鹹粥|雞蛋糕|車輪餅|咖啡因|pizza|burger|coffee|sushi|chicken|beef|rice|noodle|tea|milk|sandwich|salad|latte|[\s-]))+$/iu.test(normalized);
+    return {keyword:!unsafe&&food&&recognizable?normalized:'[redacted_pii]',keyword_length:normalized.length,is_redacted:unsafe||!food||!recognizable};
   };
   const bucket=(s)=>{let h=2166136261;for(const x of String(s)){h=Math.imul(h^x.charCodeAt(0),16777619);}return (h>>>0)/4294967296;};
   const rate=(key,fallback)=>Number.isFinite(c[key])?Math.max(0,Math.min(1,c[key])):fallback;
@@ -23,12 +25,13 @@
   const remove=k=>{try{localStorage.removeItem('frt.analytics.'+k)}catch{}};
   const safePath=()=>location.pathname.includes('about')?'/about':'/';
   const source=()=>{try{const h=new URL(document.referrer).hostname.toLowerCase();return h.includes('google.')?'search':h.endsWith('threads.net')||h.endsWith('threads.com')?'threads':h.endsWith('ptt.cc')?'ptt':h?'referral':'direct'}catch{return 'direct'}};
+  const safeReferrer=()=>({search:'https://www.google.com/',threads:'https://www.threads.net/',ptt:'https://www.ptt.cc/'})[source()]||location.origin+'/';
   const browser=()=>/Line\//i.test(navigator.userAgent)?'line':/FBAN|FBAV|Instagram|;\s*wv\b/i.test(navigator.userAgent)?'in_app':/CriOS|Chrome/i.test(navigator.userAgent)?'chrome':/Safari/i.test(navigator.userAgent)?'safari':'other';
   let initialized=false, active=false, visitor=null, session=null, pageId=null, panel='location', generation, member, provider={}, prospect=[], first=false;
   const seen=new Map(),assignments=new Map(),exposures=new Set();
   const coreRate=()=>rate('event_sample_rate',1);
   const idFields=new Set(['request_id','query_id','action_id','impression_id','impression_batch_id','interval_id','metric_id','public_item_id','public_store_id']);
-  const enumFields={panel:panels,entry_panel:panels,landing_panel:panels,from_panel:panels,method:new Set(['geolocation','manual_address','auto_saved','radius_change']),status:new Set(['success','empty','error','cancelled','unknown']),result_count_status:new Set(['known','unknown']),metric_name:new Set(['LCP','INP','CLS']),rating:new Set(['good','needs-improvement','poor']),location_region:new Set(['unknown']),discount_band:new Set(['50_plus','30_49','1_29','zero']),source_category:new Set(['search','threads','ptt','referral','direct']),action_name:new Set(['refresh_data','all_products_search','page_change','open_external','price_history','outbound_order','outbound_map','item_link','store_link']),destination_type:new Set(['outbound_order','outbound_map']),error_source:new Set(['api','geolocation','runtime']),error_message:new Set(['data_load_failed','runtime_error']),filter_type:new Set(['summary_card','discount_range','savings_range','sort_toggle','sort_clear','filter']),identity_status:new Set(['persistent','ephemeral','debug'])};
+  const enumFields={panel:panels,entry_panel:panels,landing_panel:panels,from_panel:panels,method:new Set(['geolocation','manual_address','auto_saved','radius_change']),status:new Set(['success','empty','error','cancelled','unknown']),result_count_status:new Set(['known','unknown']),metric_name:new Set(['LCP','INP','CLS']),rating:new Set(['good','needs-improvement','poor']),location_region:new Set(['unknown']),discount_band:new Set(['50_plus','30_49','1_29','zero']),source_category:new Set(['search','threads','ptt','referral','direct']),action_name:new Set(['refresh_data','all_products_search','page_change','open_external','price_history','outbound_order','outbound_map','item_link','store_link']),destination_type:new Set(['outbound_order','outbound_map']),error_source:new Set(['api','geolocation','runtime']),error_message:new Set(['data_load_failed','runtime_error']),filter_type:new Set(['summary_card','discount_range','savings_range','sort_toggle','sort_clear','filter']),identity_status:new Set(['persistent','ephemeral','debug']),search_type:panels,filter_value:panels,load_type:new Set(['dashboard']),value_type:new Set(['visible_deals']),entry_point:new Set(['header']),interaction_type:new Set(['click']),assignment_unit:new Set(['visitor']),exit_reason:new Set(['section_changed','hidden','pagehide','interval']),reason:new Set(['superseded','user_cancelled','data_busy']),error_reason:new Set(['permission_denied','position_unavailable','timeout','invalid_radius','invalid_position','address_not_found','address_lookup_failed','data_load_failed','stale_request','runtime_error','loading','empty','clipboard_failed'])};
   const permitted=()=>!!c.enabled&&((c.debug&&['localhost','127.0.0.1','::1'].includes(location.hostname))||(!c.debug&&(c.hosts||[]).includes(location.hostname)&&location.protocol==='https:'&&!location.search&&!location.hash))&&read('optout')!==true&&navigator.globalPrivacyControl!==true;
   const gaFields=new Set(['method','success','duration_ms','error_reason','load_type','status','value_type','time_to_value_ms','action_name','destination_type','discount_band','panel','error_source','source_category']);
   function clean(field,v){
@@ -42,7 +45,7 @@
     if(field==='outbound_url')return ['https://www.google.com','https://maps.google.com','https://www.ubereats.com'].includes(v)?v:undefined;
     if(field==='active_filters'||field==='sort_rules'){
       if(!v||typeof v!=='object')return undefined;
-      return Object.fromEntries(Object.entries(v).filter(([k,x])=>/^(panel|discountMinPct|discountMinSavings|(?:discount|store|product|promo|global)Sort|sort_rules)$/.test(k)&&(typeof x==='number'||typeof x==='string'&&codes.test(x))));
+      return Object.fromEntries(Object.entries(v).filter(([k,x])=>/^(panel|discountMinPct|discountMinSavings|(?:discount|store|product|promo|global)Sort|sort_rules)$/.test(k)&&(typeof x==='number'&&Number.isFinite(x)||typeof x==='string'&&/^(?:[a-z]+_)*(?:asc|desc|default|none|location|discounts|stores|products|promos|global_search|about)$/.test(x))));
     }
     if(field==='items')return Array.isArray(v)?v.slice(0,20).map(row=>Object.fromEntries(['impression_id','public_store_id','public_item_id','position_index','discount_band'].map(k=>[k,clean(k,row?.[k])]).filter(([,x])=>x!==undefined))):undefined;
     if(textFields.has(field))return undefined; // Public IDs suffice; never forward uncontrolled text.
@@ -95,10 +98,10 @@
     if(/^G-[A-Z0-9]+$/.test(c.ga4_id||'')){
       window.dataLayer=window.dataLayer||[];const gtag=(...a)=>window.dataLayer.push(a);
       gtag('consent','default',{ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied',analytics_storage:'granted'});
-      gtag('js',new Date());gtag('config',c.ga4_id,{send_page_view:false,allow_google_signals:false,allow_ad_personalization_signals:false,page_location:location.origin+safePath(),page_referrer:''});
-      provider.ga4=e=>{if(!permitted())return;const p=Object.fromEntries(Object.entries(e.properties).filter(([k])=>gaFields.has(k)));gtag('event',e.event_name,{...p,product:'frt',send_to:c.ga4_id,page_location:location.origin+safePath(),page_referrer:''})};
-      provider.page=panel=>permitted()&&gtag('event','page_view',{page_location:location.origin+safePath(),page_referrer:'',page_title:'省錢怪獸 '+panel,send_to:c.ga4_id,product:'frt',panel,source_category:session.source});
-      provider.identify=id=>gtag('config',c.ga4_id,{user_id:id,send_page_view:false});
+      gtag('js',new Date());gtag('config',c.ga4_id,{send_page_view:false,allow_google_signals:false,allow_ad_personalization_signals:false,page_location:location.origin+safePath(),page_referrer:safeReferrer()});
+      provider.ga4=e=>{if(!permitted())return;const p=Object.fromEntries(Object.entries(e.properties).filter(([k])=>gaFields.has(k)));gtag('event',e.event_name,{...p,product:'frt',send_to:c.ga4_id,page_location:location.origin+safePath(),page_referrer:safeReferrer()})};
+      provider.page=panel=>permitted()&&gtag('event','page_view',{page_location:location.origin+safePath(),page_referrer:safeReferrer(),page_title:'省錢怪獸 '+panel,send_to:c.ga4_id,product:'frt',panel,source_category:session.source});
+      provider.identify=id=>permitted()&&gtag('config',c.ga4_id,{user_id:id,send_page_view:false});
       provider.page(panel);drain(true);
       loadScript('https://www.googletagmanager.com/gtag/js?id='+c.ga4_id).catch(()=>{});
     }

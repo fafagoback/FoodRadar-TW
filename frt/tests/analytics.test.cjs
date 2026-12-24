@@ -105,3 +105,16 @@ test('one focused tab owns engagement lease, release transfers ownership',()=>{
  assert.equal(a.api.ownsEngagement(),true);assert.equal(b.api.ownsEngagement(),false);
  a.api.releaseEngagement();assert.equal(b.api.ownsEngagement(),true);
 });
+test('food-like free text with a personal name is redacted, new recognizable food combinations survive',()=>{
+ const {api}=runtime();
+ assert.equal(api.cleanKeyword('王小明雞肉飯').is_redacted,true);
+ assert.equal(api.cleanKeyword('黑松露雞肉飯').keyword,'黑松露雞肉飯');
+ assert.equal(api.cleanKeyword('椒麻雞肉飯').is_redacted,false);
+});
+test('free-form error and cancellation fields cannot transmit user text',()=>{
+ const {api,emitted}=runtime();
+ api.track('location_searched',{request_id:'fixture_id',method:'geolocation',success:false,duration_ms:20,error_reason:'private_name'});
+ assert.equal(emitted.at(-1).properties.error_reason,undefined);
+ api.track('location_cancelled',{request_id:'fixture_id',method:'geolocation',duration_ms:20,reason:'user_cancelled'});
+ assert.equal(emitted.at(-1).properties.reason,'user_cancelled');
+});

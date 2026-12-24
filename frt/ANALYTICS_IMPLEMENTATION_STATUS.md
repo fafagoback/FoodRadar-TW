@@ -1,18 +1,21 @@
 # FRT Analytics V3.0 實作與驗收狀態（2026-12-24）
 
-規格：[FRT_ANALYTICS.md](FRT_ANALYTICS.md)。此提交擴充前端實作與實際 PostHog 報表，不是 V3 正式啟用驗收報告。未通過的項目不得視為完成。既有資料及爬蟲流程不變。
+規格：[FRT_ANALYTICS.md](FRT_ANALYTICS.md)。本次 analytics 提交不更動既有資料及爬蟲流程；同步尊重另案 FRT 解耦已將 analytics 原始前端移至 web/frt-analytics*.js 的結構。尚未完成正式流量驗收；不可用測試事件或空圖冒充實際流量。
 
-## 已實作與回歸驗證
-- 32 個事件 registry、集中 API、兩家 adapter、匿名識別/session、host/opt-out/debug 閘門、核心穩定 visitor 採樣、獨立曝光與診斷採樣、清潔資料、限時有限記憶體佇列。
-- 定位開始/結果/取消、資料載入、列表搜尋與結果、卡片及篩選、頁面、可見性與曝光、點擊、導流、剪貼簿、回饋入口、錯誤限流、實驗分組/曝光介面。新增跨 tab engagement lease、曝光 query 去重、停留區間、結果終態區分、官方 web-vitals bundle 建置及 API 接入。
-- FRT-only overlay、about 隱私與退出、靜態 assets cache bust、Actions 公開配置；保留 MAIN 其他變更與公開資產來源遮蔽。
-- Node 測試 15 項通過，含 mock SDK 的實際 adapter projection、opt out、sample、跨 tab lease、實驗、安全閘門。Python compile、JS syntax 檢查通過；以固定 FR web/core 的 GitHub 文字 fixture 實際建置 FRT overlay、finalize 及 public_asset_guard 通過。
-- 未完整安裝官方 npm 供應商套件或執行 Actions；未用瀏覽器，無 live SDK network 或 replay 驗收。回歸測試不能視同完整真實站點驗收。
+## 實際設定（已確認）
+- GA4 既有 FRT stream G-VE6GV2970Z；使用既有 MonsterPort service account，透過 [GA4 API 設定 Action](https://github.com/lab-google/MonsterPort/actions/runs/51523440910) 成功核驗 8 個事件維度、2 個關鍵事件及關閉該 stream 的 enhanced measurement；Data API runReport 成功；[第二次 GA4 報表驗證](https://github.com/lab-google/MonsterPort/actions/runs/51524567802) 七組報表 API 請求均成功，未輸出任何使用者資料。該流程確認正確 host 及 Asia/Taipei 時區後才執行。未把任何授權金鑰存到 FRT。
+- PostHog MP 專案 838931 安全設置經使用者確認後實際 PATCH 並讀回：Asia/Taipei、IP 匿名化、autocapture / 自動 exceptions / 自動 Web Vitals / Console / performance / heatmaps / session replay / dead clicks 關閉；這些不會關閉 wrapper 自訂事件。未新增付費產品。
+- [MONSTERPORT｜FRT 使用者行為](https://us.posthog.com/project/838931/dashboard/2553119) 確認 33 個 tiles；20 個 native 報表與 13 個 canonical HogQL 報表，其中包括同 session 依序漏斗、WVU、成功率、零結果率、導流率、CTR、成熟觀察窗 D1/D7/D30、實驗分組及曝光、停留與體驗、資料品質。13 個 HogQL 查詢已實際執行確認語法/形狀可用，無正式事件故尚未驗證實際數值。Native SDK 口徑不冒充 canonical 口徑。
+- 20 個 native 報表可重建定義：`analytics-posthog-reports.json`；13 個 canonical 報表：`analytics-posthog-canonical-reports.json`。GA4 Admin API 設定及 GA4 Data API 報表規格：`analytics_ga4_setup.py`、`analytics-ga4-reports.json`。
+- 既有 PostHog 免費帳戶查得無付費方案，月 100 萬 events / 5 千錄影，查核當時使用量零；未變更付款設定。供應商帳務用量及告警尚須實測核驗。
 
-## 已實際建立的後台報表
-- [MONSTERPORT｜FRT 使用者行為](https://us.posthog.com/project/838931/dashboard/2553119)，既有 MP 專案 838931，API 建立並讀回確認 20 個 tiles，限定 product=frt / environment=production；目前無正式事件，空圖屬正常，未偽造流量。
-- Native visitor/7日漏斗/留存採 SDK 口徑，不冒充 canonical session/WVU。實際已儲存定義：`analytics-posthog-reports.json`。精確自訂口徑與 HogQL 待驗範本：`ANALYTICS_METRICS.md`；必須在有正式 schema/data 後驗證並儲存剩餘 custom SQL 報表。
-- 既有 PostHog 免費帳戶查得無付費方案，月 100 萬 events / 5 千錄影，使用量為零（查核當時），未變更付款設定；未實作自動額度告警。
-- GA4 Admin API 重複執行設定：`analytics_ga4_setup.py`（預設 dry-run）、GA4 Data API 報表規格：`analytics-ga4-reports.json`。GA4 管理權限、實際 property/stream、Measurement ID 尚未取得；沒有設定 GA4 雲端帳號或報表。GA4 enhanced measurement、保存期、Google Signals 等需依同一 property 權限核驗；不擅自更動共用 property。
-- GitHub Actions variables 尚無此連接器寫入/dispatch 能力；不能宣稱已配置 ID 或完成前端部署。正式上線需完成供應商 privacy/network/retention/quota 驗收，填入 GA4_MEASUREMENT_ID、POSTHOG_KEY、POSTHOG_HOST，才可設 ANALYTICS_ENABLED=true 與 ANALYTICS_PRIVACY_VERIFIED=true。預設兩者為 false。PostHog Replay 仍強制關閉，需實際錄影及網路驗收；SDK autocapture 關閉，熱點僅安全控制 ID 自訂事件。未開啟任何付費產品。
-- 尚未完全驗收：32 個事件逐一業務 UI fixture、嚴格同 session 漏斗/CTR、實驗護欄、會員合併、精確地域、完整報表、Replay、GA4 設定及實際送達。未經驗收不開啟正式收集。
+## 程式與驗收
+- 32 個事件 registry、集中 API、兩家 adapter、匿名身分/session、host/opt-out/debug 閘門、核心穩定 visitor 採樣、獨立曝光與診斷採樣、資料清潔、有限佇列。
+- 定位開始/結果/取消、資料載入、列表搜尋與結果、卡片及篩選、頁面、曝光、點擊、導流、剪貼簿、回饋入口、錯誤限流、實驗分組/曝光介面；跨 tab engagement lease、曝光 query 去重、停留區間、官方 web-vitals bundle。
+- 本機 Node tests、固定 FR web/core 文字 fixture 建置、finalize 和 public_asset_guard 已通過；官方 SDK/npm bundle 的 GitHub Actions [隔離 DOM/網路驗證](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51524108684) 通過。沒有開瀏覽器、沒有送測試資料到 production。
+- 搜尋字詞以食物詞彙組合而非現有商品清單放行，對自由敘述及疑似姓名從嚴遮蔽，會增加部分合法關鍵字的遮蔽率；避免原始自由文字外送。GA4 referrer 僅傳固定核准來源首頁或自己站點；來源種類另傳 source_category，原始 URL/query/完整 referrer 不送。
+
+## 待正式部署與驗收
+- GitHub connector 能提交 MAIN，無 Actions Variables 寫入及 dispatch endpoint。需使用 repository variables 注入公開 GA4_MEASUREMENT_ID / POSTHOG_KEY，預設停用。完成正式驗收與配置才設 ANALYTICS_ENABLED / ANALYTICS_PRIVACY_VERIFIED 為 true；需驗證雙站純前端部署及正式收集。不可把私人 API key 或 GCP service account secret 放到瀏覽器。
+- Replay/原生 autocapture 尚未通過真實錄影隱私與免費用量驗收，保持 fail-closed。會員合併未有正式登入功能，尚無正式場景驗收；實驗未有正式假設，不發假曝光或結果。
+- 真實 GA4 network payload、實際 UI 各埋點、資料正式送達及報表數值仍須實測；無瀏覽器的本次工作僅能以隔離 SDK、DOM fixture 與 API 驗證。這不等於已收集正式使用者行為。
