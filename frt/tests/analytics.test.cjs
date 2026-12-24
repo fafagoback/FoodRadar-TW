@@ -118,3 +118,11 @@ test('free-form error and cancellation fields cannot transmit user text',()=>{
  api.track('location_cancelled',{request_id:'fixture_id',method:'geolocation',duration_ms:20,reason:'user_cancelled'});
  assert.equal(emitted.at(-1).properties.reason,'user_cancelled');
 });
+test('long food-like input is redacted before vocabulary matching',()=>{
+ const {api}=runtime();
+ const keyword='\u96de\u8089'.repeat(100)+'!';
+ const cleaned=api.cleanKeyword(keyword);
+ assert.equal(cleaned.keyword,'[redacted_pii]');
+ assert.equal(cleaned.keyword_length,keyword.length);
+ assert.equal(cleaned.is_redacted,true);
+});

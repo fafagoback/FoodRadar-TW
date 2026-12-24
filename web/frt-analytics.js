@@ -12,10 +12,11 @@
   const cleanKeyword=raw=>{
     const normalized=String(raw||'').normalize('NFKC').trim();
     const unsafe=normalized.length>24||/[0-9@:/\\+\n\r]|[縣市區鄉鎮村里路街巷弄號樓]|(?:先生|小姐|聯絡|電話|地址|姓名)/u.test(normalized);
+    if(unsafe)return {keyword:'[redacted_pii]',keyword_length:normalized.length,is_redacted:true};
     const food=/(飯|麵|麺|湯|茶|咖啡|奶|餅|蛋|肉|雞|牛|豬|魚|蝦|豆|菜|堡|披薩|火鍋|壽司|便當|果汁|飲料|可樂|麥當勞|肯德基|星巴克|全家|全聯|滷味|水餃|甜點|冰淇淋|pizza|burger|coffee|sushi)/iu.test(normalized);
     // Permit recognizable food/category compositions (including not-yet-listed combinations), not arbitrary names.
     const recognizable=/^(?:(?:雞肉|牛肉|豬肉|魚肉|海鮮|雞腿|豬排|牛排|牛腩|雞排|雞塊|雞翅|鹹酥|炸|烤|炒|煮|蒸|滷|燒|煎|燉|香|辣|麻辣|酸辣|日式|韓式|台式|泰式|義式|美式|中式|黑松露|松露|奶油|起司|芝士|奶酪|番茄|咖哩|咖喱|椒麻|紅燒|清燉|蒜香|奶茶|紅茶|綠茶|烏龍|珍珠|無糖|微糖|全糖|半糖|少冰|去冰|雞|牛|豬|魚|蝦|豆|蔬|菜|蛋|飯|麵|麺|湯|茶|奶|咖啡|拿鐵|餅|肉|堡|披薩|火鍋|壽司|便當|果汁|飲料|可樂|麥當勞|肯德基|星巴克|全家|全聯|滷味|水餃|甜點|冰淇淋|布丁|蛋糕|麵包|吐司|三明治|漢堡|薯條|沙拉|可頌|義大利|拉麵|烏龍麵|米粉|粉絲|粥|餛飩|包子|饅頭|蘿蔔糕|鮮奶|豆漿|肉圓|鹹粥|雞蛋糕|車輪餅|咖啡因|pizza|burger|coffee|sushi|chicken|beef|rice|noodle|tea|milk|sandwich|salad|latte|[\s-]))+$/iu.test(normalized);
-    return {keyword:!unsafe&&food&&recognizable?normalized:'[redacted_pii]',keyword_length:normalized.length,is_redacted:unsafe||!food||!recognizable};
+    return {keyword:food&&recognizable?normalized:'[redacted_pii]',keyword_length:normalized.length,is_redacted:!food||!recognizable};
   };
   const bucket=(s)=>{let h=2166136261;for(const x of String(s)){h=Math.imul(h^x.charCodeAt(0),16777619);}return (h>>>0)/4294967296;};
   const rate=(key,fallback)=>Number.isFinite(c[key])?Math.max(0,Math.min(1,c[key])):fallback;

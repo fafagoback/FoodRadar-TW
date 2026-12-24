@@ -15,7 +15,14 @@
 - 本機 Node tests、固定 FR web/core 文字 fixture 建置、finalize 和 public_asset_guard 已通過；官方 SDK/npm bundle 的 GitHub Actions [隔離 DOM/網路驗證](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51524108684) 通過。沒有開瀏覽器、沒有送測試資料到 production。
 - 搜尋字詞以食物詞彙組合而非現有商品清單放行，對自由敘述及疑似姓名從嚴遮蔽，會增加部分合法關鍵字的遮蔽率；避免原始自由文字外送。GA4 referrer 僅傳固定核准來源首頁或自己站點；來源種類另傳 source_category，原始 URL/query/完整 referrer 不送。
 
+## CLI／API 上線前複核
+
+- FRT repository 已配置公開 GA4 與 PostHog 識別碼、US ingestion host，以及 v1 採樣（核心 100%、曝光 100%、診斷 10%）。由專案 838931 讀取公開 token。正式收集、隱私驗收、Debug、Replay、Heatmap、Autocapture 與實驗開關皆為 false。
+- PostHog 專案 API 讀回 Asia/Taipei、IP 匿名化、原生 Autocapture 與 Replay 停用。組織帳務 API 確認為免費方案且無有效付費訂閱，本期上限為 100 萬 events 與 5,000 web recordings，查核時兩項使用量皆為 0。額度告警與保留期仍需驗收。
+- 修正超長或疑似個資的搜尋詞直接遮蔽，避免進入詞彙比對。Node 回歸測試 18 項通過。
+- 核心報表既有 PostHog 定義以 production 環境篩選。現行 wrapper 尚無正式站合成事件的隔離路徑，GA4 亦尚缺測試流量排除證據。正式收集、供應商送達、實際 UI 事件矩陣、Replay 遮蔽與實際用量仍待驗收。此輪未送出任何正式或合成事件。
+
 ## 待正式部署與驗收
-- GitHub connector 能提交 MAIN，無 Actions Variables 寫入及 dispatch endpoint。需使用 repository variables 注入公開 GA4_MEASUREMENT_ID / POSTHOG_KEY，預設停用。完成正式驗收與配置才設 ANALYTICS_ENABLED / ANALYTICS_PRIVACY_VERIFIED 為 true；需驗證雙站純前端部署及正式收集。不可把私人 API key 或 GCP service account secret 放到瀏覽器。
+- 兩家公開識別碼已由 GitHub CLI 設定。完成正式驗收後才能開啟 ANALYTICS_ENABLED 與 ANALYTICS_PRIVACY_VERIFIED。正式發版僅使用 source_run_id 留空的純前端部署。
 - Replay/原生 autocapture 尚未通過真實錄影隱私與免費用量驗收，保持 fail-closed。會員合併未有正式登入功能，尚無正式場景驗收；實驗未有正式假設，不發假曝光或結果。
 - 真實 GA4 network payload、實際 UI 各埋點、資料正式送達及報表數值仍須實測；無瀏覽器的本次工作僅能以隔離 SDK、DOM fixture 與 API 驗證。這不等於已收集正式使用者行為。
