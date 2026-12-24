@@ -49,4 +49,5 @@
 - 2026-12-24 已依上線指示開啟核心正式收集。[純前端雙站部署](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51544664740) 與 [SDK 驗收](https://github.com/fafagoback/FoodRadar-TW/actions/runs/51544837472) 均通過。雙站版本為 `web-f3b88ebbc70d79a5ad1d`，只允許 `https://discount.monsterport.com` 收集。資料分片與清理略過。
 - GA4 正式上線驗收改為透過 Data API 讀取已確認 FRT stream 的 Realtime 事件彙總，這次不送 GA4 合成事件，也不調整 property 層級的 Developer Traffic filter。該 filter 狀態仍待確認，合成測試仍須攔截或使用獨立測試環境。
 - [GA4 Realtime 正式驗收](https://github.com/lab-google/MonsterPort/actions/runs/51544946764) 已讀取 1 筆 `page_view`。PostHog 另以 Node.js 載入正式站同版設定、wrapper 和 SDK，攔截並確認 `visitor_first_observed`、`session_started`、`section_viewed` 已進入送出批次，且沒有把診斷流量送到正式報表。
+- PostHog 已從上線版本讀回正式事件，包含 `session_started`、`value_reached`、定位、載入與搜尋。重新查詢正式儀表板時，WVU 回傳 1，依序漏斗回傳 1 次造訪到達有效使用，定位與載入成功率報表各回傳 1 次成功。
 - PostHog 免費方案已透過帳務 API 確認。依供應商文件，免費額度達 80%／100% 時通知組織擁有者，實際通知送達須待達門檻。Replay、原生捕捉、熱點與實驗維持關閉。
