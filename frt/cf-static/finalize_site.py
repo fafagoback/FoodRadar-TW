@@ -71,7 +71,9 @@ def finalize(dist_dir: Path, commit: str, data_base: str = DEFAULT_DATA_BASE) ->
     if about.is_file():
         about.write_text(bust_html_assets(about.read_text(encoding="utf-8"), tag), encoding="utf-8")
 
-    for js_name in ("app.js", "frt-location.js", "frt-analytics.js", "frt-analytics-events.js"):
+    # Desktop and compact/mobile sorting assets share the same release tag.
+    for js_name in ("app.js", "responsive-dashboard.js", "frt-static-client.js",
+                    "frt-location.js", "frt-analytics.js", "frt-analytics-events.js"):
         bust_js_imports(dist_dir / js_name, tag)
 
     (dist_dir / "_headers").write_text(

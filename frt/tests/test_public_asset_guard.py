@@ -30,6 +30,22 @@ class PublicAssetGuardTests(unittest.TestCase):
             self.assertIn("Access-Control-Allow-Origin: *", (root / "_headers").read_text())
             audit_public(root, commit)
 
+    def test_sorting_assets_share_release_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text('<link href="style.css"><script src="app.js"></script><script src="responsive-dashboard.js"></script>', encoding="utf-8")
+            (root / "style.css").write_text(".frt-table-sort{}", encoding="utf-8")
+            (root / "app.js").write_text('const path = "./frt-static-client.js";', encoding="utf-8")
+            (root / "responsive-dashboard.js").write_text('const path = "./app-ui.js";', encoding="utf-8")
+            (root / "frt-static-client.js").write_text('const path = "./app-pricing.js";', encoding="utf-8")
+            meta = finalize(root, "local")
+            tag = meta["asset_hash"]
+            html = (root / "index.html").read_text()
+            for asset in ("style.css", "app.js", "responsive-dashboard.js"):
+                self.assertIn(f"{asset}?v={tag}", html)
+            for source, target in (("app.js", "frt-static-client.js"), ("responsive-dashboard.js", "app-ui.js"), ("frt-static-client.js", "app-pricing.js")):
+                self.assertIn(f"./{target}?v={tag}", (root / source).read_text())
+
     def test_rejects_internal_host_and_repository(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
