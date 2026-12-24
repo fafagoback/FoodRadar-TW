@@ -28,3 +28,17 @@ jobs:
           printf 'export { onCLS, onINP, onLCP } from "web-vitals";\n' > .frt-vitals-entry.mjs
           node_modules/.bin/esbuild .frt-posthog-entry.mjs --bundle --format=esm --minify --outfile=/tmp/frt-posthog-vendor.js
           node_modules/.bin/esbuild .frt-vitals-entry.mjs --bundle --format=esm --minify --outfile=/tmp/frt-vitals-vendor.js
+  configuration_provided:
+    name: FRT public provider configuration present
+    if: ${{ vars.GA4_MEASUREMENT_ID == 'G-VE6GV2970Z' && startsWith(vars.POSTHOG_KEY, 'phc_') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Both public provider identifiers are configured. Values intentionally not logged."
+  production_enabled:
+    name: FRT production collection switches enabled
+    if: ${{ vars.ANALYTICS_ENABLED == 'true' && vars.ANALYTICS_PRIVACY_VERIFIED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Production collection switches are enabled. This check does not deploy or send events."
