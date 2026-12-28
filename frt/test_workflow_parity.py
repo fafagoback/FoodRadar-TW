@@ -16,7 +16,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_project_workflows(self):
         self.assertEqual(
             sorted(f.name for f in WORKFLOWS.glob("*.yml")),
-            ["04_keepalive.yml", "crawl.yml", "fr-retention.yml", "frt-analytics-verify.yml", "hf-archive-backup.yml", "pages.yml", "pool-worker.yml"],
+            ["04_keepalive.yml", "crawl.yml", "fr-retention.yml", "hf-archive-backup.yml", "pages.yml", "pool-worker.yml"],
         )
         self.assertNotIn("push", load("04_keepalive.yml")["on"])
 
