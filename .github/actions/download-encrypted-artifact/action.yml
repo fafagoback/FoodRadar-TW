@@ -1,0 +1,79 @@
+name: Download Encrypted Artifact
+description: Download one or more GitHub Actions artifacts (by name or pattern) and decrypt their FRTE1 payloads with FRT_DATA_KEY.
+inputs:
+  name:
+    required: false
+    default: ''
+  pattern:
+    required: false
+    default: ''
+  merge-multiple:
+    required: false
+    default: 'false'
+  path:
+    required: false
+    default: '.'
+  run-id:
+    required: false
+    default: ''
+  github-token:
+    required: false
+    default: ''
+  strip-single-prefix:
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Prepare staging directory
+      id: stage
+      shell: bash
+      run: |
+        STAGE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/frt-dn-XXXXXX")"
+        echo "dir=$STAGE" >> "$GITHUB_OUTPUT"
+    - name: Download encrypted bundle (same run, by name)
+      if: ${{ inputs.run-id == '' && inputs.pattern == '' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ steps.stage.outputs.dir }}
+    - name: Download encrypted bundles (same run, by pattern)
+      if: ${{ inputs.run-id == '' && inputs.pattern != '' }}
+      uses: actions/download-artifact@v4
+      with:
+        pattern: ${{ inputs.pattern }}
+        merge-multiple: false
+        path: ${{ steps.stage.outputs.dir }}
+    - name: Download encrypted bundle (cross run, by name)
+      if: ${{ inputs.run-id != '' && inputs.pattern == '' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.name }}
+        run-id: ${{ inputs.run-id }}
+        github-token: ${{ inputs.github-token }}
+        path: ${{ steps.stage.outputs.dir }}
+    - name: Download encrypted bundles (cross run, by pattern)
+      if: ${{ inputs.run-id != '' && inputs.pattern != '' }}
+      uses: actions/download-artifact@v4
+      with:
+        pattern: ${{ inputs.pattern }}
+        merge-multiple: false
+        run-id: ${{ inputs.run-id }}
+        github-token: ${{ inputs.github-token }}
+        path: ${{ steps.stage.outputs.dir }}
+    - name: Decrypt artifact payload(s)
+      shell: bash
+      run: |
+        set -euo pipefail
+        ARGS=(--in "${{ steps.stage.outputs.dir }}" --dest "${{ inputs.path }}")
+        if [[ "${{ inputs.strip-single-prefix }}" == "true" ]]; then
+          ARGS+=(--strip-single-prefix)
+        fi
+        if [[ "${{ inputs.merge-multiple }}" == "true" ]]; then
+          ARGS+=(--merge-multiple)
+        fi
+        python3 scripts/artifact_vault.py unpack "${ARGS[@]}"
+    - name: Clean staging directory
+      if: always()
+      shell: bash
+      run: rm -rf -- "${{ steps.stage.outputs.dir }}"

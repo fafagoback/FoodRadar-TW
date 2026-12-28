@@ -1,0 +1,14 @@
+{
+  "api": "https://analyticsdata.googleapis.com/v1beta/properties/{property_id}:runReport",
+  "notes": "Use verified FRT stream hostname and Asia/Taipei property timezone. Each request is a separate report; data availability, thresholding and registration latency apply.",
+  "filter": {"filter":{"fieldName":"hostName","stringFilter":{"matchType":"EXACT","value":"discount.monsterport.com"}}},
+  "reports": [
+    {"name":"流量大盤","dateRanges":[{"startDate":"30daysAgo","endDate":"today"}],"dimensions":[{"name":"date"}],"metrics":[{"name":"activeUsers"},{"name":"newUsers"},{"name":"sessions"},{"name":"averageSessionDuration"},{"name":"engagementRate"}]},
+    {"name":"來源媒介與 SEO","dateRanges":[{"startDate":"30daysAgo","endDate":"today"}],"dimensions":[{"name":"sessionSourceMedium"},{"name":"sessionDefaultChannelGroup"}],"metrics":[{"name":"sessions"},{"name":"activeUsers"},{"name":"engagedSessions"}]},
+    {"name":"裝置與瀏覽器","dateRanges":[{"startDate":"30daysAgo","endDate":"today"}],"dimensions":[{"name":"deviceCategory"},{"name":"browser"}],"metrics":[{"name":"activeUsers"},{"name":"sessions"}]},
+    {"name":"區域及時段","dateRanges":[{"startDate":"30daysAgo","endDate":"today"}],"dimensions":[{"name":"region"},{"name":"hour"}],"metrics":[{"name":"activeUsers"},{"name":"sessions"}]},
+    {"name":"核心轉換","dateRanges":[{"startDate":"30daysAgo","endDate":"today"}],"dimensions":[{"name":"eventName"}],"metrics":[{"name":"eventCount"},{"name":"keyEvents"}]},
+    {"name":"7 日活躍","dateRanges":[{"startDate":"7daysAgo","endDate":"today"}],"metrics":[{"name":"activeUsers"}]},
+    {"name":"30 日活躍","dateRanges":[{"startDate":"29daysAgo","endDate":"today"}],"metrics":[{"name":"activeUsers"}]}
+  ]
+}

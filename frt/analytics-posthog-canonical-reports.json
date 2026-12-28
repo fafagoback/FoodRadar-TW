@@ -1,0 +1,262 @@
+{
+  "dashboard": {
+    "id": 2553119,
+    "url": "https://us.posthog.com/project/838931/dashboard/2553119",
+    "tileCount": 33
+  },
+  "scope": {
+    "product": "frt",
+    "environment": "production",
+    "timezone": "Asia/Taipei"
+  },
+  "validation": "Queries executed successfully against the new project (no FRT production events yet); no synthetic traffic.",
+  "reports": [
+    {
+      "name": "北極星：每週取得價值的匿名訪客（WVU）",
+      "short_id": "ZsfgSgma",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT toStartOfWeek(timestamp,1) AS week, properties.sample_version AS sample_version, uniqExact(properties.analytics_visitor_id) AS wvu FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event='value_reached' AND properties.analytics_visitor_id IS NOT NULL GROUP BY week,sample_version ORDER BY week LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "營運：定位與資料載入成功率",
+      "short_id": "QnsEzZir",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT kind,sample_version,countIf(did_start=1) AS started_requests,countIf(did_start=1 AND completed=1 AND ok=1 AND cancelled=0) AS successful,countIf(did_start=1 AND completed=1 AND ok=0 AND cancelled=0) AS failed,countIf(did_start=1 AND cancelled=1) AS cancelled_count,countIf(did_start=1 AND completed=0 AND cancelled=0) AS unknown_count,successful/nullIf(started_requests,0) AS success_rate FROM (SELECT if(event IN ('location_started','location_searched','location_cancelled'),'location','data') AS kind,properties.sample_version AS sample_version,properties.request_id AS request_id,max(event IN ('location_started','data_load_started')) AS did_start,max(event IN ('location_searched','data_load_completed')) AS completed,max(event IN ('location_searched','data_load_completed') AND properties.success=true) AS ok,max(event='location_cancelled' OR properties.status='cancelled') AS cancelled FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND properties.request_id IS NOT NULL AND event IN ('location_started','location_searched','location_cancelled','data_load_started','data_load_completed') GROUP BY kind,sample_version,request_id) GROUP BY kind,sample_version LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "營運：已知搜尋零結果率及遮蔽率",
+      "short_id": "OH26u98V",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT properties.sample_version AS sample_version,uniqExactIf(properties.query_id,properties.result_count_status='known') AS known,uniqExactIf(properties.query_id,properties.result_count_status='known' AND properties.result_count=0) AS zero_results,uniqExactIf(properties.query_id,properties.is_redacted=true) AS redacted,uniqExact(properties.query_id) AS observed,zero_results/nullIf(known,0) AS zero_result_rate,redacted/nullIf(observed,0) AS redacted_rate FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event='keyword_searched' AND properties.query_id IS NOT NULL GROUP BY sample_version LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "營運：有效 session 導流率",
+      "short_id": "PaNc2spM",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT sample_version,countIf(value=1) AS value_sessions,countIf(value=1 AND outbound=1) AS outbound_sessions,outbound_sessions/nullIf(value_sessions,0) AS outbound_rate FROM (SELECT properties.sample_version AS sample_version,properties.analytics_session_id AS sid,max(event='value_reached') AS value,max(event='outbound_clicked') AS outbound FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND properties.analytics_session_id IS NOT NULL AND event IN ('value_reached','outbound_clicked') GROUP BY sample_version,sid) GROUP BY sample_version LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "資料品質：重複及缺欄位",
+      "short_id": "i0ZsKWwq",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT event,properties.event_schema_version AS schema_version,properties.sample_version AS sample_version,count() AS event_rows,uniqExactIf(properties.event_id,properties.event_id IS NOT NULL) AS unique_event_ids,countIf(properties.event_id IS NULL) AS missing_event_id,countIf(properties.analytics_session_id IS NULL) AS missing_session_id,event_rows-missing_event_id-unique_event_ids AS duplicate_rows FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} GROUP BY event,schema_version,sample_version LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "功能：每次造訪的前景與活躍時間",
+      "short_id": "yEZx3FZb",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT panel,sample_version,count() AS sessions,quantile(0.5)(visible_ms)/1000 AS visible_p50_sec,quantile(0.9)(visible_ms)/1000 AS visible_p90_sec,quantile(0.5)(active_ms)/1000 AS active_p50_sec,quantile(0.9)(active_ms)/1000 AS active_p90_sec FROM (SELECT panel,sample_version,sid,sum(visible_ms) AS visible_ms,sum(active_ms) AS active_ms FROM (SELECT properties.panel AS panel,properties.sample_version AS sample_version,properties.analytics_session_id AS sid,properties.interval_id AS interval_id,max(toFloat(properties.visible_duration_ms)) AS visible_ms,max(toFloat(properties.active_duration_ms)) AS active_ms FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event='session_engagement_measured' AND properties.interval_id IS NOT NULL AND properties.analytics_session_id IS NOT NULL GROUP BY panel,sample_version,sid,interval_id) GROUP BY panel,sample_version,sid) GROUP BY panel,sample_version LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "搜尋：零結果清潔詞排行",
+      "short_id": "kkgyq7eP",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT properties.keyword AS keyword,uniqExact(properties.query_id) AS queries FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event='keyword_searched' AND properties.is_redacted=false AND properties.result_count_status='known' AND properties.result_count=0 AND properties.keyword IS NOT NULL GROUP BY keyword ORDER BY queries DESC LIMIT 50"
+        }
+      }
+    },
+    {
+      "name": "體驗：請求耗時分位數",
+      "short_id": "4cp3qXCn",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT event,properties.browser_context AS browser,properties.device_category AS device,properties.status AS status,uniqExact(properties.event_id) AS observed,quantile(0.5)(toFloat(properties.duration_ms)) AS p50_ms,quantile(0.75)(toFloat(properties.duration_ms)) AS p75_ms,quantile(0.95)(toFloat(properties.duration_ms)) AS p95_ms FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event IN ('location_searched','data_load_completed','search_completed') AND properties.duration_ms IS NOT NULL GROUP BY event,browser,device,status LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "體驗：Web Vitals 分位數",
+      "short_id": "SQOHk4EX",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT properties.metric_name AS metric,properties.device_category AS device,properties.rating AS rating,uniqExact(properties.metric_id) AS measured,quantile(0.75)(toFloat(properties.metric_value)) AS p75 FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event='web_vital_measured' AND properties.metric_value IS NOT NULL GROUP BY metric,device,rating LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "商品：嚴格曝光 CTR",
+      "short_id": "nndd7qdR",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT sample_version,countIf(exposed=1) AS impressions,countIf(exposed=1 AND clicked=1) AS clicked_impressions,clicked_impressions/nullIf(impressions,0) AS ctr FROM (SELECT sample_version,impression_id,max(exposed) AS exposed,max(clicked) AS clicked FROM (SELECT properties.sample_version AS sample_version,JSONExtractString(arrayJoin(JSONExtractArrayRaw(properties.items)),'impression_id') AS impression_id,1 AS exposed,0 AS clicked FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event='deal_impression' UNION ALL SELECT properties.sample_version AS sample_version,toString(properties.impression_id) AS impression_id,0 AS exposed,1 AS clicked FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event='deal_clicked' AND properties.impression_id IS NOT NULL) WHERE impression_id!='' GROUP BY sample_version,impression_id) GROUP BY sample_version LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "留存：已成熟的 D1/D7/D30 有效回訪",
+      "short_id": "4UsqZQna",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-90d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT sample_version,countIf(dateDiff('day',cohort_day,today())>1) AS eligible_d1,countIf(dateDiff('day',cohort_day,today())>1 AND has(days,addDays(cohort_day,1))) AS returned_d1,countIf(dateDiff('day',cohort_day,today())>7) AS eligible_d7,countIf(dateDiff('day',cohort_day,today())>7 AND has(days,addDays(cohort_day,7))) AS returned_d7,countIf(dateDiff('day',cohort_day,today())>30) AS eligible_d30,countIf(dateDiff('day',cohort_day,today())>30 AND has(days,addDays(cohort_day,30))) AS returned_d30,returned_d1/nullIf(eligible_d1,0) AS d1,returned_d7/nullIf(eligible_d7,0) AS d7,returned_d30/nullIf(eligible_d30,0) AS d30 FROM (SELECT properties.sample_version AS sample_version,properties.analytics_visitor_id AS visitor,min(toDate(timestamp)) AS cohort_day,groupUniqArray(toDate(timestamp)) AS days FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event='value_reached' AND properties.analytics_visitor_id IS NOT NULL GROUP BY sample_version,visitor) GROUP BY sample_version LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "實驗：分組與實際曝光樣本",
+      "short_id": "3coLchwp",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT properties.experiment_id AS experiment_id,properties.experiment_version AS experiment_version,properties.variant AS variant,properties.sample_version AS sample_version,uniqExactIf(properties.analytics_visitor_id,event='experiment_assigned') AS assigned,uniqExactIf(properties.analytics_visitor_id,event='experiment_exposed') AS exposed FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND event IN ('experiment_assigned','experiment_exposed') GROUP BY experiment_id,experiment_version,variant,sample_version LIMIT 1000"
+        }
+      }
+    },
+    {
+      "name": "同 canonical session：依序轉換漏斗",
+      "short_id": "smj8GKl4",
+      "query": {
+        "display": "ActionsTable",
+        "kind": "DataVisualizationNode",
+        "source": {
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d",
+              "excludeIncompletePeriods": false,
+              "explicitDate": false
+            }
+          },
+          "kind": "HogQLQuery",
+          "query": "SELECT sample_version,method, countIf(step>=1) AS session_starts,countIf(step>=2) AS location_starts,countIf(step>=3) AS location_success,countIf(step>=4) AS data_success,countIf(step>=5) AS value_reached,countIf(step>=6) AS deal_clicked,countIf(step>=7) AS outbound_clicked FROM (SELECT properties.sample_version AS sample_version,properties.analytics_session_id AS sid,argMinIf(properties.method,timestamp,event='location_started') AS method,windowFunnel(86400)(toUnixTimestamp(timestamp),event='session_started',event='location_started',event='location_searched' AND properties.success=true,event='data_load_completed' AND properties.success=true,event='value_reached',event='deal_clicked',event='outbound_clicked') AS step FROM events WHERE properties.product='frt' AND properties.environment='production' AND {filters} AND properties.analytics_session_id IS NOT NULL AND event IN ('session_started','location_started','location_searched','data_load_completed','value_reached','deal_clicked','outbound_clicked') GROUP BY sample_version,sid) GROUP BY sample_version,method LIMIT 1000"
+        }
+      }
+    }
+  ]
+}

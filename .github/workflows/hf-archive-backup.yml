@@ -1,0 +1,203 @@
+name: FRT 05｜HF Bucket 分層直通合併壓縮
+run-name: "FRT 05｜HF Bucket 分層壓縮｜#${{ github.run_number }}｜${{ github.event_name == 'schedule' && '排程分層合併檢查（L1/L2/L3/L4）' || inputs.mode }}"
+
+on:
+  schedule:
+    # 台灣時間每日 02:30（避開 06/12/18 爬蟲尖峰）：
+    # 檢查 L4 全年(1/1) > L3 上半年(7/1) > L2 整月(1日) > L1 上半月(16日) 到期視窗；非到期日 10 秒秒退
+    - cron: '30 18 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '執行模式'
+        type: choice
+        default: dry_run
+        options:
+          - dry_run
+          - tiered
+          - wave0_verify
+          - expire
+          - sync-live-from-dataset
+      bucket_id:
+        description: '覆寫目標 Bucket ID（留空使用 config.json）'
+        type: string
+        required: false
+        default: ''
+      private_bucket:
+        description: '建立／檢查時設為私有 Bucket（Wave 0 測試用）'
+        type: boolean
+        default: false
+      force:
+        description: '強制執行分層合併（忽略水位線緩衝檢查，仍嚴格排除未入庫批次）'
+        type: boolean
+        default: false
+      shards:
+        description: '覆寫固定分桶數（0 使用 config.json 預設 64 桶）'
+        type: string
+        required: false
+        default: '0'
+      workers:
+        description: '覆寫並行 Worker 數（0 使用 config.json 預設 8 台，每台依序處理 8 桶）'
+        type: string
+        required: false
+        default: '0'
+
+env:
+  FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+  HF_REPO_ID: ${{ secrets.HF_REPO_ID }}
+  HF_LIVE_BUCKET_ID: ${{ secrets.HF_LIVE_BUCKET_ID }}
+  HF_ARCHIVE_BUCKET_ID: ${{ secrets.HF_ARCHIVE_BUCKET_ID }}
+  HF_LIVE_PREFIX: ${{ secrets.HF_LIVE_PREFIX }}
+  FRT_DATA_ORIGIN: ${{ secrets.FRT_DATA_ORIGIN }}
+  FRT_SITE_ORIGIN: ${{ secrets.FRT_SITE_ORIGIN }}
+permissions:
+  contents: read
+
+concurrency:
+  group: frt-hf-archive-writer
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: 05-0｜盤點到期視窗與分層直通計畫
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      enabled: ${{ steps.route.outputs.enabled }}
+      mode: ${{ steps.route.outputs.mode }}
+      active: ${{ steps.plan.outputs.active || 'false' }}
+      archive_id: ${{ steps.plan.outputs.archive_id || '' }}
+      prefix: ${{ steps.plan.outputs.prefix || '' }}
+      tier: ${{ steps.plan.outputs.tier || '' }}
+      matrix: ${{ steps.plan.outputs.matrix || '{"worker_id":[]}' }}
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 準備 Python 執行環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 解析排程／手動模式與開關
+        id: route
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          cfg = json.loads(Path("config.json").read_text(encoding="utf-8"))
+          event = os.environ["EVENT_NAME"]
+          if event == "schedule":
+              enabled = bool(cfg.get("hf_archive_bucket_enabled", False))
+              mode = "tiered"
+          else:
+              enabled = True
+              mode = os.environ.get("INPUT_MODE") or "dry_run"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"enabled={'true' if enabled else 'false'}\n")
+              f.write(f"mode={mode}\n")
+          print(f"FRT_ARCHIVE_ROUTE enabled={enabled} mode={mode}", flush=True)
+          PY
+      - name: 安裝 HF Bucket 套件
+        if: ${{ steps.route.outputs.enabled == 'true' }}
+        run: python3 -m pip install -r requirements-retention.txt
+      - name: 執行 Wave 0 權限、HTTP Range 與還原驗證
+        if: ${{ steps.route.outputs.enabled == 'true' && steps.route.outputs.mode == 'wave0_verify' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          args=()
+          [[ -z "${{ inputs.bucket_id }}" ]] || args+=(--bucket-id "${{ inputs.bucket_id }}")
+          [[ "${{ inputs.private_bucket }}" != true ]] || args+=(--private)
+          python3 src/hf_bucket_archive.py wave0-verify "${args[@]}"
+      - name: 執行唯讀盤點（dry_run）
+        if: ${{ steps.route.outputs.enabled == 'true' && steps.route.outputs.mode == 'dry_run' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          args=()
+          [[ -z "${{ inputs.bucket_id }}" ]] || args+=(--bucket-id "${{ inputs.bucket_id }}")
+          [[ "${{ inputs.force }}" != true ]] || args+=(--force)
+          python3 src/hf_bucket_archive.py dry-run "${args[@]}"
+      - name: 手動執行過期封存包清理（expire，僅於 retention_days > 0 時作用）
+        if: ${{ steps.route.outputs.enabled == 'true' && steps.route.outputs.mode == 'expire' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          args=()
+          [[ -z "${{ inputs.bucket_id }}" ]] || args+=(--bucket-id "${{ inputs.bucket_id }}")
+          python3 src/hf_bucket_archive.py expire "${args[@]}"
+      - name: 同步運作層資料至 Bucket live/（sync-live-from-dataset）
+        if: ${{ steps.route.outputs.enabled == 'true' && steps.route.outputs.mode == 'sync-live-from-dataset' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python3 src/hf_storage.py sync-from-dataset
+      - name: 規劃分層直通合併（tiered：L4 全年 > L3 半年 > L2 整月 > L1 半月）
+        id: plan
+        if: ${{ steps.route.outputs.enabled == 'true' && steps.route.outputs.mode == 'tiered' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          args=(--out /tmp/frt-archive-tiered-plan.json)
+          [[ -z "${{ inputs.bucket_id }}" ]] || args+=(--bucket-id "${{ inputs.bucket_id }}")
+          [[ "${{ inputs.private_bucket }}" != true ]] || args+=(--private)
+          [[ "${{ inputs.force }}" != true ]] || args+=(--force)
+          [[ -z "${{ inputs.shards }}" || "${{ inputs.shards }}" == "0" ]] || args+=(--shards "${{ inputs.shards }}")
+          [[ -z "${{ inputs.workers }}" || "${{ inputs.workers }}" == "0" ]] || args+=(--workers "${{ inputs.workers }}")
+          python3 src/hf_bucket_archive.py plan-tiered "${args[@]}"
+
+  build-worker:
+    name: 05-1｜${{ needs.dispatch.outputs.tier }} 串流歸併 Worker #${{ matrix.worker_id }}
+    needs: dispatch
+    if: ${{ needs.dispatch.outputs.active == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJson(needs.dispatch.outputs.matrix) }}
+    steps:
+      - name: 釋放 Runner 預裝套件磁碟空間（確保 > 30 GB 可用）
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost || true
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 準備 Python 執行環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安裝 HF Bucket 套件
+        run: python3 -m pip install -r requirements-retention.txt
+      - name: 逐桶串流歸併、本地驗 SHA、上傳並遠端驗 SHA（每桶完即清暫存）
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          args=(--prefix "${{ needs.dispatch.outputs.prefix }}" --worker-id "${{ matrix.worker_id }}")
+          [[ -z "${{ inputs.bucket_id }}" ]] || args+=(--bucket-id "${{ inputs.bucket_id }}")
+          python3 src/hf_bucket_archive.py build-worker "${args[@]}"
+
+  finalize:
+    name: 05-2｜驗證完整性、打包總 Manifest、提交總帳後才刪除舊來源
+    needs: [dispatch, build-worker]
+    if: ${{ needs.dispatch.outputs.active == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: 釋放 Runner 預裝套件磁碟空間
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost || true
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 準備 Python 執行環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安裝 HF Bucket 套件
+        run: python3 -m pip install -r requirements-retention.txt
+      - name: 驗證全分片與回應數、上傳整合 Manifest、提交總帳並清理已合併舊來源
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          args=(--prefix "${{ needs.dispatch.outputs.prefix }}")
+          [[ -z "${{ inputs.bucket_id }}" ]] || args+=(--bucket-id "${{ inputs.bucket_id }}")
+          python3 src/hf_bucket_archive.py finalize-tiered "${args[@]}"

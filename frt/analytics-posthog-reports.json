@@ -1,0 +1,1030 @@
+{
+  "dashboard": {
+    "id": 2553119,
+    "name": "MONSTERPORT｜FRT 使用者行為",
+    "url": "https://us.posthog.com/project/838931/dashboard/2553119"
+  },
+  "filters": {
+    "product": "frt",
+    "environment": "production"
+  },
+  "reports": [
+    {
+      "name": "每日 session 開始事件",
+      "short_id": "q4vijdNM",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "session_started"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "分頁進入次數",
+      "short_id": "pQ95Fb5r",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "section_viewed"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "每日有效訪客（SDK 訪客口徑）",
+      "short_id": "kclt7udM",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "dau",
+              "event": "value_reached"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "資料載入終態次數",
+      "short_id": "dSiWtliL",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "data_load_completed"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "商品曝光批次數",
+      "short_id": "GZ3GoApj",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "deal_impression"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "每週有效訪客（SDK 訪客口徑）",
+      "short_id": "hOJ9rI5w",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "dau",
+              "event": "value_reached"
+            }
+          ],
+          "interval": "week",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "使用者轉換路徑（7日訪客漏斗）",
+      "short_id": "kKorhS2e",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "FunnelsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "event": "session_started"
+            },
+            {
+              "kind": "EventsNode",
+              "event": "location_started"
+            },
+            {
+              "kind": "EventsNode",
+              "event": "location_searched",
+              "properties": [
+                {
+                  "key": "success",
+                  "type": "event",
+                  "value": true,
+                  "operator": "exact"
+                }
+              ]
+            },
+            {
+              "kind": "EventsNode",
+              "event": "data_load_completed",
+              "properties": [
+                {
+                  "key": "success",
+                  "type": "event",
+                  "value": true,
+                  "operator": "exact"
+                }
+              ]
+            },
+            {
+              "kind": "EventsNode",
+              "event": "value_reached"
+            },
+            {
+              "kind": "EventsNode",
+              "event": "deal_clicked"
+            },
+            {
+              "kind": "EventsNode",
+              "event": "outbound_clicked"
+            }
+          ],
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "funnelsFilter": {
+            "layout": "vertical",
+            "exclusions": [],
+            "showLegend": false,
+            "funnelVizType": "steps",
+            "legendPosition": "bottom",
+            "funnelOrderType": "ordered",
+            "showAnnotations": true,
+            "showValuesOnSeries": false,
+            "funnelStepReference": "total",
+            "funnelWindowInterval": 7,
+            "showSummaryOnDashboards": false,
+            "breakdownAttributionType": "first_touch",
+            "funnelWindowIntervalUnit": "day",
+            "hideIncompleteConversionWindowPeriods": false
+          },
+          "filterTestAccounts": false,
+          "version": 2
+        }
+      }
+    },
+    {
+      "name": "有效訪問留存 D1–D30",
+      "short_id": "fHz6ctq2",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "RetentionQuery",
+          "dateRange": {
+            "date_from": "-60d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "retentionFilter": {
+            "period": "Day",
+            "cumulative": false,
+            "targetEntity": {
+              "id": "value_reached",
+              "name": "value_reached",
+              "type": "events"
+            },
+            "retentionType": "retention_first_time",
+            "totalIntervals": 31,
+            "aggregationType": "count",
+            "returningEntity": {
+              "id": "value_reached",
+              "name": "value_reached",
+              "type": "events"
+            },
+            "retentionReference": "total",
+            "cohortLabelStartIndex": 0,
+            "aggregationPropertyType": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 2
+        }
+      }
+    },
+    {
+      "name": "操作功能採用",
+      "short_id": "uZgoBNHH",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "filter_applied"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "filter_panel_toggled"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "pagination_changed"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "price_history_viewed"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "table_copied"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "feedback_opened"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "external_browser_clicked"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "觀測資料用量：按事件類型",
+      "short_id": "6DRGxKDB",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "session_started"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "search_started"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "search_completed"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "section_viewed"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "deal_impression"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "deal_clicked"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "session_engagement_measured"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "診斷與錯誤事件",
+      "short_id": "pxL3PBAO",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "app_error_occurred"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "web_vital_measured"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "rage_click_detected"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "heatmap_interaction"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "導流及商品互動",
+      "short_id": "LeK1tIZN",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "deal_clicked"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "outbound_clicked"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "breakdownFilter": {
+            "breakdowns": [
+              {
+                "type": "event",
+                "property": "action_name"
+              }
+            ],
+            "breakdown_type": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "關鍵字結果狀態",
+      "short_id": "DFs9mDYf",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "keyword_searched"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "breakdownFilter": {
+            "breakdowns": [
+              {
+                "type": "event",
+                "property": "result_count_status"
+              }
+            ],
+            "breakdown_type": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "使用裝置",
+      "short_id": "1bGxtuie",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "session_started"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "breakdownFilter": {
+            "breakdowns": [
+              {
+                "type": "event",
+                "property": "device_category"
+              }
+            ],
+            "breakdown_type": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "資料版本：有效訪問",
+      "short_id": "JlYIBfd7",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "value_reached"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "breakdownFilter": {
+            "breakdowns": [
+              {
+                "type": "event",
+                "property": "data_generation"
+              }
+            ],
+            "breakdown_type": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "版本與實驗觀測",
+      "short_id": "MmbHWLC6",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "experiment_assigned"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "experiment_exposed"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "breakdownFilter": {
+            "breakdowns": [
+              {
+                "type": "event",
+                "property": "variant"
+              }
+            ],
+            "breakdown_type": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "載入結果狀態",
+      "short_id": "BL0fM0mO",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "data_load_completed"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "breakdownFilter": {
+            "breakdowns": [
+              {
+                "type": "event",
+                "property": "status"
+              }
+            ],
+            "breakdown_type": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "定位終態",
+      "short_id": "UHTPxLM8",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "location_searched"
+            },
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "location_cancelled"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "breakdownFilter": {
+            "breakdowns": [
+              {
+                "type": "event",
+                "property": "method"
+              }
+            ],
+            "breakdown_type": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "分頁使用",
+      "short_id": "rpDf3jpM",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "section_viewed"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "breakdownFilter": {
+            "breakdowns": [
+              {
+                "type": "event",
+                "property": "panel"
+              }
+            ],
+            "breakdown_type": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    },
+    {
+      "name": "來源分布",
+      "short_id": "QIjVW86G",
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "kind": "TrendsQuery",
+          "series": [
+            {
+              "kind": "EventsNode",
+              "math": "total",
+              "event": "session_started"
+            }
+          ],
+          "interval": "day",
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false,
+            "excludeIncompletePeriods": false
+          },
+          "properties": [
+            {
+              "key": "product",
+              "type": "event",
+              "value": "frt",
+              "operator": "exact"
+            },
+            {
+              "key": "environment",
+              "type": "event",
+              "value": "production",
+              "operator": "exact"
+            }
+          ],
+          "breakdownFilter": {
+            "breakdowns": [
+              {
+                "type": "event",
+                "property": "source_category"
+              }
+            ],
+            "breakdown_type": "event"
+          },
+          "filterTestAccounts": false,
+          "version": 4
+        }
+      }
+    }
+  ]
+}

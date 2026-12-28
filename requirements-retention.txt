@@ -1,0 +1,5 @@
+huggingface_hub>=1.5,<2
+hf-xet>=1.4.3
+msgpack>=1,<2
+zstandard>=0.23,<1
+cryptography>=42,<52

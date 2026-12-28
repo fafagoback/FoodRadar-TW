@@ -1,0 +1,23 @@
+{
+  "digest": "c8ea480c1e848baf01c14f1ce17c86743fcf8663bbf47728ccc0d2bc7e55f65f",
+  "files": {
+    "src/pipeline.py": "ca74c7f85ad92bb5f7833597297bf1f0e59dd28151ad968e2653413190d1a8d9",
+    "src/serving_state.py": "7275dda5e6e665076eedcaee6cfd7b64a8905e57922cb3fe85b59124bfe0c19c",
+    "src/raw_capture.py": "2b8db75e1784fb99eb44a8b0f337347e8c4bde51dac2b5bcd5e5ff3710ef0559",
+    "src/menu_core.py": "9c8c507b306ef1f1ae55d977c7d95d2d8a7a36c3d9e7297896de1d137763d1fd",
+    "src/catalog_complete.py": "80288502f056e298eaec6351fbad850bebfa31d76d8981e442f0b97705b3225c",
+    "src/json_to_db.py": "d0395af7eab8c69272f09e678ef54667723cc2e1c28c7d36f4463a43a235bee4",
+    "src/raw_price_enrichment.py": "a30a546ca6e86d26e583fd8b62dd25c96cc218bbf6792d0acc426bd6ec3ed657",
+    "src/verified_prices.py": "0a0e311a800ed9d6da055f331ae4e4700b9f18badbeb20f9bf6189e07f9f042c",
+    "src/price_observation.py": "f697f179227923587c66eac5e45ae6263b4f7fef39c99ec646cdda656dd4c8c8",
+    "src/snapshot_validation.py": "3073fa8e5b1e3e33e8a94b62ff0d371f5287ced3c28c4a4df71280c5cee3034d",
+    "src/promotion_evidence.py": "9e37f96f93615c8b683d181414395f2a2ede14246df9b1fc91a666ae8ab1b576",
+    "src/catalog_web_fields.py": "0eb30ca4ca51376a2e5d60acf52a69e4bde59b0d5d27f99dc6b69037bf58dc9c",
+    "src/working_quotes.py": "9df365da3f0dcd1aacb4cf3045dd4efebedadd596c976dcbcb825b8d34acfa0f",
+    "src/compact_checkpoint.py": "6239514a2f086ce21022f84b67aae9b130e7c0ff1b871c93b0755d12cf086cb5",
+    "src/compact_direct.py": "eaa2a8cc67745f1a8b655b2fcdf6009bda9689823d2eeb2eb698ce9518a493e5",
+    "src/compact_templates.py": "2094959b092ff39dfcc172f4d526dd405506de4839d933676d2c0cf15177723f",
+    "src/compact_repack.py": "6eac93b584c9386d7c1ad9b8269967b68c08579e940e782a6db8e42880ca56e5",
+    "src/compact_payload.py": "3d83ad11d3c76b9e0d1d14b6533684c72abedfd0046ac5d7b597f388faa14fd2"
+  }
+}

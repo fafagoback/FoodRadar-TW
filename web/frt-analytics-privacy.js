@@ -1,0 +1,1 @@
+const opt=document.getElementById('frt-analytics-optout');if(opt){try{opt.checked=localStorage.getItem('frt.analytics.optout')==='true'}catch{}opt.addEventListener('change',()=>window.analytics?.optOut(opt.checked));}

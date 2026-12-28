@@ -1,0 +1,344 @@
+name: FRT 02｜資料與網頁發布
+run-name: "FRT 02｜${{ inputs.source_run_id != '' && '資料分片發布' || '前端網頁部署' }}｜#${{ github.run_number }}${{ inputs.handoff_label && format('｜承接 {0}', inputs.handoff_label) || inputs.source_run_number && format('｜承接 01 #{0}', inputs.source_run_number) || inputs.source_run_id && '｜承接 01（來源編號未提供）' || '' }}"
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frt/cf-static/public_asset_guard.py'
+      - 'frt/cf-static/mirror_address.py'
+      - 'frt/cf-static/finalize_site.py'
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: '01 正式爬蟲 Run ID（填寫＝發布切片資料至資料站；留空＝僅部署前端網頁）'
+        type: string
+        required: false
+        default: ''
+      deploy_web:
+        description: '同時重新部署前端網頁（留空 source_run_id 時自動啟用）'
+        type: boolean
+        default: false
+      source_run_number:
+        description: '來源 01 任務編號（自動流程使用）'
+        type: string
+        required: false
+      handoff_label:
+        description: '原始交接批次的可讀名稱（自動流程使用）'
+        type: string
+        required: false
+      handoff_id:
+        description: '01 交接識別碼（自動流程使用）'
+        type: string
+        required: false
+      chain_cleanup:
+        description: '02 成功後自行觸發 03（新版 01 交接）'
+        type: boolean
+        default: false
+      crawl_after_recovery:
+        description: '03 完成後啟動新爬蟲'
+        type: boolean
+        default: false
+      promote_release:
+        description: '保留相容參數'
+        type: boolean
+        default: false
+env:
+  FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+  HF_REPO_ID: ${{ secrets.HF_REPO_ID }}
+  HF_LIVE_BUCKET_ID: ${{ secrets.HF_LIVE_BUCKET_ID }}
+  HF_ARCHIVE_BUCKET_ID: ${{ secrets.HF_ARCHIVE_BUCKET_ID }}
+  HF_LIVE_PREFIX: ${{ secrets.HF_LIVE_PREFIX }}
+  FRT_SITE_ORIGIN: ${{ secrets.FRT_SITE_ORIGIN }}
+  FRT_DATA_ORIGIN: ${{ secrets.FRT_DATA_ORIGIN }}
+  FRT_BRAND_ORIGIN: ${{ secrets.FRT_BRAND_ORIGIN }}
+permissions:
+  contents: read
+  actions: write
+  pages: write
+  id-token: write
+concurrency:
+  group: foodradar-pages-deployment
+  cancel-in-progress: false
+jobs:
+  deploy_data:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id != '' }}
+    name: 靜態分片資料發布（CF Data）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: 取得網站程式
+        uses: actions/checkout@v4
+      - name: 準備 Python 3.11 與 Node.js 22
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 安裝加解密與 HF 套件
+        run: python3 -m pip install 'huggingface_hub>=1.5,<2' 'hf-xet>=1.4.3' 'cryptography>=42,<52'
+      - name: 下載並解密靜態分片（FRT 01 frt-static-shards）
+        uses: ./.github/actions/download-encrypted-artifact
+        with:
+          name: frt-static-shards
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: data/cf-shards
+      - name: 部署前核對批次、歷史血統及現行版本
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 frt/cf-static/commit_live_state.py --check-only --state data/cf-shards/release-state.json --latest data/cf-shards/data/latest.json
+      - name: 組裝純資料站發布目錄（含 CORS 與快取標頭）
+        run: |
+          set -euo pipefail
+          rm -rf dist-data && mkdir -p dist-data
+          cp -a data/cf-shards/data dist-data/data
+          if [[ -f data/cf-shards/_headers ]]; then
+            cp -a data/cf-shards/_headers dist-data/_headers
+          else
+            cat > dist-data/_headers <<'EOF'
+          /*
+            Access-Control-Allow-Origin: *
+          /data/:gen/*
+            Cache-Control: public, max-age=31536000, immutable
+          /data/latest.json
+            Cache-Control: no-store
+          EOF
+          fi
+      - name: 檢查資料索引無內部專案識別資訊
+        run: python3 frt/cf-static/public_asset_guard.py dist-data
+      - name: 部署切片至 Cloudflare Pages 資料站
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_PAGES_DATA_PROJECT: ${{ secrets.CF_PAGES_DATA_PROJECT }}
+        run: |
+          npx --yes wrangler@3 pages deploy dist-data --project-name="$CF_PAGES_DATA_PROJECT" --branch=main --commit-dirty=true
+      - name: 驗收 CF Pages 資料站最新分片與 CORS
+        id: data_smoke
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+          const expected = JSON.parse(fs.readFileSync('dist-data/data/latest.json', 'utf8'));
+          const base = (process.env.FRT_DATA_ORIGIN || '').replace(/\/+$/, '') + '/';
+          if (base === '/') throw Error('Missing FRT_DATA_ORIGIN secret');
+          (async () => {
+            let ok = false;
+            for (let i = 0; i < 18; i++) {
+              try {
+                const r = await fetch(base + 'data/latest.json?t=' + Date.now(), {
+                  headers: { 'Cache-Control': 'no-store' },
+                  signal: AbortSignal.timeout(15000),
+                });
+                if (!r.ok) throw Error(`HTTP ${r.status}`);
+                const acao = r.headers.get('access-control-allow-origin') || '';
+                const latest = await r.json();
+                if (
+                  latest.generation === expected.generation &&
+                  latest.sha256 === expected.sha256 &&
+                  acao === '*'
+                ) {
+                  const manifestPath = latest.manifest || `data/${latest.generation}/manifest.json.gz`;
+                  const mr = await fetch(base + manifestPath, { signal: AbortSignal.timeout(15000) });
+                  if (!mr.ok) throw Error(`manifest HTTP ${mr.status}`);
+                  const macao = mr.headers.get('access-control-allow-origin') || '';
+                  if (macao !== '*') throw Error(`manifest CORS mismatch: ${macao}`);
+                  const mbuf = await mr.arrayBuffer();
+                  if (mbuf.byteLength < 32) throw Error(`manifest too small: ${mbuf.byteLength}`);
+                  console.log('FRT_DATA_SITE_VERIFIED=' + JSON.stringify({ generation: latest.generation, batch: latest.batch, acao, manifestBytes: mbuf.byteLength }));
+                  ok = true;
+                  break;
+                }
+              } catch (e) {
+                console.log('Data site check retry:', e.message);
+              }
+              await new Promise(res => setTimeout(res, 5000));
+            }
+            if (!ok) throw Error(`Data site verification failed (expected ${expected.generation})`);
+          })().catch(e => { console.error(e); process.exit(1); });
+          JS
+      - name: 資料站驗收通過後提交 HF State/current 指標
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python3 frt/cf-static/commit_live_state.py --state data/cf-shards/release-state.json --latest dist-data/data/latest.json
+      - name: 記錄已驗證資料版本
+        run: |
+          python3 - <<'PY'
+          import json
+          latest = json.load(open('dist-data/data/latest.json'))
+          print('FRT_VERIFIED_DATA=' + json.dumps(latest))
+          PY
+
+      - name: 記錄 01 至網站上線的實際耗時
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          REPORT_RESULT: ${{ job.status }}
+        run: python3 frt/action_report.py pages
+
+  deploy_web:
+    if: ${{ github.event_name == 'push' || inputs.source_run_id == '' || inputs.deploy_web == true }}
+    name: 純前端雙站部署（CF Pages + GitHub Pages，不含切片）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 取得網站程式
+        uses: actions/checkout@v4
+      - name: 準備 Python 3.11 與 Node.js 22
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 建置純前端靜態 UI（不含資料分片）
+        env:
+          ANALYTICS_ENABLED: ${{ vars.ANALYTICS_ENABLED }}
+          ANALYTICS_DEBUG: ${{ vars.ANALYTICS_DEBUG }}
+          ANALYTICS_PRIVACY_VERIFIED: ${{ vars.ANALYTICS_PRIVACY_VERIFIED }}
+          GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID }}
+          POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+          ANALYTICS_SAMPLE_VERSION: ${{ vars.ANALYTICS_SAMPLE_VERSION }}
+          POSTHOG_EVENT_SAMPLE_RATE: ${{ vars.POSTHOG_EVENT_SAMPLE_RATE }}
+          POSTHOG_IMPRESSION_SAMPLE_RATE: ${{ vars.POSTHOG_IMPRESSION_SAMPLE_RATE }}
+          POSTHOG_DIAGNOSTIC_SAMPLE_RATE: ${{ vars.POSTHOG_DIAGNOSTIC_SAMPLE_RATE }}
+          POSTHOG_HEATMAP_ENABLED: ${{ vars.POSTHOG_HEATMAP_ENABLED }}
+          POSTHOG_AUTOCAPTURE_ENABLED: ${{ vars.POSTHOG_AUTOCAPTURE_ENABLED }}
+          POSTHOG_REPLAY_ENABLED: ${{ vars.POSTHOG_REPLAY_ENABLED }}
+          ANALYTICS_EXPERIMENTS_ENABLED: ${{ vars.ANALYTICS_EXPERIMENTS_ENABLED }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install 'Pillow==11.3.0'
+          node --test frt/tests/analytics.test.cjs
+          python3 frt/prepare_web.py --out dist-web-stage
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          with Image.open("dist-web-stage/monster-share-v1.png") as im:
+              assert im.format == "PNG" and im.size == (512, 512)
+              im.verify()
+          html = Path("dist-web-stage/index.html").read_text(encoding="utf-8")
+          assert html.count('property="og:image"') == 1
+          assert 'content="index, follow, max-image-preview:large"' in html
+          assert 'href="__FRT_SITE_ORIGIN__/"' in html
+          assert Path("dist-web-stage/robots.txt").exists() and Path("dist-web-stage/sitemap.xml").exists()
+          PY
+          npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0
+          if [[ "$ANALYTICS_ENABLED" == "true" && "$ANALYTICS_DEBUG" != "true" && "$POSTHOG_KEY" == phc_* ]]; then
+            npm install --no-save --ignore-scripts tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0 posthog-js@1.234.0 web-vitals@4.2.4 esbuild@0.25.9
+            printf 'export { default } from "posthog-js";\n' > .frt-posthog-entry.mjs
+            node_modules/.bin/esbuild .frt-posthog-entry.mjs --bundle --format=esm --minify --outfile=dist-web-stage/frt-posthog-vendor.js
+            printf 'export { onCLS, onINP, onLCP } from "web-vitals";\n' > .frt-vitals-entry.mjs
+            node_modules/.bin/esbuild .frt-vitals-entry.mjs --bundle --format=esm --minify --outfile=dist-web-stage/frt-vitals-vendor.js
+            rm .frt-posthog-entry.mjs .frt-vitals-entry.mjs
+          fi
+          node frt/build_static_ui.mjs dist-web-stage
+          rm -rf dist-cf dist-gh && mkdir -p dist-cf
+          cp -a dist-web-stage/. dist-cf/
+          python3 frt/cf-static/mirror_address.py dist-cf/address-data
+          python3 -m unittest discover -s frt/tests -p test_public_asset_guard.py
+          python3 frt/cf-static/finalize_site.py --dist dist-cf
+          cp -al dist-cf dist-gh
+          rm -rf dist-gh/address-data
+          python3 - <<'PY'
+          from pathlib import Path
+          gh = Path("dist-gh")
+          for name in ("robots.txt", "sitemap.xml", "_headers"):
+              (gh / name).unlink(missing_ok=True)
+          for page in ("index.html", "about.html"):
+              p = gh / page
+              text = p.read_text(encoding="utf-8").replace(
+                  'content="index, follow, max-image-preview:large"',
+                  'content="noindex, follow"',
+              )
+              p.unlink()
+              p.write_text(text, encoding="utf-8")
+          PY
+          python3 frt/cf-static/public_asset_guard.py dist-gh
+      - name: 部署純前端至 Cloudflare Pages
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_PAGES_WEB_PROJECT: ${{ secrets.CF_PAGES_WEB_PROJECT }}
+        run: |
+          npx --yes wrangler@3 pages deploy dist-cf --project-name="$CF_PAGES_WEB_PROJECT" --branch=main --commit-dirty=true
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: 上傳純前端至 GitHub Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-gh
+      - name: 部署純前端至 GitHub Pages（fafagoback.github.io/FoodRadar-TW/）
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: 驗收 CF Pages 與 GitHub Pages 前端版本
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+          const expected = JSON.parse(fs.readFileSync('dist-cf/version.json', 'utf8'));
+          const siteOrigin = (process.env.FRT_SITE_ORIGIN || '').replace(/\/+$/, '');
+          if (!siteOrigin) throw Error('Missing FRT_SITE_ORIGIN secret');
+          (async () => {
+            const addressBase = siteOrigin + '/address-data/';
+            for (const [name, base] of [
+              ['CF Pages', siteOrigin + '/'],
+              ['GitHub Pages', 'https://fafagoback.github.io/FoodRadar-TW/'],
+            ]) {
+              let ok = false;
+              for (let i = 0; i < 18; i++) {
+                try {
+                  const r = await fetch(base + 'version.json?t=' + Date.now(), {
+                    headers: { 'Cache-Control': 'no-store' },
+                    signal: AbortSignal.timeout(15000),
+                  });
+                  if (!r.ok) throw Error(`HTTP ${r.status}`);
+                  const ver = await r.json();
+                  if (ver.version === expected.version && ver.asset_hash === expected.asset_hash && !('commit' in ver)) {
+                    console.log(`FRT_WEB_VERIFIED [${name}]=` + JSON.stringify(ver));
+                    ok = true;
+                    break;
+                  }
+                } catch (e) {
+                  console.log(`${name} check retry:`, e.message);
+                }
+                await new Promise(res => setTimeout(res, 5000));
+              }
+              if (!ok) throw Error(`${name} web version mismatch (expected ${expected.version})`);
+            }
+            const addr = await fetch(addressBase + 'data/manifest.json', {signal: AbortSignal.timeout(15000)});
+            if (!addr.ok || addr.headers.get('access-control-allow-origin') !== '*') throw Error('Address mirror unavailable or CORS missing');
+            const m = await addr.json();
+            if (!m.total || !m.buckets?.length) throw Error('Address mirror manifest incomplete');
+            const engine = await fetch(addressBase + 'engine.mjs?v=' + m.revision, {signal: AbortSignal.timeout(15000)});
+            if (!engine.ok || engine.headers.get('access-control-allow-origin') !== '*') throw Error('Address module unavailable or CORS missing');
+          })().catch(e => { console.error(e); process.exit(1); });
+          JS
+
+  handoff_cleanup:
+    name: 啟動 03 儲存空間清理
+    needs: deploy_data
+    if: ${{ needs.deploy_data.result == 'success' && github.ref == 'refs/heads/main' && inputs.source_run_id != '' && (inputs.handoff_id == '' || inputs.chain_cleanup == true) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 啟動 03 儲存空間清理
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          PAGE_HANDOFF_ID: ${{ inputs.handoff_id }}
+          PAGE_HANDOFF_LABEL: ${{ inputs.handoff_label }}
+          CRAWL_AFTER_RECOVERY: ${{ inputs.crawl_after_recovery || false }}
+        run: python3 frt/pipeline_handoff.py cleanup
