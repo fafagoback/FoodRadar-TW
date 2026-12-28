@@ -423,7 +423,25 @@ def main():
     seq = 10000
 
     if args.mode == "cross_api":
-        print("\n[Cross-API Check] Testing other APIs immediately after 429...", flush=True)
+        print("\n[Isolation Check] Testing fresh Session (no old cookies) + other APIs immediately after 429...", flush=True)
+        fresh_s = make_session()
+        try:
+            fs_res = post_api(fresh_s, args.api, make_payload(args.api, targets, seq))
+            seq += 1
+            fs_entry = {
+                "target_api": f"{args.api}__FRESH_SESSION",
+                "dt_from_first_429": round(fs_res["mono"] - t0_first, 2),
+                "utc": fs_res["utc"],
+                "http": fs_res["http"],
+                "is_ok": fs_res["is_ok"],
+                "is_429": fs_res["is_429"],
+                "app_code": fs_res["app_code"],
+            }
+            report["cross_api_probes"].append(fs_entry)
+            print(f"  [Fresh Session {args.api}] dt=+{fs_entry['dt_from_first_429']}s HTTP={fs_entry['http']} ok={fs_entry['is_ok']} 429={fs_entry['is_429']}", flush=True)
+        finally:
+            fresh_s.close()
+
         for other_api in API_URLS:
             if other_api == args.api:
                 continue
