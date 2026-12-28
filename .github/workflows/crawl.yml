@@ -1424,6 +1424,7 @@ jobs:
       FR_RUNNER_POOL_FILE: data/pool.sqlite
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       GH_TOKEN: ${{ github.token }}
+      FRT_DELIVERY_RAW_RUN: ${{ inputs.mode == 'resume_db16' && inputs.source_run_id || needs.ingest.outputs.raw_run_id || github.run_id }}
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
@@ -1521,7 +1522,7 @@ jobs:
               raise SystemExit("Pool is not terminal or DB failure rate exceeds 5%; refusing publication")
           PY
       - name: 下載成果前先驗證外送覆蓋名冊與三角網格
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: python frt/sql-serving/validate_delivery.py data/frt-db-plan.json
       - name: 依已提交工作池名冊下載實際成果（15 並行）
         timeout-minutes: 100

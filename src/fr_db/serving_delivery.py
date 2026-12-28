@@ -68,6 +68,7 @@ def delivery_for_plan(plan):
     cfg=hf_storage.load_storage_config(ROOT)
     batch=plan["batch_id"]
     ref=plan.get("delivery_artifact")
+    fallback_run=os.getenv("FRT_DELIVERY_RAW_RUN","").strip()
     if ref:
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as dl_dir:
             args=["gh","run","download",ref["run_id"],"--repo",os.environ["GITHUB_REPOSITORY"],
@@ -84,6 +85,26 @@ def delivery_for_plan(plan):
                     raise ValueError("Delivery artifact provenance mismatch")
                 return read_roster(path,ref["identity"])
             # Expired artifact is recoverable from verified same-batch immutable Raw.
+            print("FRT_DELIVERY_ARTIFACT_UNAVAILABLE: recovering verified Feed ranges",flush=True)
+    elif fallback_run.isdecimal():
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as dl_dir:
+            args=["gh","run","download",fallback_run,"--repo",os.environ["GITHUB_REPOSITORY"],
+                  "--name","fr-current-raw-metadata","--dir",dl_dir]
+            result=subprocess.run(args,capture_output=True,text=True)
+            if result.returncode==0:
+                root=Path(folder)
+                artifact_vault.unpack_bundle(Path(dl_dir),root)
+                path=root/"delivery-roster.json.zst"
+                source=root/"delivery-identity.json"
+                receipt=root/"raw-receipt.json"
+                if all(p.is_file() for p in (path,source,receipt)):
+                    identity=json.loads(source.read_text())
+                    raw_receipt=json.loads(receipt.read_text())
+                    expected_manifest=plan.get("direct_raw",{}).get(batch,{}).get("manifest",{}).get("sha256")
+                    if (raw_receipt.get("batch_id")==batch and identity.get("batch_id")==batch
+                            and identity.get("raw_receipt_sha256")==digest(receipt)
+                            and (not expected_manifest or raw_receipt.get("manifest_sha256")==expected_manifest)):
+                        return read_roster(path,identity)
             print("FRT_DELIVERY_ARTIFACT_UNAVAILABLE: recovering verified Feed ranges",flush=True)
     repo=cfg.get("hf_repo_id") or ""
     token=os.getenv("HF_TOKEN")

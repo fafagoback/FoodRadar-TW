@@ -203,7 +203,7 @@ def plan(mode, through_batch, target, rebuild=False):
     if active:
         # Same-run verified exploration projection stays in the existing Git artifact.
         # Workers need no new delivery data; DB16 alone reads this reference.
-        if config.get("project")=="frt" and config.get("serving_format")=="v10":
+        if config.get("project")=="frt":
             from fr_db.serving_delivery import plan_delivery_artifact
             reference=plan_delivery_artifact(current,output["batch_id"],config)
             if reference is not None:
