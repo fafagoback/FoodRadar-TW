@@ -317,6 +317,7 @@ jobs:
       actions: read
       id-token: write
     uses: ./.github/workflows/pool-worker.yml
+    secrets: inherit
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -436,6 +437,7 @@ jobs:
       actions: read
       id-token: write
     uses: ./.github/workflows/pool-worker.yml
+    secrets: inherit
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -555,6 +557,7 @@ jobs:
       actions: read
       id-token: write
     uses: ./.github/workflows/pool-worker.yml
+    secrets: inherit
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -674,6 +677,7 @@ jobs:
       actions: read
       id-token: write
     uses: ./.github/workflows/pool-worker.yml
+    secrets: inherit
     with:
       phase: crawl
       index: ${{ matrix.shard }}
@@ -1207,6 +1211,7 @@ jobs:
       actions: read
       id-token: write
     uses: ./.github/workflows/pool-worker.yml
+    secrets: inherit
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -1340,6 +1345,7 @@ jobs:
       actions: read
       id-token: write
     uses: ./.github/workflows/pool-worker.yml
+    secrets: inherit
     with:
       phase: db
       index: ${{ matrix.index }}
@@ -1473,6 +1479,7 @@ jobs:
       actions: read
       id-token: write
     uses: ./.github/workflows/pool-worker.yml
+    secrets: inherit
     with:
       phase: db
       index: ${{ matrix.index }}

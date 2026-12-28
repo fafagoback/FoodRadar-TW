@@ -28,6 +28,7 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
             self.assertEqual(j[worker]["strategy"]["fail-fast"],"false")
             self.assertNotIn("continue-on-error",j[worker])
             self.assertIn("pool-worker.yml",j[worker]["uses"])
+            self.assertEqual(j[worker].get("secrets"),"inherit")
             self.assertEqual(j[key]["env"]["FR_RUNNER_POOL_REPLACEMENT"],"1")
             self.assertEqual(j[key]["env"]["FR_RUNNER_POOL_GENERATIONS"],"16")
             self.assertEqual(j[worker]["with"]["phase"],phase)
@@ -52,6 +53,9 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
                 self.assertEqual(workers["with"]["wave"],str(wave))
                 self.assertIn(f"crawl_recovery_workers_{wave}",j["ingest"]["needs"])
                 self.assertIn(f"crawl_recovery_coordinator_{wave}",j["ingest"]["needs"])
+        for jid, jcfg in j.items():
+            if str(jcfg.get("uses", "")).startswith("./.github/workflows/"):
+                self.assertEqual(jcfg.get("secrets"), "inherit", f"Missing secrets: inherit on {jid}")
         reusable=root/".github/workflows/pool-worker.yml"
         chain=yaml.load(reusable.read_text(),Loader=yaml.BaseLoader)
         self.assertEqual(set(chain["on"]),{"workflow_call"})
