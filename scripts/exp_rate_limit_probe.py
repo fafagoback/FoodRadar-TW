@@ -1,25 +1,18 @@
-"""Controlled 429 rate-limit experiment for Uber Eats APIs (run on GitHub Actions).
+"""Controlled 429 rate-limit & sustained-ceiling experiment for Uber Eats APIs (GitHub Actions).
 
-Each runner executes independently on its own egress IP:
-1. Prepares real TW targets (store UUIDs / catalog sections / feed coordinates).
-2. Verifies 1 baseline request returns 200, then pauses briefly.
-3. Bursts the target API at `rate_req_s` (default 100 req/s) until the first 429
-   (HTTP 429 or HTTP 200 application code 429) is observed, then stops immediately.
-4. Executes either:
-   - `quiet`: stays completely silent for `wait_s` seconds, then sends Probe 1 (+2 follow-up probes 1s apart if 200).
-     If Probe 1 is still 429, optionally checks recovery every 5s up to 180s (for diagnostics).
-   - `noisy`: during [0, wait_s), intentionally sends 1 request every `noisy_interval_s` seconds
-     to trigger repeated 429s, then tests at t_0 + wait_s and continues every 5s until recovery
-     to measure whether 429s extend/reset the cooldown timer.
-   - `cross_api`: immediately after triggering 429 on `api`, sends 1 probe to each of the
-     other two APIs to see whether they share the same rate-limit bucket.
+Modes:
+- `quiet`: burst at rate_req_s until 1st 429, stay silent for wait_s, then probe (+3 follow-ups).
+- `noisy`: burst until 1st 429, hit every noisy_interval_s during [0, wait_s - 2], then probe.
+- `cross_api`: burst until 1st 429, immediately send 1 probe to the other two APIs, then quiet-wait wait_s.
+- `sustained`: run at steady constant `rate_req_s` for `duration_s` seconds (default 180s), stopping on
+  first 429 (or completing full duration with 0 429s). Records exact trigger count, elapsed time,
+  effective req/min, and optional cooldown probe after 429.
 """
 from __future__ import annotations
 
 import argparse
 import csv
 import json
-import os
 import threading
 import time
 import urllib.parse
@@ -75,7 +68,7 @@ def make_session(lat: float = LAT, lon: float = LON, county: str = COUNTY) -> re
     return s
 
 
-def load_scan_points(limit: int = 80) -> list[tuple[float, float, str]]:
+def load_scan_points(limit: int = 200) -> list[tuple[float, float, str]]:
     csv_path = Path("data/seeds/taiwan_scan_points_1.5km_land_only.csv")
     points = []
     if csv_path.exists():
@@ -166,7 +159,7 @@ def post_api(session: requests.Session, api: str, payload: dict, timeout: float 
 
 
 def discover_targets(session: requests.Session) -> dict:
-    """Fetch real store UUIDs and a valid catalog (storeUuid, sectionUuid) pair gently."""
+    """Fetch real store UUIDs and valid catalog (storeUuid, sectionUuid) pairs gently."""
     store_uuids: list[str] = []
     offset = 0
     for _ in range(2):
@@ -184,9 +177,7 @@ def discover_targets(session: requests.Session) -> dict:
         offset = meta.get("offset", offset + 20)
         time.sleep(0.5)
 
-    # Find a store with aisles/sections for getCatalogPresentationV2
     catalog_targets: list[tuple[str, str]] = []
-    # Also try a direct grocery search via getFeedV1 if needed
     for u in store_uuids[:12]:
         r = session.post(API_URLS["getStoreV1"], json={"storeUuid": u, "sfNuggetCount": 24}, headers=HEADERS, timeout=12)
         if r.status_code == 200:
@@ -207,7 +198,6 @@ def discover_targets(session: requests.Session) -> dict:
             break
         time.sleep(0.25)
 
-    # Fallback: query getFeedV1 with userQuery="全聯" or "7-ELEVEN" to find a grocery store with aisles
     if not catalog_targets:
         q_payload = feed_payload(LAT, LON, COUNTY, 0)
         q_payload["userQuery"] = "7-ELEVEN"
@@ -234,7 +224,7 @@ def discover_targets(session: requests.Session) -> dict:
     return {
         "store_uuids": store_uuids,
         "catalog_targets": catalog_targets,
-        "scan_points": load_scan_points(80),
+        "scan_points": load_scan_points(200),
     }
 
 
@@ -262,13 +252,15 @@ def make_payload(api: str, targets: dict, seq: int) -> dict:
     raise ValueError(f"Unknown API: {api}")
 
 
-def run_burst(session: requests.Session, api: str, targets: dict, rate_req_s: float, max_requests: int = 800) -> dict:
+def run_paced_stream(session: requests.Session, api: str, targets: dict, rate_req_s: float,
+                     max_requests: int = 2500, max_duration_s: float = 0.0,
+                     max_workers: int = 100) -> dict:
     stop = threading.Event()
     lock = threading.Lock()
     results: list[dict] = []
     first_429: list[dict] = []
     sent_count = 0
-    interval = 1.0 / max(1.0, rate_req_s)
+    interval = 1.0 / max(0.1, rate_req_s)
 
     def worker(seq_id: int):
         res = post_api(session, api, make_payload(api, targets, seq_id))
@@ -282,19 +274,32 @@ def run_burst(session: requests.Session, api: str, targets: dict, rate_req_s: fl
     t_start = time.monotonic()
     utc_start = utc_now_str()
     futures = []
-    with ThreadPoolExecutor(max_workers=100) as ex:
-        for i in range(max_requests):
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        i = 0
+        while True:
             if stop.is_set():
+                break
+            if max_requests > 0 and i >= max_requests:
                 break
             target_t = t_start + i * interval
             now = time.monotonic()
+            if max_duration_s > 0 and (now - t_start) >= max_duration_s:
+                break
             if target_t > now:
-                time.sleep(target_t - now)
+                wait_dt = target_t - now
+                if max_duration_s > 0:
+                    rem = (t_start + max_duration_s) - now
+                    if rem <= 0:
+                        break
+                    wait_dt = min(wait_dt, rem)
+                time.sleep(wait_dt)
             if stop.is_set():
+                break
+            if max_duration_s > 0 and (time.monotonic() - t_start) >= max_duration_s:
                 break
             sent_count += 1
             futures.append(ex.submit(worker, i))
-        # Wait for all already-dispatched in-flight requests to finish so we know exact overshoot
+            i += 1
         for fut in futures:
             fut.result()
 
@@ -304,13 +309,14 @@ def run_burst(session: requests.Session, api: str, targets: dict, rate_req_s: fl
     other_cnt = len(results) - ok_cnt - len(r429_list)
     first = r429_list[0] if r429_list else None
     last_429 = r429_list[-1] if r429_list else None
+    denom = (first["mono"] - t_start) if first else (t_end - t_start)
 
     return {
         "utc_start": utc_start,
         "burst_duration_s": round(t_end - t_start, 3),
         "dispatched": sent_count,
         "completed": len(results),
-        "actual_dispatch_req_s": round(sent_count / max(0.001, (first["mono"] - t_start) if first else (t_end - t_start)), 2),
+        "actual_dispatch_req_s": round(sent_count / max(0.001, denom), 2),
         "ok_count": ok_cnt,
         "r429_count": len(r429_list),
         "other_count": other_cnt,
@@ -324,40 +330,52 @@ def run_burst(session: requests.Session, api: str, targets: dict, rate_req_s: fl
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--api", required=True, choices=list(API_URLS.keys()))
-    p.add_argument("--mode", required=True, choices=["quiet", "noisy", "cross_api"])
-    p.add_argument("--wait-s", type=float, required=True)
+    p.add_argument("--mode", required=True, choices=["quiet", "noisy", "cross_api", "sustained"])
+    p.add_argument("--wait-s", type=float, default=30.0)
     p.add_argument("--rate-req-s", type=float, default=100.0)
     p.add_argument("--noisy-interval-s", type=float, default=5.0)
-    p.add_argument("--max-burst", type=int, default=800)
+    p.add_argument("--max-burst", type=int, default=2500)
+    p.add_argument("--duration-s", type=float, default=180.0)
     p.add_argument("--worker-id", default="w1")
     p.add_argument("--out-json", default="")
     args = p.parse_args()
 
     ip = get_egress_ip()
-    print(f"=== WORKER {args.worker_id} | IP={ip} | API={args.api} | MODE={args.mode} | WAIT={args.wait_s}s | RATE={args.rate_req_s} req/s ===", flush=True)
+    print(f"=== WORKER {args.worker_id} | IP={ip} | API={args.api} | MODE={args.mode} | RATE={args.rate_req_s} req/s | WAIT={args.wait_s}s | DUR={args.duration_s}s ===", flush=True)
 
     session = make_session()
     targets = discover_targets(session)
-    print(f"Targets discovered: stores={len(targets['store_uuids'])}, catalog_sections={len(targets['catalog_targets'])}, scan_points={len(targets['scan_points'])}", flush=True)
+    print(f"Targets: stores={len(targets['store_uuids'])}, catalog_sections={len(targets['catalog_targets'])}, scan_points={len(targets['scan_points'])}", flush=True)
 
     if args.api == "getStoreV1" and not targets["store_uuids"]:
         raise RuntimeError("No store UUIDs discovered")
     if args.api == "getCatalogPresentationV2" and not targets["catalog_targets"]:
         raise RuntimeError("No catalog targets discovered")
 
-    # Wait 3s after discovery so discovery requests don't pollute burst
-    time.sleep(3.0)
+    # Wait 5s after discovery so discovery requests don't pollute measurements
+    time.sleep(5.0)
 
     baseline = post_api(session, args.api, make_payload(args.api, targets, 0))
     print(f"[Baseline] UTC={baseline['utc']} HTTP={baseline['http']} ok={baseline['is_ok']} 429={baseline['is_429']} lat={baseline['latency']}s", flush=True)
     time.sleep(2.0)
 
-    print(f"\n[Burst] Firing {args.api} at {args.rate_req_s} req/s (max {args.max_burst})...", flush=True)
-    burst = run_burst(session, args.api, targets, args.rate_req_s, max_requests=args.max_burst)
+    if args.mode == "sustained":
+        workers = min(40, max(4, int(args.rate_req_s * 3)))
+        print(f"\n[Sustained] Running {args.api} at {args.rate_req_s} req/s for up to {args.duration_s}s...", flush=True)
+        burst = run_paced_stream(
+            session, args.api, targets, args.rate_req_s,
+            max_requests=0, max_duration_s=args.duration_s, max_workers=workers,
+        )
+    else:
+        print(f"\n[Burst] Firing {args.api} at {args.rate_req_s} req/s (max {args.max_burst})...", flush=True)
+        burst = run_paced_stream(
+            session, args.api, targets, args.rate_req_s,
+            max_requests=args.max_burst, max_duration_s=0.0, max_workers=100,
+        )
+
     print(
-        f"[Burst Done] dispatched={burst['dispatched']} ok={burst['ok_count']} 429={burst['r429_count']} other={burst['other_count']} "
-        f"time_to_1st_429={burst['time_to_first_429_s']}s actual_rate={burst['actual_dispatch_req_s']} req/s "
-        f"drain_after_1st_429={burst['burst_drain_after_first_429_s']}s",
+        f"[Stream Done] dispatched={burst['dispatched']} ok={burst['ok_count']} 429={burst['r429_count']} other={burst['other_count']} "
+        f"dur={burst['burst_duration_s']}s t_1st_429={burst['time_to_first_429_s']}s actual_rate={burst['actual_dispatch_req_s']} req/s",
         flush=True,
     )
 
@@ -367,6 +385,7 @@ def main():
         "api": args.api,
         "mode": args.mode,
         "wait_s": args.wait_s,
+        "duration_s": args.duration_s,
         "rate_req_s": args.rate_req_s,
         "noisy_interval_s": args.noisy_interval_s,
         "baseline": baseline,
@@ -377,22 +396,31 @@ def main():
         "cross_api_probes": [],
     }
 
+    if args.mode == "sustained":
+        if burst["first_429"]:
+            f429 = burst["first_429"]
+            print(f"[Sustained 429 Hit!] t={burst['time_to_first_429_s']}s ok_before_429={burst['ok_count']} HTTP={f429['http']} app={f429['app_status']}/{f429['app_code']}", flush=True)
+        else:
+            print(f"[Sustained PASS!] 0 x 429 over {burst['burst_duration_s']}s ({burst['ok_count']} OK requests at {burst['actual_dispatch_req_s']} req/s)", flush=True)
+        if args.out_json:
+            Path(args.out_json).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        session.close()
+        return
+
     if not burst["first_429"]:
         print("WARNING: Did NOT trigger 429 within max_burst!", flush=True)
         if args.out_json:
             Path(args.out_json).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        session.close()
         return
 
     f429 = burst["first_429"]
     l429 = burst["last_429"]
-    print(f"[First 429] UTC={f429['utc']} HTTP={f429['http']} app={f429['app_status']}/{f429['app_code']} headers={json.dumps(f429['headers'])}", flush=True)
-    if f429["body_preview"]:
-        print(f"[First 429 Body] {f429['body_preview']}", flush=True)
+    print(f"[First 429] UTC={f429['utc']} HTTP={f429['http']} app={f429['app_status']}/{f429['app_code']} ra={f429['headers'].get('Retry-After') or f429['headers'].get('retry-after')}", flush=True)
 
-    # Anchor timer at t0 = last_burst_429 (also record delta from first_429 so both are exact)
     t0_first = f429["mono"]
     t0_last = l429["mono"]
-    seq = 1000
+    seq = 10000
 
     if args.mode == "cross_api":
         print("\n[Cross-API Check] Testing other APIs immediately after 429...", flush=True)
@@ -415,13 +443,12 @@ def main():
             report["cross_api_probes"].append(entry)
             print(f"  [Cross {other_api}] dt=+{entry['dt_from_first_429']}s HTTP={entry['http']} ok={entry['is_ok']} 429={entry['is_429']}", flush=True)
 
-    if args.mode == "quiet" or args.mode == "cross_api":
+    if args.mode in ("quiet", "cross_api"):
         sleep_s = (t0_first + args.wait_s) - time.monotonic()
         print(f"\n[Quiet Wait] Sleeping {max(0.0, sleep_s):.2f}s until t_first_429 + {args.wait_s}s...", flush=True)
         if sleep_s > 0:
             time.sleep(sleep_s)
 
-        # Primary probe at wait_s
         pr = post_api(session, args.api, make_payload(args.api, targets, seq))
         seq += 1
         rec = {
@@ -434,17 +461,11 @@ def main():
             "is_ok": pr["is_ok"],
             "is_429": pr["is_429"],
             "latency": pr["latency"],
-            "headers": pr["headers"],
         }
         report["probes"].append(rec)
-        print(
-            f"[Primary Probe] dt_first=+{rec['dt_from_first_429']}s dt_last_burst=+{rec['dt_from_last_burst_429']}s "
-            f"UTC={rec['utc']} HTTP={rec['http']} ok={rec['is_ok']} 429={rec['is_429']} lat={rec['latency']}s",
-            flush=True,
-        )
+        print(f"[Primary Probe] dt_first=+{rec['dt_from_first_429']}s UTC={rec['utc']} HTTP={rec['http']} ok={rec['is_ok']} 429={rec['is_429']}", flush=True)
 
         if pr["is_ok"]:
-            # Send 3 rapid follow-up probes (0.5s apart) to verify sustained recovery vs single-token refill
             for k in range(1, 4):
                 time.sleep(0.5)
                 fp = post_api(session, args.api, make_payload(args.api, targets, seq))
@@ -460,10 +481,8 @@ def main():
                 report["probes"].append(frec)
                 print(f"  [Follow-up {k}] dt_first=+{frec['dt_from_first_429']}s HTTP={frec['http']} ok={frec['is_ok']} 429={frec['is_429']}", flush=True)
         else:
-            # Still 429 at wait_s: keep probing every 5s up to +150s for diagnostic visibility
-            print(f"[Diagnostic] Still 429 at +{args.wait_s}s; probing every 5s up to +150s...", flush=True)
             next_t = args.wait_s + 5.0
-            while next_t <= 150.0:
+            while next_t <= 180.0:
                 s_rem = (t0_first + next_t) - time.monotonic()
                 if s_rem > 0:
                     time.sleep(s_rem)
@@ -484,8 +503,6 @@ def main():
                 next_t += 5.0
 
     elif args.mode == "noisy":
-        # Deliberately hit the API every noisy_interval_s during [noisy_interval_s, wait_s - 2]
-        # Then check at wait_s; if still 429, STOP hitting for wait_s or probe every 5s to see exact unlock!
         print(f"\n[Noisy Wait] Firing 1 interfering request every {args.noisy_interval_s}s up to {args.wait_s - 2}s...", flush=True)
         last_429_mono = t0_last
         t_hit = args.noisy_interval_s
@@ -510,7 +527,6 @@ def main():
             print(f"  [Noisy Hit] dt_first=+{nrec['dt_from_first_429']}s UTC={nrec['utc']} HTTP={nrec['http']} ok={nrec['is_ok']} 429={nrec['is_429']}", flush=True)
             t_hit += args.noisy_interval_s
 
-        # Now probe at t0_first + wait_s
         s_rem = (t0_first + args.wait_s) - time.monotonic()
         if s_rem > 0:
             time.sleep(s_rem)
@@ -526,13 +542,8 @@ def main():
             "is_429": pr["is_429"],
         }
         report["probes"].append(rec)
-        print(
-            f"[Primary After Noise] dt_first=+{rec['dt_from_first_429']}s dt_last_noisy_429=+{rec['dt_from_last_noisy_429']}s "
-            f"UTC={rec['utc']} HTTP={rec['http']} ok={rec['is_ok']} 429={rec['is_429']}",
-            flush=True,
-        )
+        print(f"[Primary After Noise] dt_first=+{rec['dt_from_first_429']}s dt_last_noisy=+{rec['dt_from_last_noisy_429']}s HTTP={rec['http']} ok={rec['is_ok']} 429={rec['is_429']}", flush=True)
         if not pr["is_ok"]:
-            # Continue probing every 5s up to +180s
             next_t = args.wait_s + 5.0
             while next_t <= 180.0:
                 s_rem = (t0_first + next_t) - time.monotonic()
@@ -550,11 +561,7 @@ def main():
                     "is_429": dp["is_429"],
                 }
                 report["probes"].append(drec)
-                print(
-                    f"  [Post-Noise] dt_first=+{drec['dt_from_first_429']}s dt_last_noisy=+{drec['dt_from_last_noisy_429']}s "
-                    f"UTC={drec['utc']} HTTP={drec['http']} ok={drec['is_ok']} 429={drec['is_429']}",
-                    flush=True,
-                )
+                print(f"  [Post-Noise] dt_first=+{drec['dt_from_first_429']}s HTTP={drec['http']} ok={drec['is_ok']} 429={drec['is_429']}", flush=True)
                 if dp["is_ok"]:
                     break
                 next_t += 5.0

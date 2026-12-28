@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       api:
-        description: "Target Uber Eats API"
+        description: "Default target Uber Eats API (overridable per worker via plan_json)"
         required: true
         default: "getStoreV1"
         type: choice
@@ -13,19 +13,19 @@ on:
           - getFeedV1
           - getCatalogPresentationV2
       plan_json:
-        description: "JSON array of 5 worker configs [{id, mode, wait_s, noisy_interval_s}]"
+        description: "JSON array of 5 worker configs [{id, api?, mode, wait_s?, rate_req_s?, duration_s?, noisy_interval_s?}]"
         required: false
         default: '[{"id":"w1","mode":"quiet","wait_s":5},{"id":"w2","mode":"quiet","wait_s":15},{"id":"w3","mode":"quiet","wait_s":30},{"id":"w4","mode":"quiet","wait_s":45},{"id":"w5","mode":"quiet","wait_s":60}]'
         type: string
       rate_req_s:
-        description: "Burst rate (req/s)"
+        description: "Default rate (req/s)"
         required: false
         default: "100"
         type: string
       max_burst:
         description: "Max burst requests before giving up"
         required: false
-        default: "800"
+        default: "2500"
         type: string
 
 jobs:
@@ -44,21 +44,22 @@ jobs:
           python-version: "3.12"
       - name: Install requests
         run: pip install --quiet requests
-      - name: Run 429 probe (${{ inputs.api }} / ${{ matrix.worker.id }} / ${{ matrix.worker.mode }} / ${{ matrix.worker.wait_s }}s)
+      - name: Run 429 probe (${{ matrix.worker.api || inputs.api }} / ${{ matrix.worker.id }} / ${{ matrix.worker.mode }})
         run: |
           python3 -u scripts/exp_rate_limit_probe.py \
-            --api "${{ inputs.api }}" \
+            --api "${{ matrix.worker.api || inputs.api }}" \
             --mode "${{ matrix.worker.mode }}" \
-            --wait-s "${{ matrix.worker.wait_s }}" \
-            --rate-req-s "${{ inputs.rate_req_s }}" \
+            --wait-s "${{ matrix.worker.wait_s || 30 }}" \
+            --rate-req-s "${{ matrix.worker.rate_req_s || inputs.rate_req_s }}" \
+            --duration-s "${{ matrix.worker.duration_s || 180 }}" \
             --noisy-interval-s "${{ matrix.worker.noisy_interval_s || 5 }}" \
             --max-burst "${{ inputs.max_burst }}" \
             --worker-id "${{ matrix.worker.id }}" \
-            --out-json "probe_${{ inputs.api }}_${{ matrix.worker.id }}.json"
+            --out-json "probe_${{ matrix.worker.api || inputs.api }}_${{ matrix.worker.id }}.json"
       - name: Upload probe JSON
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: probe-${{ inputs.api }}-${{ matrix.worker.id }}
-          path: probe_${{ inputs.api }}_${{ matrix.worker.id }}.json
+          name: probe-${{ matrix.worker.api || inputs.api }}-${{ matrix.worker.id }}
+          path: probe_${{ matrix.worker.api || inputs.api }}_${{ matrix.worker.id }}.json
           retention-days: 1
