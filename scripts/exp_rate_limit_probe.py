@@ -60,7 +60,7 @@ def get_egress_ip() -> str:
 
 def make_session(lat: float = LAT, lon: float = LON, county: str = COUNTY) -> requests.Session:
     s = requests.Session()
-    adapter = requests.adapters.HTTPAdapter(pool_connections=64, pool_maxsize=64, max_retries=0)
+    adapter = requests.adapters.HTTPAdapter(pool_connections=120, pool_maxsize=120, max_retries=0)
     s.mount("https://", adapter)
     addr_ref = f"{county}座標點#foodradar"
     loc_cookie = {
@@ -282,7 +282,7 @@ def run_burst(session: requests.Session, api: str, targets: dict, rate_req_s: fl
     t_start = time.monotonic()
     utc_start = utc_now_str()
     futures = []
-    with ThreadPoolExecutor(max_workers=40) as ex:
+    with ThreadPoolExecutor(max_workers=100) as ex:
         for i in range(max_requests):
             if stop.is_set():
                 break
