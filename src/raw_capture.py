@@ -91,7 +91,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
             result['metadata_attempts'] = attempt
             catalog_started = False
             try:
-                global_limiter.wait()
+                global_limiter.wait(endpoint="store")
                 response = session.post(
                     "https://www.ubereats.com/api/getStoreV1",
                     json={"storeUuid": uuid, "sfNuggetCount": 24},
@@ -101,8 +101,8 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                 capture_response(root, relative, response)
                 if response.status_code == 429:
                     global_limiter.trigger_backoff(
-                        min(120, 15 * (2 ** (attempt - 1))), "Store HTTP 429",
-                        retry_after=response_retry_after(response))
+                        30, "Store HTTP 429",
+                        retry_after=response_retry_after(response), endpoint="store")
                     result["error"] = "Store HTTP 429 (too many requests)"
                     continue
                 if response.status_code in (401, 403):
@@ -123,8 +123,15 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                     message = str(data.get("message") or "").lower() if isinstance(data, dict) else ""
                     if payload.get("status") == "failure" and code == "429":
                         global_limiter.trigger_backoff(
-                            min(120, 15 * (2 ** (attempt - 1))),
-                            "Store application 429", retry_after=response_retry_after(response))
+                            min(30, 5 * attempt),
+                            "Store application 429", retry_after=response_retry_after(response),
+                            endpoint="store")
+                        # Rotate session to drop poisoned uev2.id.session cookie on app 429.
+                        try:
+                            session.close()
+                        finally:
+                            session = (session_factory or requests.Session)()
+                            attach_delivery_location(session, store)
                         result["error"] = "Store application code 429 (too many requests)"
                         continue
                     if payload.get("status") == "failure" and code in ("401", "403"):
@@ -154,7 +161,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                         def refresh_native_metadata():
                             nonlocal refresh_number
                             refresh_number += 1
-                            global_limiter.wait()
+                            global_limiter.wait(endpoint="store")
                             with (catalog_session() if helpers is not None else nullcontext(session)) as metadata_session:
                                 renewed = metadata_session.post(
                                     "https://www.ubereats.com/api/getStoreV1",
@@ -165,7 +172,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                             capture_response(root, extra, renewed)
                             if renewed.status_code == 429:
                                 global_limiter.trigger_backoff(30, "Store metadata refresh HTTP 429",
-                                    retry_after=response_retry_after(renewed))
+                                    retry_after=response_retry_after(renewed), endpoint="store")
                                 raise RuntimeError("Native metadata refresh HTTP 429")
                             if renewed.status_code in (401,403):
                                 global_limiter.reject_access(renewed.status_code)
@@ -179,7 +186,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                             current = document.get("data") if isinstance(document, dict) else None
                             if (isinstance(document, dict) and document.get("status") == "failure"
                                     and isinstance(current, dict) and str(current.get("code")) == "429"):
-                                global_limiter.trigger_backoff(30, "Store metadata refresh application 429")
+                                global_limiter.trigger_backoff(5, "Store metadata refresh application 429", endpoint="store")
                                 raise RuntimeError("Native metadata refresh application 429")
                             if isinstance(current,dict) and document.get("status")=="failure" and str(current.get("code")) in ("401","403"):
                                 global_limiter.reject_access(current.get("code"))

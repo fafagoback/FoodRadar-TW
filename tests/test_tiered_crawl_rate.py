@@ -214,4 +214,33 @@ class TieredRateTests(unittest.TestCase):
         self.assertGreater(l.cooldown_remaining(),89)
         self.assertAlmostEqual(l.current_interval,1/6)
 
+    def test_catalog_lane_isolates_app_429_and_enforces_catalog_cap(self):
+        cfg={"initial_req_s":8,"fallback_req_s":6,"floor_req_s":4.17,
+             "cooldown_seconds":5,"http_429_cooldown_seconds":30,
+             "catalog_max_req_s":3.5,"catalog_cooldown_seconds":180}
+        l,p=self.setup_policy(config=cfg)
+        self.assertAlmostEqual(l.catalog_min_interval,1/3.5)
+        self.assertEqual(l.snapshot()["catalog_target_req_s"],3.5)
+        with patch("crawl_rate_policy.time.monotonic",return_value=100):
+            l.trigger_backoff(180,"Catalog application 429",endpoint="catalog")
+            self.assertEqual(p.stage,0)
+            self.assertEqual(l.pause_until,0.0)
+            self.assertEqual(l.catalog_pause_until,280.0)
+            self.assertEqual(l.catalog_throttle_events,1)
+            self.assertFalse(p.should_recycle())
+
+    def test_edge_http_429_enforces_global_cooldown_and_ignores_zero_retry_after(self):
+        from menu_core import response_retry_after
+        class ZeroHeader: headers={"Retry-After":"0"}
+        self.assertIsNone(response_retry_after(ZeroHeader()))
+        cfg={"initial_req_s":8,"fallback_req_s":6,"floor_req_s":4.17,
+             "cooldown_seconds":5,"http_429_cooldown_seconds":30,
+             "catalog_max_req_s":3.5,"catalog_cooldown_seconds":180}
+        l,p=self.setup_policy(config=cfg)
+        with patch("crawl_rate_policy.time.monotonic",return_value=100):
+            p.local.epoch=0
+            l.trigger_backoff(30,"Store HTTP 429",endpoint="store")
+            self.assertEqual(p.stage,1)
+            self.assertEqual(l.pause_until,130.0)
+
 if __name__=="__main__":unittest.main()

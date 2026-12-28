@@ -103,11 +103,11 @@ def _check_rate_limit(response, body, attempt):
         global_limiter.reject_access(response.status_code if response.status_code in (401, 403) else application_code)
         raise _AccessRejected(f"Catalog access rejected: HTTP {response.status_code}, application {application_code}")
     if response.status_code == 429 or application_code == "429":
-        # Uber often sends HTTP 200 + data.code=429. A short local retry alone
-        # can keep every worker throttled; pause all threads instead.
-        seconds = min(120, 15 * (2 ** (attempt - 1)))
+        # Uber getCatalogPresentationV2 locks the IP for >180s on 429 and
+        # short retries extend the lock. Pause the catalog lane cleanly.
+        seconds = 180
         kind = "HTTP 429" if response.status_code == 429 else "application 429"
-        global_limiter.trigger_backoff(seconds, f"Catalog {kind}", retry_after=response_retry_after(response))
+        global_limiter.trigger_backoff(seconds, f"Catalog {kind}", retry_after=response_retry_after(response), endpoint="catalog")
         raise _UpstreamRateLimit(f"Catalog {kind} (retry {attempt})")
 
 
@@ -311,7 +311,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
             try:
                 if access_rejected.is_set():
                     raise _AccessRejected("Catalog access rejected in another partition")
-                global_limiter.wait()
+                global_limiter.wait(endpoint="catalog")
                 if access_rejected.is_set():
                     raise _AccessRejected("Catalog access rejected in another partition")
                 resp = active_session.post(CATALOG_API, json=payload,
@@ -360,7 +360,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                         and not data["pagingInfo"]["hasMore"] and not use_collection_type):
                     filters["sectionTypes"] = ["COLLECTION"]
                     try:
-                        global_limiter.wait()
+                        global_limiter.wait(endpoint="catalog")
                         if access_rejected.is_set():
                             raise _AccessRejected("Catalog access rejected in another partition")
                         alt = active_session.post(CATALOG_API, json=payload,
@@ -702,7 +702,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
             "pagingInfo": {"enabled": True, "offset": 0}, "source": "NV_L2_CATALOG"}
         first, last = pairs_to_group[0][0], pairs_to_group[-1][0]
         try:
-            global_limiter.wait()
+            global_limiter.wait(endpoint="catalog")
             resp = session.post(CATALOG_API, json=payload, headers=headers, timeout=30)
             relative = (f"catalog/{store_uuid}/store-attempt-{store_attempt:02d}-"
                         f"group-{first:03d}-{last:03d}-offset-000000-status-{resp.status_code}.body")

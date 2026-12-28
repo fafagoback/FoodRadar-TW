@@ -20,7 +20,10 @@
     "initial_req_s": 8,
     "fallback_req_s": 6,
     "floor_req_s": 4.17,
-    "cooldown_seconds": 0,
+    "cooldown_seconds": 5,
+    "http_429_cooldown_seconds": 30,
+    "catalog_max_req_s": 3.5,
+    "catalog_cooldown_seconds": 180,
     "start_at_legacy": false,
     "restart_on_rate_drop": false
   },

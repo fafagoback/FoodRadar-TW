@@ -150,18 +150,20 @@ def parse_review_count(raw_str) -> int:
 
 
 def response_retry_after(response):
-    """Honor a server's Retry-After seconds or HTTP-date, if present."""
+    """Honor a server's positive Retry-After seconds or HTTP-date, if present."""
     value = getattr(response, "headers", {}).get("Retry-After")
     if value is None:
         return None
     try:
-        return max(0.0, float(int(value)))
+        secs = float(int(value))
+        return secs if secs > 0 else None
     except (ValueError, TypeError, OverflowError):
         try:
             date = parsedate_to_datetime(value)
             if date.tzinfo is None:
                 date = date.replace(tzinfo=timezone.utc)
-            return max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+            secs = (date - datetime.now(timezone.utc)).total_seconds()
+            return secs if secs > 0 else None
         except (ValueError, TypeError, OverflowError):
             return None
 
@@ -195,6 +197,10 @@ class AdaptiveRateLimiter:
         self.total_requests = 0
         self.successful_requests = 0
         self.throttle_events = 0
+        self.catalog_min_interval = 0.0
+        self.catalog_last_request_time = 0.0
+        self.catalog_pause_until = 0.0
+        self.catalog_throttle_events = 0
         self.access_403_events = 0
         self.access_401_events = 0
         self.cooldown_scheduled_seconds = 0.0
@@ -212,21 +218,41 @@ class AdaptiveRateLimiter:
                 self._access_stopped.set()
                 self.condition.notify_all()
 
-    def wait(self):
+    def wait(self, endpoint=None):
         """FIFO admission: only the queue head may acquire the next API slot."""
         started = time.monotonic()
         ticket = object()
         jitter = random.uniform(0, self.max_interval - self.min_interval)
+        is_catalog = (endpoint == "catalog")
         with self.condition:
-            self.pending.append(ticket)
-            self.peak_waiters = max(self.peak_waiters, len(self.pending))
+            if not is_catalog:
+                self.pending.append(ticket)
+                self.peak_waiters = max(self.peak_waiters, len(self.pending))
             try:
                 while True:
                     if self.access_stopped():raise RuntimeError('worker access stopped')
+                    now = time.monotonic()
+                    if is_catalog:
+                        earliest = max(
+                            self.pause_until,
+                            self.catalog_pause_until,
+                            self.catalog_last_request_time + self.catalog_min_interval if self.catalog_min_interval > 0 else 0.0,
+                            self.last_request_time + self.current_interval + jitter,
+                        )
+                        if earliest <= now:
+                            self.last_request_time = now
+                            self.catalog_last_request_time = now
+                            self.total_requests += 1
+                            elapsed = now - started
+                            self.wait_seconds += elapsed
+                            self.max_wait_seconds = max(self.max_wait_seconds, elapsed)
+                            self.condition.notify_all()
+                            return
+                        self.condition.wait(timeout=earliest - now)
+                        continue
                     if self.pending[0] is not ticket:
                         self.condition.wait()
                         continue
-                    now = time.monotonic()
                     earliest = max(self.pause_until,
                                    self.last_request_time + self.current_interval + jitter)
                     if earliest <= now:
@@ -241,7 +267,7 @@ class AdaptiveRateLimiter:
                     # Recheck after waking: concurrent 429 may extend cooldown.
                     self.condition.wait(timeout=earliest - now)
             finally:
-                if ticket in self.pending:
+                if not is_catalog and ticket in self.pending:
                     self.pending.remove(ticket)
                     self.condition.notify_all()
 
@@ -260,7 +286,7 @@ class AdaptiveRateLimiter:
                 print("API_RATE_RECOVERY=" + json.dumps(
                     {"interval_seconds": self.current_interval}), flush=True)
 
-    def trigger_backoff(self, backoff_seconds: float, reason: str = "HTTP 429", retry_after=None):
+    def trigger_backoff(self, backoff_seconds: float, reason: str = "HTTP 429", retry_after=None, endpoint=None):
         """Global cooldown on HTTP 429 *or* HTTP-200 application code 429.
 
         Increase pace interval only when the API confirms throttling, rather
@@ -271,11 +297,25 @@ class AdaptiveRateLimiter:
             self.throttle_events += 1
             self.last_throttle_at = now
             self.success_streak = 0
+            seconds = max(0.0, min(float(backoff_seconds), 300.0))
+            if retry_after is not None and float(retry_after) > 0:
+                seconds = max(seconds, float(retry_after))
+            if endpoint == "catalog" and "application 429" in str(reason).lower():
+                self.catalog_throttle_events += 1
+                self.catalog_pause_until = max(self.catalog_pause_until, now + seconds)
+                self.condition.notify_all()
+                print(
+                    "API_RATE_LIMIT=" + json.dumps({
+                        "reason": reason,
+                        "endpoint": endpoint,
+                        "cooldown_seconds": seconds,
+                        "interval_seconds": self.current_interval,
+                        "throttle_events": self.throttle_events,
+                        "catalog_throttle_events": self.catalog_throttle_events,
+                    }, ensure_ascii=False), flush=True)
+                return
             self.current_interval = min(
                 2.0, max(0.65, round(self.current_interval * 1.6, 3)))
-            seconds = max(0.0, min(float(backoff_seconds), 120.0))
-            if retry_after is not None:
-                seconds = max(seconds, float(retry_after))
             new_until = max(self.pause_until, now + seconds)
             self.cooldown_scheduled_seconds += max(0.0, new_until - max(now, self.pause_until))
             self.pause_until = new_until
@@ -283,6 +323,7 @@ class AdaptiveRateLimiter:
             print(
                 "API_RATE_LIMIT=" + json.dumps({
                     "reason": reason,
+                    "endpoint": endpoint,
                     "cooldown_seconds": seconds,
                     "interval_seconds": self.current_interval,
                     "throttle_events": self.throttle_events,
@@ -298,6 +339,7 @@ class AdaptiveRateLimiter:
                 "requests": self.total_requests,
                 "successes": self.successful_requests,
                 "rate_limit_events": self.throttle_events,
+                "catalog_rate_limit_events": self.catalog_throttle_events,
                 "access_403_events": self.access_403_events,
                 "access_401_events": self.access_401_events,
                 "access_stopped": self.access_stopped(),
@@ -308,6 +350,8 @@ class AdaptiveRateLimiter:
                 "limiter_peak_waiters": self.peak_waiters,
                 "cooldown_remaining_seconds": round(
                     max(0.0, self.pause_until - time.monotonic()), 1),
+                "catalog_cooldown_remaining_seconds": round(
+                    max(0.0, self.catalog_pause_until - time.monotonic()), 1),
             }
 
 

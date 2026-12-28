@@ -182,7 +182,7 @@ def scan_single_point(point: dict, max_pages: int = 10, raw_dir=None) -> tuple:
         page_success = False
         for attempt in range(1, 4):
             try:
-                global_limiter.wait()
+                global_limiter.wait(endpoint="feed")
                 resp = session.post("https://www.ubereats.com/api/getFeedV1", json=payload, headers=headers, timeout=12)
                 if raw_dir is not None:
                     # Persist the HTTP response body BEFORE decoding or filtering.
@@ -196,8 +196,8 @@ def scan_single_point(point: dict, max_pages: int = 10, raw_dir=None) -> tuple:
                     raw_file.write_bytes(resp.content)
                 
                 if resp.status_code == 429:
-                    global_limiter.trigger_backoff(3.0 * attempt,
-                        "Feed HTTP 429", retry_after=response_retry_after(resp))
+                    global_limiter.trigger_backoff(60.0,
+                        "Feed HTTP 429", retry_after=response_retry_after(resp), endpoint="feed")
                     continue
                 elif resp.status_code != 200:
                     time.sleep(1.0 * attempt)
