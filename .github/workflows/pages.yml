@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'frt/build_static_ui.mjs'
       - 'frt/cf-static/public_asset_guard.py'
       - 'frt/cf-static/mirror_address.py'
       - 'frt/cf-static/finalize_site.py'

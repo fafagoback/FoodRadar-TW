@@ -27,8 +27,9 @@ for(const [whole,attrs,name] of matches){
  const originalClass=extra.match(/\bclass="([^"]*)"/)?.[1]||'';
  const remaining=extra.replace(/\bclass="[^"]*"/,'').trim();
  const svg=raw.replace(/<svg\b[^>]*>/,tag=>{
-   const noClass=tag.replace(/\sclass="[^"]*"/,'').replace(/>$/,'');
-   return noClass+' class="lucide lucide-'+name+' '+originalClass+'" '+remaining+' aria-hidden="true">';
+   const noClass=tag.replace(/\sclass="[^"]*"/,'').replace(/>$/,'').replace(/\s+/g,' ').trim();
+   const classAttr='class="'+['lucide','lucide-'+name,originalClass].filter(Boolean).join(' ').replace(/\s+/g,' ').trim()+'"';
+   return [noClass,classAttr,remaining,'aria-hidden="true"'].filter(Boolean).join(' ')+'>';
  }).trim();
  html=html.replace(whole,svg);
 }
@@ -66,8 +67,9 @@ headHtml=headHtml.replace(entryRe,'<script>window.__APP_LOAD_TIME__="__FOODRADAR
 // 3. Split <body> into static UI markup (app-shell.js) and trailing scripts (app-boot.js + external scripts).
 const configIdx=bodyHtml.indexOf('<script src="config.js"></script>');
 if(configIdx<0)throw Error('config.js script tag not found in <body>');
-const rawMarkup=bodyHtml.slice(0,configIdx).replace(/<!--[\s\S]*?-->/g,'').replace(/\n[ \t]*/g,'').trim();
+const rawMarkup=bodyHtml.slice(0,configIdx).replace(/<!--[\s\S]*?-->/g,'').replace(/\r?\n[ \t]*/g,' ').trim();
 if(/<script\b/i.test(rawMarkup))throw Error('Unexpected <script> inside static body markup');
+if(/<svg[a-z]/i.test(rawMarkup)||/="[^"]*"[a-zA-Z]/.test(rawMarkup))throw Error('Malformed glued HTML/SVG attributes in static body markup');
 await writeFile(path.join(dir,'app-shell.js'),'(function(){var r=document.getElementById("app");if(r)r.outerHTML='+JSON.stringify(rawMarkup)+';})();\n');
 
 const tailHtml=bodyHtml.slice(configIdx).replace(/<!--[\s\S]*?-->/g,'');
