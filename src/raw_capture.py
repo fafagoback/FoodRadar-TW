@@ -399,7 +399,7 @@ def archive_and_upload(root: Path, config: dict, batch: str,
             "sha256": record["archive_sha256"], "local_path": str(downloaded.resolve())}),
             encoding="utf-8")
         disk_report("hf_verified", stage, archive_bytes=downloaded.stat().st_size,
-                    remote_sha256_metadata=bool(remote_sha))
+                    remote_sha256_metadata=bool(remote_hex))
     print("HF_IMMUTABLE_RAW_UPLOADED=" + json.dumps({
         "batch": batch, "complete": bool(complete),
         "partial_replayable": bool(partial_replayable),

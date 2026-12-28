@@ -83,17 +83,11 @@ class PoolShellContract(unittest.TestCase):
         prefixes = {j.get("env", {}).get("FR_RUNNER_POOL_JOB_PREFIX") for j in workflow.values()}
         for ident in ids:
             detail = workflow[ident]
-            result = workflow[ident + "_result"]
-            self.assertEqual(detail["name"], "台次明細｜" + result["name"])
+            self.assertNotIn("台次明細｜", detail["name"])
+            self.assertNotIn(ident + "_result", workflow)
             self.assertIn(detail["name"].split("${{")[0], prefixes)
-            self.assertEqual(result["steps"][-1]["env"]["WORKER_GROUP"], detail["name"])
-            self.assertEqual(result["steps"][-1]["run"], "python3 frt/pool_slot_result.py")
-            self.assertEqual(result["continue-on-error"], "true")
-            self.assertEqual(result["strategy"]["matrix"], detail["strategy"]["matrix"])
-            self.assertTrue(ident in result["needs"])
-        for ident, job in workflow.items():
-            if ident not in {name + "_result" for name in ids}:
-                self.assertFalse(any(name + "_result" in job.get("needs", []) for name in ids))
+        for job in workflow.values():
+            self.assertFalse(any(name + "_result" in job.get("needs", []) for name in ids))
 
 
 if __name__ == "__main__":
