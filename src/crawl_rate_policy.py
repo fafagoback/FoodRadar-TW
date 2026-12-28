@@ -171,18 +171,18 @@ class TieredRatePolicy:
         l = self.limiter
         with l.condition:
             now = time.monotonic()
-            l.throttle_events += 1
-            l.last_throttle_at = now
-            l.success_streak = 0
+            reason_lower = str(reason).lower()
+            is_app_429 = "application 429" in reason_lower
+            is_http_429 = "http 429" in reason_lower
             server_wait = max(float(retry_after or 0), float(getattr(self.local, "retry_after", None) or 0))
             if (endpoint == "catalog"
-                    and "application 429" in str(reason).lower()
+                    and (is_app_429 or is_http_429)
                     and self.catalog_cooldown is not None):
-                # Application-level 429 on getCatalogPresentationV2 is isolated
-                # from getStoreV1/getFeedV1 on the same IP; pause only the catalog
-                # lane so store requests keep running at full speed.
+                # 429s on getCatalogPresentationV2 are isolated from getStoreV1/getFeedV1;
+                # pause only the catalog lane so store requests keep running and retain
+                # their global success_streak.
                 l.catalog_throttle_events += 1
-                seconds = max(self.catalog_cooldown, server_wait)
+                seconds = max(self.catalog_cooldown, float(backoff_seconds), server_wait)
                 l.catalog_pause_until = max(l.catalog_pause_until, now + seconds)
                 l.condition.notify_all()
                 print("API_RATE_LIMIT=" + json.dumps({
@@ -192,6 +192,9 @@ class TieredRatePolicy:
                     "distinct_episode": False, "rate_stage": self.stage+1,
                     "blocked": self.hard_stopped(), "restart_requested": self.should_recycle()}), flush=True)
                 return
+            l.throttle_events += 1
+            l.last_throttle_at = now
+            l.success_streak = 0
             admitted_epoch = getattr(self.local, "epoch", self.epoch)
             distinct = admitted_epoch == self.epoch
             at_floor = self.stage == 2
@@ -206,10 +209,15 @@ class TieredRatePolicy:
                         l.current_interval = min(2., max(.65, round(l.current_interval*1.6,3)))
             if self.fixed_floor:
                 # Honor upstream Retry-After; enforce edge HTTP-429 fixed cooldown
-                # when configured; at the floor retain bounded retry backoff.
-                floor_wait = max(float(backoff_seconds), min(480., 120. * 2**(min(self.legacy_throttles, 3)-1))) if at_floor and self.legacy_throttles else 0.
-                edge_wait = max(self.http_429_cooldown, float(backoff_seconds)) if (self.http_429_cooldown > 0 and "http 429" in str(reason).lower()) else 0.
-                seconds = max(self.minimum_cooldown, server_wait, floor_wait, edge_wait)
+                # when configured; keep application-429 cooldown short after session
+                # rotation while retaining bounded floor backoff for edge/other 429s.
+                floor_wait = (
+                    max(float(backoff_seconds), min(480., 120. * 2**(min(self.legacy_throttles, 3)-1)))
+                    if (at_floor and self.legacy_throttles and not is_app_429) else 0.
+                )
+                edge_wait = max(self.http_429_cooldown, float(backoff_seconds)) if (self.http_429_cooldown > 0 and is_http_429) else 0.
+                app_wait = float(backoff_seconds) if is_app_429 else 0.
+                seconds = max(self.minimum_cooldown, server_wait, floor_wait, edge_wait, app_wait)
             else:
                 seconds = max(self.minimum_cooldown, min(120., max(0., float(backoff_seconds))),
                               min(480., 120. * 2**(min(self.legacy_throttles, 3)-1)) if self.legacy_throttles else 0., server_wait)

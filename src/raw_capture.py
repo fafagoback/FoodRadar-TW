@@ -371,12 +371,20 @@ def archive_and_upload(root: Path, config: dict, batch: str,
             raise ValueError("Uploaded HF Raw archive size mismatch")
         # Remote verification decrypts the streamed ciphertext to prove plaintext SHA-256 matches.
         url = hf_storage.resolve_url(record["archive_path"], cfg=config)
-        with requests.get(url, headers={"Authorization": "Bearer " + os.environ["HF_TOKEN"], "Accept-Encoding": "identity"}, stream=True, timeout=(30, 180)) as response:
-            response.raise_for_status()
-            remote_hex, size = frt_crypto.sha256_decrypted_stream(
-                response.iter_content(1024 * 1024),
-                context=frt_crypto.CONTEXT_HF_LIVE,
-            )
+        remote_hex, size = None, 0
+        for _verify_attempt in range(3):
+            try:
+                with requests.get(url, headers={"Authorization": "Bearer " + os.environ["HF_TOKEN"], "Accept-Encoding": "identity"}, stream=True, timeout=(30, 180)) as response:
+                    response.raise_for_status()
+                    remote_hex, size = frt_crypto.sha256_decrypted_stream(
+                        response.iter_content(1024 * 1024),
+                        context=frt_crypto.CONTEXT_HF_LIVE,
+                    )
+                break
+            except (requests.RequestException, OSError):
+                if _verify_attempt == 2:
+                    raise
+                time.sleep(5 * (_verify_attempt + 1))
         if remote_hex != record["archive_sha256"] or size != archive_path.stat().st_size:
             raise ValueError("Uploaded HF Raw archive differs from local capture")
         downloaded = archive_path

@@ -69,9 +69,11 @@ def delivery_for_plan(plan):
     batch=plan["batch_id"]
     ref=plan.get("delivery_artifact")
     fallback_run=os.getenv("FRT_DELIVERY_RAW_RUN","").strip()
+    tried=set()
     if ref:
+        tried.add(str(ref["run_id"]))
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as dl_dir:
-            args=["gh","run","download",ref["run_id"],"--repo",os.environ["GITHUB_REPOSITORY"],
+            args=["gh","run","download",str(ref["run_id"]),"--repo",os.environ["GITHUB_REPOSITORY"],
                   "--name","fr-current-raw-metadata","--dir",dl_dir]
             result=subprocess.run(args,capture_output=True,text=True)
             if result.returncode==0:
@@ -84,11 +86,13 @@ def delivery_for_plan(plan):
                 if ref["identity"]["batch_id"]!=batch or json.loads(receipt.read_text())["manifest_sha256"]!=ref["raw_manifest_sha256"]:
                     raise ValueError("Delivery artifact provenance mismatch")
                 return read_roster(path,ref["identity"])
-            # Expired artifact is recoverable from verified same-batch immutable Raw.
-            print("FRT_DELIVERY_ARTIFACT_UNAVAILABLE: recovering verified Feed ranges",flush=True)
-    elif fallback_run.isdecimal():
+    candidates=[]
+    for cand in (fallback_run, str(plan.get("source_run_id") or "").strip()):
+        if cand and cand.isdecimal() and cand not in tried and cand not in candidates:
+            candidates.append(cand)
+    for cand_run in candidates:
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as dl_dir:
-            args=["gh","run","download",fallback_run,"--repo",os.environ["GITHUB_REPOSITORY"],
+            args=["gh","run","download",cand_run,"--repo",os.environ["GITHUB_REPOSITORY"],
                   "--name","fr-current-raw-metadata","--dir",dl_dir]
             result=subprocess.run(args,capture_output=True,text=True)
             if result.returncode==0:
@@ -105,7 +109,9 @@ def delivery_for_plan(plan):
                             and identity.get("raw_receipt_sha256")==digest(receipt)
                             and (not expected_manifest or raw_receipt.get("manifest_sha256")==expected_manifest)):
                         return read_roster(path,identity)
-            print("FRT_DELIVERY_ARTIFACT_UNAVAILABLE: recovering verified Feed ranges",flush=True)
+    if ref or candidates:
+        # Expired or unavailable artifact is recoverable from verified same-batch immutable Raw.
+        print("FRT_DELIVERY_ARTIFACT_UNAVAILABLE: recovering verified Feed ranges",flush=True)
     repo=cfg.get("hf_repo_id") or ""
     token=os.getenv("HF_TOKEN")
     api=HfApi(token=token)

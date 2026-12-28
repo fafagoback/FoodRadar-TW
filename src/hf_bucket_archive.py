@@ -2242,7 +2242,7 @@ def _hf_api(token: str | None = None):
 
 
 def bucket_resolve_url(bucket_id: str, remote_path: str, endpoint: str = "https://huggingface.co") -> str:
-    return f"{endpoint.rstrip('/')}/buckets/{bucket_id}/resolve/{quote(remote_path, safe='')}"
+    return f"{endpoint.rstrip('/')}/buckets/{bucket_id}/resolve/{quote(remote_path.lstrip('/'), safe='/')}"
 
 
 def _bucket_upload_encrypted(
@@ -3371,6 +3371,7 @@ def cmd_finalize_tiered(args) -> None:
 
         # Only delete exact live/Raw/<bid>/<file> paths when running on Bucket backend and <= current watermark.
         import hf_storage
+        live_to_delete: list[str] = []
         if hf_storage.is_bucket_backend(cfg) and (plan_payload.get("live_raw_batches") or []):
             _, cur_state, _ = read_dataset_state(api, cfg["hf_repo_id"])
             cur_watermark = str(cur_state.get("batch_id") or "")
@@ -3379,10 +3380,13 @@ def cmd_finalize_tiered(args) -> None:
                 if bid not in planned_set or bid > cur_watermark:
                     raise ValueError(f"Fail-Closed abort: refusing to delete live/Raw/{bid} (watermark={cur_watermark})")
                 for rel in live_files.get(bid) or []:
-                    to_delete.append(hf_storage.bucket_key(f"Raw/{bid}/{rel}", cfg))
+                    live_to_delete.append(hf_storage.bucket_key(f"Raw/{bid}/{rel}", cfg))
 
         if to_delete:
             _batch_delete_bucket_paths(api, bucket_id, to_delete)
+        if live_to_delete:
+            live_bid = hf_storage.live_bucket_id(cfg)
+            _batch_delete_bucket_paths(api, live_bid, live_to_delete)
 
         print(
             "FRT_ARCHIVE_TIERED_FINALIZED="

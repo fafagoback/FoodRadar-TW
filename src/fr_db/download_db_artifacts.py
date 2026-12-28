@@ -156,6 +156,8 @@ def download_one(repo, artifact, root, gate, token):
                     raise ValueError("Unsafe artifact redirect")
                 # No GitHub authorization header is forwarded to object storage.
                 with session.get(location, stream=True, timeout=(15, 90)) as response:
+                    if response.status_code == 403:
+                        raise requests.ConnectionError("Expired artifact redirect URL")
                     if transient(response):
                         delay = backoff(response, attempt)
                         gate.pause(delay)

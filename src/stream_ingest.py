@@ -601,12 +601,20 @@ def run(source_run_id=None):
             raise ValueError("Existing HF Raw differs from this original crawl")
         import frt_crypto
         url = hf_storage.resolve_url(existing["archive_path"], cfg=config)
-        with requests.get(url, headers={"Authorization": "Bearer " + os.environ["HF_TOKEN"], "Accept-Encoding": "identity"}, stream=True, timeout=(30, 180)) as resp:
-            resp.raise_for_status()
-            sha256, _ = frt_crypto.sha256_decrypted_stream(
-                resp.iter_content(1024 * 1024),
-                context=frt_crypto.CONTEXT_HF_LIVE,
-            )
+        sha256 = ""
+        for _verify_attempt in range(3):
+            try:
+                with requests.get(url, headers={"Authorization": "Bearer " + os.environ["HF_TOKEN"], "Accept-Encoding": "identity"}, stream=True, timeout=(30, 180)) as resp:
+                    resp.raise_for_status()
+                    sha256, _ = frt_crypto.sha256_decrypted_stream(
+                        resp.iter_content(1024 * 1024),
+                        context=frt_crypto.CONTEXT_HF_LIVE,
+                    )
+                break
+            except (requests.RequestException, OSError):
+                if _verify_attempt == 2:
+                    raise
+                time.sleep(5 * (_verify_attempt + 1))
         if not sha256 or sha256 != existing["archive_sha256"]:
             raise ValueError("Existing HF Raw archive SHA256 not verified")
         if existing.get("format")=="foodradar-immutable-http-body-v2":

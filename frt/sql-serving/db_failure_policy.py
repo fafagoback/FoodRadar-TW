@@ -64,7 +64,7 @@ def download_fallback_inputs(plan):
     # the original seeded plan hashes.
     from dynamic_input import INPUT_ROOT
     origin = plan["source_run_id"]
-    def download(name, folder, run, pattern=False):
+    def download(name, folder, runs, pattern=False):
         import sys
         scripts_dir = str(Path(__file__).resolve().parents[2] / "scripts")
         if scripts_dir not in sys.path:
@@ -72,31 +72,42 @@ def download_fallback_inputs(plan):
         import artifact_vault
         target = INPUT_ROOT / folder
         target.mkdir(parents=True, exist_ok=True)
-        for attempt in range(3):
-            try:
-                artifact_vault.download_and_unpack(
-                    str(run), name, target,
-                    repo=os.environ["GITHUB_REPOSITORY"],
-                    pattern=pattern, merge_multiple=False, timeout=900,
-                )
-                return
-            except (subprocess.SubprocessError, OSError):
-                if attempt == 2:
-                    raise
-                import time
-                time.sleep(5 * (attempt + 1))
+        candidates = []
+        for r in (runs if isinstance(runs, (list, tuple)) else (runs,)):
+            s = str(r or "").strip()
+            if s and s not in candidates:
+                candidates.append(s)
+        last_err = None
+        for run in candidates:
+            for attempt in range(3):
+                try:
+                    artifact_vault.download_and_unpack(
+                        run, name, target,
+                        repo=os.environ["GITHUB_REPOSITORY"],
+                        pattern=pattern, merge_multiple=False, timeout=900,
+                    )
+                    return
+                except (subprocess.SubprocessError, OSError) as exc:
+                    last_err = exc
+                    if attempt < 2:
+                        import time
+                        time.sleep(5 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
     descriptors = [item for receipt in plan["staged"].values()
                    for key, item in receipt.items()
                    if key in ("index", "manifest") and isinstance(item, dict)]
     if plan.get("previous"):
         descriptors.extend(plan["previous"]["state"][key] for key in ("pack", "index"))
     prefixes = {str(item.get("local", "")).split("/")[0] for item in descriptors}
+    history_run = os.getenv("FRT_FALLBACK_HISTORY_RUN")
+    raw_run = os.getenv("FRT_FALLBACK_RAW_RUN")
     if "history" in prefixes:
-        download("fr-db-historical-inputs", "history", os.getenv("FRT_FALLBACK_HISTORY_RUN") or origin)
+        download("fr-db-historical-inputs", "history", (history_run, origin))
     if "current" in prefixes:
-        download("fr-current-raw-metadata", "current", os.getenv("FRT_FALLBACK_RAW_RUN") or origin)
+        download("fr-current-raw-metadata", "current", (raw_run, origin))
     if "legacy" in prefixes:
-        download("frt-hf-index-*", "legacy", origin, pattern=True)
+        download("frt-hf-index-*", "legacy", (history_run, origin), pattern=True)
 
 def build_fallback(directory, plan, failed):
     from contextlib import nullcontext

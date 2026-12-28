@@ -243,4 +243,24 @@ class TieredRateTests(unittest.TestCase):
             self.assertEqual(p.stage,1)
             self.assertEqual(l.pause_until,130.0)
 
+    def test_catalog_http_429_isolated_and_floor_store_app_429_stays_short(self):
+        cfg={"initial_req_s":8,"fallback_req_s":6,"floor_req_s":4.17,
+             "cooldown_seconds":5,"http_429_cooldown_seconds":30,
+             "catalog_max_req_s":3.5,"catalog_cooldown_seconds":180}
+        l,p=self.setup_policy(config=cfg)
+        l.success_streak=12
+        with patch("crawl_rate_policy.time.monotonic",return_value=100):
+            l.trigger_backoff(180,"Catalog HTTP 429",endpoint="catalog")
+            self.assertEqual(p.stage,0)
+            self.assertEqual(l.pause_until,0.0)
+            self.assertEqual(l.catalog_pause_until,280.0)
+            self.assertEqual(l.success_streak,12)
+            self.assertEqual(l.throttle_events,0)
+            # Reach stage 2 (floor) and verify Store application 429 keeps 5s cooldown instead of 120s
+            p.stage=2
+            p.epoch=2
+            p.local.epoch=2
+            l.trigger_backoff(5,"Store application 429",endpoint="store")
+            self.assertEqual(l.pause_until,105.0)
+
 if __name__=="__main__":unittest.main()

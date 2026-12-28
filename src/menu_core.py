@@ -294,13 +294,11 @@ class AdaptiveRateLimiter:
         """
         with self.lock:
             now = time.monotonic()
-            self.throttle_events += 1
-            self.last_throttle_at = now
-            self.success_streak = 0
             seconds = max(0.0, min(float(backoff_seconds), 300.0))
             if retry_after is not None and float(retry_after) > 0:
                 seconds = max(seconds, float(retry_after))
-            if endpoint == "catalog" and "application 429" in str(reason).lower():
+            reason_lower = str(reason).lower()
+            if endpoint == "catalog" and ("application 429" in reason_lower or "http 429" in reason_lower):
                 self.catalog_throttle_events += 1
                 self.catalog_pause_until = max(self.catalog_pause_until, now + seconds)
                 self.condition.notify_all()
@@ -314,6 +312,9 @@ class AdaptiveRateLimiter:
                         "catalog_throttle_events": self.catalog_throttle_events,
                     }, ensure_ascii=False), flush=True)
                 return
+            self.throttle_events += 1
+            self.last_throttle_at = now
+            self.success_streak = 0
             self.current_interval = min(
                 2.0, max(0.65, round(self.current_interval * 1.6, 3)))
             new_until = max(self.pause_until, now + seconds)

@@ -7,14 +7,16 @@ def outputs(**values):
 def api(path,*args):
     return subprocess.check_output(["gh","api",path,*args],text=True)
 def current():return os.environ["GITHUB_RUN_ID"]
-def resume_source():
-    source=os.environ.get("FR_POOL_RESUME_RUN","")
+def _validated_older_run(env_name):
+    source=os.environ.get(env_name,"").strip()
     if not source:return None
-    if not source.isdecimal() or int(source)>=int(current()):raise ValueError("Invalid older resume source")
+    if not source.isdecimal() or int(source)>=int(current()):raise ValueError(f"Invalid older resume source ({env_name})")
     info=json.loads(api(f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{source}"))
     if str(info["id"])!=source or info.get("head_branch")!="main" or info.get("path")!=".github/workflows/crawl.yml" or info.get("status")!="completed" or info.get("conclusion") not in ("failure","cancelled","timed_out"):
         raise ValueError("Resume requires the original stopped failed MAIN 01 run")
     return source
+def resume_source():return _validated_older_run("FR_POOL_RESUME_RUN")
+def checkpoint_source():return _validated_older_run("FR_DB_CHECKPOINT_RUN")
 def inventory(run=None):
     run=run or current()
     return set(api(f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run}/artifacts?per_page=100","--paginate","--jq",".artifacts[] | select(.expired == false) | .name").splitlines())
@@ -29,13 +31,15 @@ def main():
     mode=sys.argv[1]
     if mode=="plan-outputs":
         p=json.loads(Path("data/frt-db-plan.json").read_text())
-        if p["source_run_id"]!=(resume_source() or current()):raise ValueError("Wrong immutable plan")
+        if str(p["source_run_id"])!=(resume_source() or current()):raise ValueError("Wrong immutable plan")
         batches=p["legacy_batches"]
         outputs(active=str(bool(p.get("weights"))).lower(),needs_raw_index=str(bool(batches)).lower(),matrix=json.dumps({"include":[{"batch":b} for b in batches or ["prior"]]}),batch_id=p["batch_id"])
         return
     if mode=="resume-raw":
         original=resume_source() or current()
+        checkpoint=checkpoint_source()
         candidates=[current()] if os.environ.get("GITHUB_RUN_ATTEMPT","1")!="1" else []
+        if checkpoint and checkpoint!=current():candidates.append(checkpoint)
         if original!=current():candidates.append(original)
         names={"fr-db-source","fr-current-raw","fr-current-raw-metadata"}
         source=next((run for run in dict.fromkeys(candidates) if names.issubset(inventory(run))),None)
@@ -53,10 +57,12 @@ def main():
         return
     if mode=="legacy":
         source=resume_source()
+        checkpoint=checkpoint_source()
         batch=os.environ["BATCH"]
         name="frt-hf-index-"+batch
         # Existing receipt is reused if present; otherwise only genuinely historical Raw is read from HF.
         candidates=[current()] if os.environ.get("GITHUB_RUN_ATTEMPT","1")!="1" else []
+        if checkpoint:candidates.append(checkpoint)
         if source:candidates.append(source)
         producer=next((run for run in dict.fromkeys(candidates) if name in inventory(run)),None)
         if producer:
@@ -65,7 +71,9 @@ def main():
         return
     if mode=="db-plan":
         source=resume_source()
+        checkpoint=checkpoint_source()
         candidates=[current()] if os.environ.get("GITHUB_RUN_ATTEMPT","1")!="1" else []
+        if checkpoint:candidates.append(checkpoint)
         if source:candidates.append(source)
         for run in dict.fromkeys(candidates):
             items=inventory(run)
