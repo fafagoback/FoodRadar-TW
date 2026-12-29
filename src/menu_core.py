@@ -201,6 +201,7 @@ class AdaptiveRateLimiter:
         self.catalog_min_interval = 0.0
         self.catalog_last_request_time = 0.0
         self.catalog_pause_until = 0.0
+        self.catalog_cooldown_scheduled_seconds = 0.0
         self.catalog_throttle_events = 0
         self.store_app_429_rotations = 0
         self.access_403_events = 0
@@ -318,7 +319,9 @@ class AdaptiveRateLimiter:
             reason_lower = str(reason).lower()
             if endpoint == "catalog" and ("application 429" in reason_lower or "http 429" in reason_lower):
                 self.catalog_throttle_events += 1
-                self.catalog_pause_until = max(self.catalog_pause_until, now + seconds)
+                new_cat_until = max(self.catalog_pause_until, now + seconds)
+                self.catalog_cooldown_scheduled_seconds += max(0.0, new_cat_until - max(now, self.catalog_pause_until))
+                self.catalog_pause_until = new_cat_until
                 self.condition.notify_all()
                 print(
                     "API_RATE_LIMIT=" + json.dumps({
@@ -354,6 +357,7 @@ class AdaptiveRateLimiter:
 
     def snapshot(self):
         with self.lock:
+            now = time.monotonic()
             return {
                 "requests": self.total_requests,
                 "successes": self.successful_requests,
@@ -363,15 +367,16 @@ class AdaptiveRateLimiter:
                 "access_403_events": self.access_403_events,
                 "access_401_events": self.access_401_events,
                 "access_stopped": self.access_stopped(),
-                "cooldown_elapsed_seconds": round(max(0.0, self.cooldown_scheduled_seconds - max(0.0, self.pause_until - time.monotonic())), 3),
+                "cooldown_elapsed_seconds": round(max(0.0, self.cooldown_scheduled_seconds - max(0.0, self.pause_until - now)), 3),
+                "catalog_cooldown_elapsed_seconds": round(max(0.0, self.catalog_cooldown_scheduled_seconds - max(0.0, self.catalog_pause_until - now)), 3),
                 "interval_seconds": self.current_interval,
                 "limiter_wait_seconds": round(self.wait_seconds, 3),
                 "limiter_max_wait_seconds": round(self.max_wait_seconds, 3),
                 "limiter_peak_waiters": self.peak_waiters,
                 "cooldown_remaining_seconds": round(
-                    max(0.0, self.pause_until - time.monotonic()), 1),
+                    max(0.0, self.pause_until - now), 1),
                 "catalog_cooldown_remaining_seconds": round(
-                    max(0.0, self.catalog_pause_until - time.monotonic()), 1),
+                    max(0.0, self.catalog_pause_until - now), 1),
             }
 
 

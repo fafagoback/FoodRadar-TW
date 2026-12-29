@@ -36,4 +36,17 @@ class TelemetryTests(unittest.TestCase):
         t.observe(1,{"requests":-1})
         self.assertEqual(t.samples,{})
 
+    def test_catalog_429_reported_in_telemetry(self):
+        t=Telemetry()
+        s=worker_sample({"requests":500,"rate_limit_events":0,"catalog_rate_limit_events":2,
+                         "catalog_cooldown_remaining_seconds":120,"catalog_cooldown_elapsed_seconds":60})
+        t.observe(4,s,now=100)
+        rows=t.snapshot([{"slot":4,"generation":1,"physical":4}],{4:4},set(),now=110)
+        self.assertEqual(rows[0]["state"],"冷卻中")
+        self.assertEqual(rows[0]["catalog_cooldown_remaining_seconds"],110.0)
+        msg=format_report(rows,15)
+        self.assertIn("累計 2 次（store 0 / catalog 2）",msg)
+        self.assertIn("目前冷卻 1 台",msg)
+        self.assertIn("工作機 04（第1台）",msg)
+
 if __name__=="__main__":unittest.main()

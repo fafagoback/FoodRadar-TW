@@ -44,7 +44,7 @@ def run(config,index,discovery_file):
         policy=install(global_limiter,rate_config,inherited,
                        replacement=(generation>1 or wave>0 or attempt>1),
                        publish=(lambda state:client.post("crawl_rate_state",{"state":state})) if uses_registry else None,
-                       inherited_known=uses_registry)
+                       inherited_known=uses_registry,generation=generation)
         transport.response_hook=policy.remember_response
     if os.getenv('FR_QUEUE_BACKEND')=='runner':
         queue._rpc_client.crawl_telemetry=global_limiter.snapshot

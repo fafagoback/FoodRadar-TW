@@ -13,7 +13,7 @@ from menu_core import response_retry_after
 
 
 class TieredRatePolicy:
-    def __init__(self, limiter, config, inherited=None, replacement=False, publish=None, inherited_known=False):
+    def __init__(self, limiter, config, inherited=None, replacement=False, publish=None, inherited_known=False, generation=1):
         self.limiter = limiter
         self.rates = (float(config["initial_req_s"]), float(config["fallback_req_s"]))
         self.fixed_floor = "floor_req_s" in config
@@ -38,6 +38,13 @@ class TieredRatePolicy:
         self.hard_stopped = limiter.access_stopped
         self.recycle = threading.Event()
         self.recycle_enabled = config.get("restart_on_rate_drop") is True and publish is not None
+        self.generation = int(generation)
+        self.catalog_recycle_max_generation = int(config.get("catalog_recycle_max_generation", 12))
+        self.catalog_recycle_enabled = (
+            config.get("catalog_recycle_on_429") is True
+            and publish is not None
+            and self.generation < self.catalog_recycle_max_generation
+        )
         self.start_at_legacy = config.get("start_at_legacy") is True
         self.publish = publish
         self.epoch = 0
@@ -198,12 +205,17 @@ class TieredRatePolicy:
             if (endpoint == "catalog"
                     and (is_app_429 or is_http_429)
                     and self.catalog_cooldown is not None):
-                # 429s on getCatalogPresentationV2 are isolated from getStoreV1/getFeedV1;
-                # pause only the catalog lane so store requests keep running and retain
-                # their global success_streak.
+                # 429s on getCatalogPresentationV2 lock this IP for >180s and are
+                # isolated from getStoreV1/getFeedV1. Track catalog cooldown and,
+                # when recycle is enabled within generation budget, retire this
+                # runner cleanly so a replacement worker resumes on a fresh IP.
                 l.catalog_throttle_events += 1
                 seconds = max(self.catalog_cooldown, float(backoff_seconds), server_wait)
-                l.catalog_pause_until = max(l.catalog_pause_until, now + seconds)
+                new_cat_until = max(l.catalog_pause_until, now + seconds)
+                l.catalog_cooldown_scheduled_seconds += max(0., new_cat_until - max(now, l.catalog_pause_until))
+                l.catalog_pause_until = new_cat_until
+                if self.catalog_recycle_enabled and not self.hard_stopped():
+                    self.recycle.set()
                 l.condition.notify_all()
                 print("API_RATE_LIMIT=" + json.dumps({
                     "reason": reason, "endpoint": endpoint, "cooldown_seconds": seconds,
@@ -278,7 +290,7 @@ class TieredRatePolicy:
         return result
 
 
-def install(limiter, config, inherited=None, replacement=False, publish=None, inherited_known=False):
+def install(limiter, config, inherited=None, replacement=False, publish=None, inherited_known=False, generation=1):
     if hasattr(limiter, "_tiered_rate_policy"):
         raise RuntimeError("Tiered rate policy installed twice")
-    return TieredRatePolicy(limiter, config, inherited, replacement, publish, inherited_known=inherited_known)
+    return TieredRatePolicy(limiter, config, inherited, replacement, publish, inherited_known=inherited_known, generation=generation)

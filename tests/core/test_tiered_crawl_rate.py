@@ -316,4 +316,26 @@ class TieredRateTests(unittest.TestCase):
         t2.join(2)
         self.assertEqual(order,[0,1])
 
+    def test_catalog_429_triggers_ip_recycle_within_generation_budget(self):
+        cfg={"initial_req_s":12,"fallback_req_s":8,"floor_req_s":6,
+             "cooldown_seconds":5,"http_429_cooldown_seconds":30,
+             "catalog_max_req_s":4.0,"catalog_cooldown_seconds":180,
+             "catalog_recycle_on_429":True,"catalog_recycle_max_generation":12}
+        # Generation 1 -> recycles to get a fresh IP without dropping store stage or pausing store
+        l,p=self.setup_policy(config=cfg,publish=lambda state:None,generation=1)
+        with patch("crawl_rate_policy.time.monotonic",return_value=100):
+            l.trigger_backoff(180,"Catalog application 429",endpoint="catalog")
+            self.assertTrue(p.should_recycle())
+            self.assertTrue(l.access_stopped())
+            self.assertEqual(p.stage,0)
+            self.assertEqual(p.state()["remaining_seconds"],0.0)
+            self.assertEqual(l.catalog_throttle_events,1)
+        # Generation 12 (at budget cap) -> falls back to waiting 180s in place
+        l2,p2=self.setup_policy(config=cfg,publish=lambda state:None,generation=12)
+        with patch("crawl_rate_policy.time.monotonic",return_value=100):
+            l2.trigger_backoff(180,"Catalog application 429",endpoint="catalog")
+            self.assertFalse(p2.should_recycle())
+            self.assertFalse(l2.access_stopped())
+            self.assertEqual(l2.catalog_pause_until,280.0)
+
 if __name__=="__main__":unittest.main()
