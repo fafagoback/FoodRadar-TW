@@ -22,7 +22,7 @@ from huggingface_hub import HfApi
 import hf_storage
 import hf_bucket_archive as archive
 import frt_crypto
-from artifact_vault import download_and_unpack
+from artifact_vault import BUNDLE_FILENAME, pack_paths, unpack_bundle
 from hf_index import digest, read_index as read_raw_index
 from raw_store_input import manifest_tasks, evidence_paths, decode_store_task
 from pipeline import raw_manifest_should_replay
@@ -51,11 +51,12 @@ def owner(sid):
     return archive.deterministic_shard_id(sid, WORKERS)
 
 
-def target_bucket(cfg):
+def target_bucket(cfg, *, attempt=None):
     target = os.environ.get("REBUILD_BUCKET", "").strip()
     if not target or target.lower() == "auto":
         owner = hf_storage.live_bucket_id(cfg).split("/", 1)[0]
-        run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
+        run = os.environ["GITHUB_RUN_ID"]
+        attempt = attempt or os.environ["GITHUB_RUN_ATTEMPT"]
         if not run.isdecimal() or not attempt.isdecimal():
             raise ValueError("Invalid rebuild run identity")
         target = f"{owner}/frt-state-rebuild-{run}-{attempt}"
@@ -105,9 +106,6 @@ def make_plan():
     chunk_size = max(4, (len(selected) + 127) // 128)
     plan["chunks"] = [selected[i:i + chunk_size] for i in range(0, len(selected), chunk_size)]
     dump(PLAN, plan)
-    if output_file := os.environ.get("GITHUB_OUTPUT"):
-        with open(output_file, "a", encoding="utf-8") as stream:
-            print("chunks=" + json.dumps(list(range(len(plan["chunks"])))), file=stream)
     print(f"RAW: {len(selected)} batches, {selected[0]} through {through}; production receipt only used as inventory")
 
 
@@ -181,7 +179,7 @@ def apply_one(sid, batch, doc, excluded, old_row, last_full):
                          prior_batches=[(previous, datetime.strptime(previous, "%Y%m%d%H%M%S").replace(tzinfo=TW).isoformat(), 0, 0, 0, 0)] if previous else ())
 
 
-def prepare_chunk(chunk):
+def prepare_chunk(chunk, root=Path(".")):
     plan = read(PLAN)
     if chunk not in range(len(plan["chunks"])):
         raise ValueError("Wrong RAW chunk")
@@ -189,7 +187,7 @@ def prepare_chunk(chunk):
     api = HfApi(token=os.environ["HF_TOKEN"])
     outputs = {}
     for worker in range(WORKERS):
-        outputs[worker] = Path(f"rebuild-raw-{worker}")
+        outputs[worker] = root / f"rebuild-raw-{worker}"
         outputs[worker].mkdir()
         dump(outputs[worker] / "identity.json",
              {"plan_sha256": digest(PLAN), "chunk": chunk, "worker": worker})
@@ -235,23 +233,62 @@ def prepare_chunk(chunk):
             print(f"chunk={chunk} batch={batch} partitioned {len(tasks)} stores", flush=True)
 
 
+def staging_bucket(plan, cfg):
+    run, attempt = plan["run_id"], plan["run_attempt"]
+    if run != os.environ["GITHUB_RUN_ID"] or not run.isdecimal() or not attempt.isdecimal():
+        raise ValueError("Wrong staging run identity")
+    owner_name = plan["target"].split("/", 1)[0]
+    bucket = f"{owner_name}/frt-state-raw-{run}-{attempt}"
+    if bucket.lower() in {plan["target"].lower(), hf_storage.live_bucket_id(cfg).lower(),
+                          hf_storage.archive_bucket_id(cfg).lower()}:
+        raise ValueError("Refusing to use an existing State destination for staging")
+    return bucket
+
+
+def shard_batches(plan, worker, chunk, directory):
+    if read(directory / "identity.json") != {"plan_sha256": digest(PLAN), "chunk": chunk, "worker": worker}:
+        raise ValueError("Wrong RAW shard provenance")
+    for batch in plan["chunks"][chunk]:
+        yield batch, read(directory / f"{batch}.json"), directory / f"{batch}.zst"
+
+
+def prepare_batches(plan, cfg):
+    api = HfApi(token=os.environ["HF_TOKEN"])
+    bucket = staging_bucket(plan, cfg)
+    api.create_bucket(bucket, private=True, exist_ok=False)
+    for chunk in range(len(plan["chunks"])):
+        with tempfile.TemporaryDirectory(prefix="state-prepare-") as td:
+            directory = Path(td)
+            prepare_chunk(chunk, directory)
+            for worker in range(1, WORKERS):
+                source = directory / f"rebuild-raw-{worker}"
+                bundle = pack_paths([str(source)], directory / "encrypted")
+                api.batch_bucket_files(bucket, add=[(bundle, f"{chunk}/{worker}/{BUNDLE_FILENAME}")])
+                bundle.unlink()
+            yield from shard_batches(plan, 0, chunk, directory / "rebuild-raw-0")
+
+
 def worker_batches(plan, worker):
-    plan_sha = digest(PLAN)
-    for chunk, batches in enumerate(plan["chunks"]):
+    cfg = hf_storage.load_storage_config()
+    api = HfApi(token=os.environ["HF_TOKEN"])
+    bucket = staging_bucket(plan, cfg)
+    for chunk in range(len(plan["chunks"])):
         with tempfile.TemporaryDirectory(prefix="state-replay-") as td:
             directory = Path(td)
-            print(f"worker={worker} downloading RAW chunk {chunk + 1}/{len(plan['chunks'])}", flush=True)
-            download_and_unpack(plan["run_id"], f"rebuild-raw-{chunk}-{worker}", directory, timeout=900)
-            if read(directory / "identity.json") != {"plan_sha256": plan_sha, "chunk": chunk, "worker": worker}:
-                raise ValueError("Wrong RAW shard provenance")
-            for batch in batches:
-                yield batch, read(directory / f"{batch}.json"), directory / f"{batch}.zst"
+            bundle = directory / BUNDLE_FILENAME
+            print(f"worker={worker} downloading HF RAW shard {chunk + 1}/{len(plan['chunks'])}", flush=True)
+            api.download_bucket_files(bucket, files=[(f"{chunk}/{worker}/{BUNDLE_FILENAME}", bundle)],
+                                      raise_on_missing_files=True)
+            payload = directory / "payload"
+            unpack_bundle(bundle, payload)
+            bundle.unlink()
+            yield from shard_batches(plan, worker, chunk, payload)
 
 
-def work(worker):
+def work(worker, *, prepare=False):
     plan = read(PLAN)
     cfg = hf_storage.load_storage_config()
-    if worker not in range(WORKERS) or target_bucket(cfg) != plan["target"]:
+    if worker not in range(WORKERS) or target_bucket(cfg, attempt=plan["run_attempt"]) != plan["target"]:
         raise ValueError("Wrong rebuild worker or target")
     output = Path(f"rebuild-worker-{worker}")
     output.mkdir(exist_ok=False)
@@ -260,7 +297,8 @@ def work(worker):
     last_full = None
     summaries = {}
     compressor = zstd.ZstdCompressor(level=9)
-    for batch, summary, pack_path in worker_batches(plan, worker):
+    batches = prepare_batches(plan, cfg) if prepare else worker_batches(plan, worker)
+    for batch, summary, pack_path in batches:
         if summary.get("skipped"):
             summaries[batch] = summary
             continue
@@ -348,7 +386,7 @@ def publish_verified(api, bucket, path, local):
 def merge():
     plan = read(PLAN)
     cfg = hf_storage.load_storage_config()
-    target = target_bucket(cfg)
+    target = target_bucket(cfg, attempt=plan["run_attempt"])
     if target != plan["target"]:
         raise ValueError("Wrong target in merge")
     reports = []
@@ -447,6 +485,7 @@ def merge():
                    "source_batches": [b[0] for b in batches], "state": entries, "retention_days": 60})
     # Only after all immutable files are read-back verified is the isolated computed pointer written.
     publish_verified(api, target, "live/State/computed/receipt.json", receipt)
+    api.delete_bucket(staging_bucket(plan, cfg))
     print(f"Isolated State rebuilt: {stats}; no production State or website changed")
 
 
@@ -454,12 +493,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["plan", "prepare", "worker", "merge"])
     parser.add_argument("--worker", type=int)
-    parser.add_argument("--chunk", type=int)
     args = parser.parse_args()
     if args.action == "plan":
         make_plan()
     elif args.action == "prepare":
-        prepare_chunk(args.chunk)
+        work(0, prepare=True)
     elif args.action == "worker":
         work(args.worker)
     else:

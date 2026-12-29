@@ -17,7 +17,6 @@ on:
         type: string
 permissions:
   contents: read
-  actions: read
 env:
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
   FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
@@ -34,81 +33,40 @@ concurrency:
   group: frt-isolated-state-rebuild
   cancel-in-progress: false
 jobs:
-  plan:
-    name: 00｜盤點並固定 RAW 批次
+  prepare:
+    name: 工作機 0｜盤點、還原 HF RAW 並重播
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    outputs:
-      chunks: ${{ steps.plan.outputs.chunks }}
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt -r requirements-crawl.txt
-      - id: plan
-        run: exec python frt/sql-serving/rebuild_state.py plan
+      - run: exec python frt/sql-serving/rebuild_state.py plan
+      - run: exec python frt/sql-serving/rebuild_state.py prepare
       - uses: ./.github/actions/upload-encrypted-artifact
         with:
           name: rebuild-state-plan
           path: rebuild-plan.json
           if-no-files-found: error
-  prepare:
-    name: 還原並分片 RAW ${{ matrix.chunk }}
-    needs: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      # Serialize HF restores while scheduled crawls use the same storage.
-      max-parallel: 1
-      matrix:
-        chunk: ${{ fromJSON(needs.plan.outputs.chunks) }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: python -m pip install -r requirements.txt -r requirements-crawl.txt
-      - uses: ./.github/actions/download-encrypted-artifact
-        with:
-          name: rebuild-state-plan
-          path: .
-      - run: exec python frt/sql-serving/rebuild_state.py prepare --chunk "${{ matrix.chunk }}"
-      - uses: ./.github/actions/upload-encrypted-artifact
-        with:
-          name: rebuild-raw-${{ matrix.chunk }}-0
-          path: rebuild-raw-0
-          if-no-files-found: error
           overwrite: true
       - uses: ./.github/actions/upload-encrypted-artifact
         with:
-          name: rebuild-raw-${{ matrix.chunk }}-1
-          path: rebuild-raw-1
+          name: rebuild-worker-0
+          path: rebuild-worker-0
           if-no-files-found: error
           overwrite: true
-      - uses: ./.github/actions/upload-encrypted-artifact
-        with:
-          name: rebuild-raw-${{ matrix.chunk }}-2
-          path: rebuild-raw-2
-          if-no-files-found: error
-          overwrite: true
-      - uses: ./.github/actions/upload-encrypted-artifact
-        with:
-          name: rebuild-raw-${{ matrix.chunk }}-3
-          path: rebuild-raw-3
-          if-no-files-found: error
-          overwrite: true
+
   replay:
-    name: 重建工作機 ${{ matrix.worker }}
+    name: 工作機 ${{ matrix.worker }}｜讀取 HF 分片並重播
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
-        worker: [0, 1, 2, 3]
+        worker: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -120,28 +78,29 @@ jobs:
           name: rebuild-state-plan
           path: .
       - run: exec python frt/sql-serving/rebuild_state.py worker --worker "${{ matrix.worker }}"
-        env:
-          GH_TOKEN: ${{ github.token }}
       - uses: ./.github/actions/upload-encrypted-artifact
         with:
           name: rebuild-worker-${{ matrix.worker }}
           path: rebuild-worker-${{ matrix.worker }}
           if-no-files-found: error
+          overwrite: true
+
   merge:
-    name: 05｜合併、驗證並寫入獨立 Bucket
+    name: 工作機 3｜讀取 HF 分片、重播、合併並驗證
     needs: replay
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements.txt -r requirements-crawl.txt
       - uses: ./.github/actions/download-encrypted-artifact
         with:
           name: rebuild-state-plan
           path: .
+      - run: exec python frt/sql-serving/rebuild_state.py worker --worker 3
       - uses: ./.github/actions/download-encrypted-artifact
         with:
           pattern: rebuild-worker-*
