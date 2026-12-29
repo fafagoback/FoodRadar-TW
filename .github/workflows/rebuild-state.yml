@@ -60,7 +60,8 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 4
+      # Serialize HF restores while scheduled crawls use the same storage.
+      max-parallel: 1
       matrix:
         chunk: ${{ fromJSON(needs.plan.outputs.chunks) }}
     steps:
