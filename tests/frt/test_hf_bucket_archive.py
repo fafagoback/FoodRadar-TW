@@ -1,12 +1,16 @@
 """Regression tests for FRT HF Storage Bucket archive, LPT sharding, Range reads, restore, and cleanup integration."""
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
@@ -42,6 +46,8 @@ from hf_bucket_archive import (
 )
 from raw_archive import FramedRawReader, FramedRawWriter
 from cleanup import selection, STATE, COMPUTED, PENDING
+import frt_crypto
+import hf_bucket_archive as archive
 
 TW = timezone(timedelta(hours=8))
 
@@ -216,6 +222,33 @@ class BucketArchiveTests(unittest.TestCase):
                     self.assertEqual(set(orig_r.entries), set(new_r.entries))
                     for rname in orig_r.entries:
                         self.assertEqual(orig_r.extractfile(rname).read(), new_r.extractfile(rname).read())
+
+            # Exercise the remote CLI with encrypted downloads and force the body spool onto disk.
+            class LocalArchiveBucket:
+                def download_bucket_files(self, bucket, *, files, raise_on_missing_files):
+                    assert bucket == "local/archive" and raise_on_missing_files
+                    for remote, destination in files:
+                        frt_crypto.encrypt_file(arch_dir / remote.removeprefix("archives/test/"), destination,
+                                                context="hf-archive")
+
+            ledger = {"archives": {"test": {"prefix": "archives/test/", "batches": batches,
+                                            "manifest_sha256": sha256_file(arch_dir / "manifest.json.zst")}}}
+            destination = tmp_path / "remote-restored"
+            output = io.StringIO()
+            with (
+                patch.object(archive, "_hf_api", return_value=LocalArchiveBucket()),
+                patch.object(archive, "read_bucket_ledger", return_value=ledger),
+                patch.object(archive, "RESTORE_SPOOL_MEMORY_BYTES", 1),
+                patch.dict("os.environ", {"FRT_DATA_KEY": "local-test-key-not-for-production"}),
+                redirect_stdout(output),
+            ):
+                archive.cmd_restore(SimpleNamespace(bucket_id="local/archive", batch=batches[0], out=destination,
+                                                    local_archive_dir=None, rebuild_raw=True))
+            for name in ("manifest.json", "capture.frames.zst", "capture.index.json.zst", "manifest-before-policy.json"):
+                self.assertEqual((destination / name).read_bytes(),
+                                 (tmp_path / "restored" / batches[0] / name).read_bytes())
+            for phase in ("download", "decrypt", "checksum", "unpack-shard", "rebuild-shard", "finalize-raw"):
+                self.assertIn(f"phase={phase} event=done", output.getvalue())
 
             # Fail-Closed tamper check: flipping 1 byte in pack-00 must raise ValueError.
             p0 = arch_dir / "pack-00.frtarc.zst"

@@ -1,6 +1,7 @@
 """ZSTD-15 framed immutable Raw archive & index (no TAR overhead, zero-recompression concat)."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 import hashlib
 import io
@@ -81,14 +82,12 @@ class FramedRawWriter:
                 self.raw_bytes += inner_size
                 target_map[name] = [frame_offset, len(compressed), inner_offset, inner_size, actual]
 
-    def add_store_group(self, store_uuid: str, members: list[tuple[str, bytes, str]]) -> None:
+    def add_store_group(self, store_uuid: str, members: Iterable[tuple[str, bytes, str]]) -> None:
         """Compress one store's responses into 1 ZSTD-15 frame (splitting only >8 MiB)."""
         with self._lock:
             if store_uuid in self.stores:
                 raise ValueError("Duplicate Raw store: " + store_uuid)
             store_map = self.stores.setdefault(store_uuid, {})
-        if not members:
-            return
         batch: list[tuple[str, bytes, str]] = []
         batch_bytes = 0
         for name, body, expected in members:

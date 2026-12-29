@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import heapq
@@ -23,6 +24,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+from threading import Event, Thread
 import time
 from typing import Any, Callable, Iterable
 from urllib.error import HTTPError, URLError
@@ -48,6 +50,8 @@ LEDGER_FORMAT = "frt-archive-ledger-v1"
 MANIFEST_BUNDLE_FORMAT = "frt-manifest-bundle-v1"
 LEDGER_PATH = "ledger/archive-index.json"
 NON_DB_STORE_KEY = "__non_db__"
+RESTORE_SPOOL_MEMORY_BYTES = 16 * 1024 * 1024
+RESTORE_HEARTBEAT_SECONDS = 30
 
 TIER_RANK = {"legacy": 0, "L1": 1, "L2": 2, "L3": 3, "L4": 4}
 DETERMINISTIC_SHARD_SCHEME = "deterministic-blake2b-v1"
@@ -2270,6 +2274,7 @@ def _bucket_download_decrypted(
     dest: Path,
     *,
     context: str = "hf-archive",
+    progress=None,
 ) -> Path:
     import frt_crypto
     dest = Path(dest)
@@ -2279,8 +2284,11 @@ def _bucket_download_decrypted(
     tmp_enc.unlink(missing_ok=True)
     tmp_dec.unlink(missing_ok=True)
     try:
-        api.download_bucket_files(bucket_id, files=[(remote_path, tmp_enc)], raise_on_missing_files=True)
-        frt_crypto.decrypt_file(tmp_enc, tmp_dec, context=context)
+        name = Path(remote_path).name
+        with progress.phase("download", name, tmp_enc) if progress else nullcontext():
+            api.download_bucket_files(bucket_id, files=[(remote_path, tmp_enc)], raise_on_missing_files=True)
+        with progress.phase("decrypt", name, tmp_dec) if progress else nullcontext():
+            frt_crypto.decrypt_file(tmp_enc, tmp_dec, context=context)
         tmp_dec.replace(dest)
     except Exception:
         tmp_dec.unlink(missing_ok=True)
@@ -2953,18 +2961,24 @@ def cmd_plan_tiered(args) -> None:
     )
 
 
-def _download_verified_bucket_file(api, bucket_id: str, remote_path: str, local_path: Path, expected_sha: str | None) -> Path:
+def _download_verified_bucket_file(
+    api, bucket_id: str, remote_path: str, local_path: Path, expected_sha: str | None, *, progress=None,
+) -> Path:
     local_path = Path(local_path)
     local_path.parent.mkdir(parents=True, exist_ok=True)
-    _bucket_download_decrypted(api, bucket_id, remote_path, local_path)
-    if expected_sha and sha256_file(local_path) != expected_sha:
-        raise ValueError(f"Remote SHA-256 mismatch on download for {remote_path}")
+    _bucket_download_decrypted(api, bucket_id, remote_path, local_path, progress=progress)
+    if expected_sha:
+        with progress.phase("checksum", Path(remote_path).name, local_path) if progress else nullcontext():
+            if sha256_file(local_path) != expected_sha:
+                raise ValueError(f"Remote SHA-256 mismatch on download for {remote_path}")
     return local_path
 
 
-def _load_remote_archive_manifest(api, bucket_id: str, prefix: str, expected_sha: str | None, tmp_dir: Path) -> dict[str, Any]:
+def _load_remote_archive_manifest(
+    api, bucket_id: str, prefix: str, expected_sha: str | None, tmp_dir: Path, *, progress=None,
+) -> dict[str, Any]:
     mpath = tmp_dir / f"src_manifest_{abs(hash(prefix))}.json.zst"
-    _download_verified_bucket_file(api, bucket_id, f"{prefix}manifest.json.zst", mpath, expected_sha)
+    _download_verified_bucket_file(api, bucket_id, f"{prefix}manifest.json.zst", mpath, expected_sha, progress=progress)
     data = json.loads(zstd_decompress_bytes(mpath.read_bytes()))
     mpath.unlink(missing_ok=True)
     return data
@@ -3442,6 +3456,119 @@ def cmd_expire(args) -> None:
     print("FRT_ARCHIVE_EXPIRED=" + json.dumps({"expired": expired, "deleted_files": len(delete_paths)}, ensure_ascii=False), flush=True)
 
 
+class RestoreProgress:
+    """Print the active restore phase even when it takes minutes to finish."""
+
+    def __init__(self, batch: str, temp_root: Path):
+        self.batch = batch
+        self.temp_root = temp_root
+
+    @contextmanager
+    def phase(self, name: str, filename: str = "", path: Path | None = None):
+        started = time.monotonic()
+        stop = Event()
+
+        def report(event):
+            fields = [f"batch={self.batch}", f"phase={name}", f"event={event}",
+                      f"elapsed_s={time.monotonic() - started:.1f}"]
+            if filename:
+                fields.append(f"file={filename}")
+            try:
+                for line in Path("/proc/self/status").read_text().splitlines():
+                    key, _, value = line.partition(":")
+                    if key in {"VmRSS", "VmHWM"}:
+                        label = "rss" if key == "VmRSS" else "peak_rss"
+                        fields.append(f"{label}_mib={int(value.split()[0]) / 1024:.1f}")
+            except OSError:
+                pass
+            try:
+                fields.append(f"disk_free_mib={shutil.disk_usage(self.temp_root).free // (1024 * 1024)}")
+                if path is not None:
+                    fields.append(f"local_bytes={path.stat().st_size}")
+            except OSError:
+                pass
+            print("FRT_ARCHIVE_RESTORE " + " ".join(fields), flush=True)
+
+        def heartbeat():
+            while not stop.wait(RESTORE_HEARTBEAT_SECONDS):
+                report("heartbeat")
+
+        report("start")
+        thread = Thread(target=heartbeat, daemon=True)
+        thread.start()
+        try:
+            yield
+        except BaseException:
+            stop.set()
+            thread.join()
+            report("failed")
+            raise
+        else:
+            stop.set()
+            thread.join()
+            report("done")
+
+
+def _restore_remote_shard(pack_path, shard_meta, batch_id, expected_responses, restored_hashes, out_dir, writer, progress):
+    needed_by_sha: dict[str, list[str]] = {}
+    for name, sha in shard_meta["batch_mappings"][batch_id].items():
+        needed_by_sha.setdefault(sha, []).append(name)
+    store_mappings = (shard_meta.get("store_mappings") or {}).get(batch_id) or {}
+    store_by_name = {name: store for store, names in store_mappings.items() for name in names}
+
+    # Keep references per store and spool each needed body once, even when shared by many stores.
+    stores: dict[str, list[tuple[str, int, int, str]]] = {}
+    with tempfile.SpooledTemporaryFile(max_size=RESTORE_SPOOL_MEMORY_BYTES, dir=pack_path.parent) as bodies:
+        with progress.phase("unpack-shard", pack_path.name, pack_path):
+            with pack_path.open("rb") as raw, zstd.ZstdDecompressor().stream_reader(raw) as reader:
+                for sha, expected_len in shard_meta["unique_bodies"]:
+                    (body_len,) = struct.unpack("<I", _read_exact(reader, 4))
+                    if body_len != expected_len:
+                        raise ValueError("Corrupt shard stream length")
+                    names = needed_by_sha.get(sha)
+                    if not names:
+                        remaining = body_len
+                        while remaining:
+                            chunk = reader.read(min(remaining, 1024 * 1024))
+                            if not chunk:
+                                raise IOError("Truncated shard stream")
+                            remaining -= len(chunk)
+                        continue
+                    body = _read_exact(reader, body_len)
+                    if sha256_bytes(body) != sha:
+                        raise ValueError(f"Restored body SHA-256 mismatch: {sha}")
+                    if writer is not None:
+                        offset = bodies.tell()
+                        if offset <= RESTORE_SPOOL_MEMORY_BYTES < offset + body_len:
+                            bodies.rollover()
+                        bodies.write(body)
+                    for name in names:
+                        if name in expected_responses and expected_responses[name] != sha:
+                            raise ValueError(f"Manifest mismatch for {name}")
+                        restored_hashes[name] = sha
+                        if writer is not None:
+                            store = store_by_name.get(name, NON_DB_STORE_KEY)
+                            stores.setdefault(store, []).append((name, offset, body_len, sha))
+                        else:
+                            dst = out_dir / "bodies" / name
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            dst.write_bytes(body)
+        if writer is not None:
+            def read_members(entries):
+                for name, offset, size, sha in entries:
+                    bodies.seek(offset)
+                    yield name, _read_exact(bodies, size), sha
+
+            with progress.phase("rebuild-shard", pack_path.name, pack_path):
+                for store, entries in stores.items():
+                    members = read_members(entries)
+                    if store == NON_DB_STORE_KEY:
+                        for name, body, sha in members:
+                            writer.add_non_db(name, body, sha)
+                    else:
+                        writer.add_store_group(store, members)
+
+
 def cmd_restore(args) -> None:
     api = _hf_api()
     bucket_id = args.bucket_id or load_config()["hf_archive_bucket_id"]
@@ -3451,15 +3578,19 @@ def cmd_restore(args) -> None:
         print("FRT_ARCHIVE_RESTORED=" + json.dumps(res, ensure_ascii=False), flush=True)
         return
 
-    ledger = read_bucket_ledger(api, bucket_id)
+    progress = RestoreProgress(args.batch, Path(tempfile.gettempdir()))
+    with progress.phase("read-ledger"):
+        ledger = read_bucket_ledger(api, bucket_id)
     if args.batch in (ledger.get("staging") or {}):
         st = ledger["staging"][args.batch]
         with tempfile.TemporaryDirectory(prefix="frt-restore-st-") as tmpdir:
             zp = Path(tmpdir) / f"{args.batch}.frtraw.zip"
-            _bucket_download_decrypted(api, bucket_id, st["remote_path"], zp)
-            if sha256_file(zp) != st["zip_sha256"]:
-                raise ValueError("Downloaded staging zip SHA-256 mismatch")
-            unpack_staging_zip(zp, out_dir)
+            _bucket_download_decrypted(api, bucket_id, st["remote_path"], zp, progress=progress)
+            with progress.phase("checksum", zp.name, zp):
+                if sha256_file(zp) != st["zip_sha256"]:
+                    raise ValueError("Downloaded staging zip SHA-256 mismatch")
+            with progress.phase("unpack-staging", zp.name, zp):
+                unpack_staging_zip(zp, out_dir)
         print("FRT_ARCHIVE_RESTORED=" + json.dumps({"batch_id": args.batch, "source": "staging"}), flush=True)
         return
 
@@ -3475,20 +3606,25 @@ def cmd_restore(args) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="frt-restore-arch-") as tmpdir:
         tmp = Path(tmpdir)
-        top_manifest = _load_remote_archive_manifest(api, bucket_id, prefix, arch_entry.get("manifest_sha256"), tmp)
+        def download(name, dest, sha):
+            return _download_verified_bucket_file(api, bucket_id, f"{prefix}{name}", dest, sha, progress=progress)
+
+        top_manifest = _load_remote_archive_manifest(api, bucket_id, prefix, arch_entry.get("manifest_sha256"), tmp,
+                                                     progress=progress)
         batch_rec = next((b for b in top_manifest["batches"] if b["batch_id"] == args.batch), None)
         if batch_rec is None:
             raise KeyError(f"Batch {args.batch} not found in remote archive {prefix}")
 
         bundle_info = top_manifest.get("manifest_bundle")
         if bundle_info and not batch_rec.get("manifest_member"):
-            bp = _download_verified_bucket_file(api, bucket_id, f"{prefix}{bundle_info['bundle_filename']}", tmp / bundle_info["bundle_filename"], bundle_info.get("bundle_sha256"))
-            ip = _download_verified_bucket_file(api, bucket_id, f"{prefix}{bundle_info['index_filename']}", tmp / bundle_info["index_filename"], bundle_info.get("index_sha256"))
-            manifest_plain = read_manifest_from_bundle(bp, ip, args.batch)
+            bp = download(bundle_info["bundle_filename"], tmp / bundle_info["bundle_filename"], bundle_info.get("bundle_sha256"))
+            ip = download(bundle_info["index_filename"], tmp / bundle_info["index_filename"], bundle_info.get("index_sha256"))
+            with progress.phase("unpack-manifest-bundle", bp.name, bp):
+                manifest_plain = read_manifest_from_bundle(bp, ip, args.batch)
             bp.unlink(missing_ok=True)
             ip.unlink(missing_ok=True)
         else:
-            mp = _download_verified_bucket_file(api, bucket_id, f"{prefix}{batch_rec['manifest_member']}", tmp / "m.zst", batch_rec.get("manifest_stored_sha256"))
+            mp = download(batch_rec["manifest_member"], tmp / "m.zst", batch_rec.get("manifest_stored_sha256"))
             manifest_plain = zstd_decompress_bytes(mp.read_bytes())
             mp.unlink(missing_ok=True)
         if sha256_bytes(manifest_plain) != batch_rec["manifest_sha256"]:
@@ -3497,7 +3633,7 @@ def cmd_restore(args) -> None:
         expected_responses: dict[str, str] = json.loads(manifest_plain.decode("utf-8")).get("responses") or {}
 
         for extra in batch_rec.get("extras") or []:
-            ep = _download_verified_bucket_file(api, bucket_id, f"{prefix}{extra['archive_member']}", tmp / "ex.zst", extra.get("stored_sha256"))
+            ep = download(extra["archive_member"], tmp / "ex.zst", extra.get("stored_sha256"))
             extra_plain = zstd_decompress_bytes(ep.read_bytes())
             ep.unlink(missing_ok=True)
             if sha256_bytes(extra_plain) != extra["original_sha256"]:
@@ -3510,62 +3646,26 @@ def cmd_restore(args) -> None:
         writer = FramedRawWriter(out_dir / "capture.frames.zst", out_dir / "capture.index.json.zst") if args.rebuild_raw else None
         try:
             for shard_info in top_manifest["shards"]:
-                meta_p = _download_verified_bucket_file(api, bucket_id, f"{prefix}{shard_info['meta_filename']}", tmp / shard_info["meta_filename"], shard_info.get("meta_sha256"))
-                shard_meta = json.loads(zstd_decompress_bytes(meta_p.read_bytes()))
-                meta_p.unlink(missing_ok=True)
-                b_map: dict[str, str] = (shard_meta.get("batch_mappings") or {}).get(args.batch) or {}
-                if not b_map:
+                meta_name = shard_info["meta_filename"]
+                meta_path = download(meta_name, tmp / meta_name, shard_info.get("meta_sha256"))
+                with progress.phase("unpack-shard-metadata", meta_name, meta_path):
+                    shard_meta = json.loads(zstd_decompress_bytes(meta_path.read_bytes()))
+                meta_path.unlink(missing_ok=True)
+                if not (shard_meta.get("batch_mappings") or {}).get(args.batch):
                     continue
-                pack_p = _download_verified_bucket_file(api, bucket_id, f"{prefix}{shard_info['pack_filename']}", tmp / shard_info["pack_filename"], shard_info.get("pack_sha256"))
+                pack_name = shard_info["pack_filename"]
+                pack_path = download(pack_name, tmp / pack_name, shard_info.get("pack_sha256"))
                 try:
-                    needed_by_sha: dict[str, list[str]] = {}
-                    for rname, sha in b_map.items():
-                        needed_by_sha.setdefault(sha, []).append(rname)
-                    rname_to_store: dict[str, str] = {}
-                    for sid_str, rnames in ((shard_meta.get("store_mappings") or {}).get(args.batch) or {}).items():
-                        for rname in rnames:
-                            rname_to_store[rname] = sid_str
-                    store_buffers: dict[str, list[tuple[str, bytes, str]]] = {}
-                    with pack_p.open("rb") as raw_in, zstd.ZstdDecompressor().stream_reader(raw_in) as reader:
-                        for expected_sha, expected_len in shard_meta["unique_bodies"]:
-                            (body_len,) = struct.unpack("<I", _read_exact(reader, 4))
-                            if body_len != expected_len:
-                                raise ValueError("Corrupt shard stream length")
-                            if expected_sha in needed_by_sha:
-                                body = _read_exact(reader, body_len)
-                                if sha256_bytes(body) != expected_sha:
-                                    raise ValueError(f"Restored body SHA-256 mismatch: {expected_sha}")
-                                for rname in needed_by_sha[expected_sha]:
-                                    if rname in expected_responses and expected_responses[rname] != expected_sha:
-                                        raise ValueError(f"Manifest mismatch for {rname}")
-                                    restored_hashes[rname] = expected_sha
-                                    if args.rebuild_raw:
-                                        store_buffers.setdefault(rname_to_store.get(rname, NON_DB_STORE_KEY), []).append((rname, body, expected_sha))
-                                    else:
-                                        dst = out_dir / "bodies" / rname
-                                        dst.parent.mkdir(parents=True, exist_ok=True)
-                                        dst.write_bytes(body)
-                            else:
-                                remaining = body_len
-                                while remaining > 0:
-                                    chunk = reader.read(min(remaining, 1024 * 1024))
-                                    if not chunk:
-                                        raise IOError("Truncated shard stream")
-                                    remaining -= len(chunk)
-                    if writer is not None:
-                        for sid_str, members in store_buffers.items():
-                            if sid_str == NON_DB_STORE_KEY:
-                                for rname, body, sha in members:
-                                    writer.add_non_db(rname, body, sha)
-                            else:
-                                writer.add_store_group(sid_str, members)
+                    _restore_remote_shard(pack_path, shard_meta, args.batch, expected_responses,
+                                          restored_hashes, out_dir, writer, progress)
                 finally:
-                    pack_p.unlink(missing_ok=True)
+                    pack_path.unlink(missing_ok=True)
 
-            if expected_responses and set(restored_hashes) != set(expected_responses):
-                missing = sorted(set(expected_responses) - set(restored_hashes))
-                raise ValueError(f"Incomplete restore for {args.batch}: missing {len(missing)} responses")
-            rebuilt_info = writer.finalize(batch_id=args.batch) if writer is not None else None
+            with progress.phase("finalize-raw" if writer is not None else "verify-responses"):
+                if expected_responses and set(restored_hashes) != set(expected_responses):
+                    missing = sorted(set(expected_responses) - set(restored_hashes))
+                    raise ValueError(f"Incomplete restore for {args.batch}: missing {len(missing)} responses")
+                rebuilt_info = writer.finalize(batch_id=args.batch) if writer is not None else None
         except Exception:
             if writer is not None and not writer._closed:
                 writer._fp.close()
