@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 import struct
 import tempfile
+import time
 
 import zstandard as zstd
 import hf_bucket_archive as archive
@@ -116,17 +117,24 @@ def archive_manifests(top, batches, download, root):
         yield batch, json.loads(plain), rec["manifest_sha256"]
 
 
-def route_archive(api, bucket, source, root, worker_dirs, owner, plan, group_number, source_number, deliver):
+def route_archive(api, bucket, source, root, worker_dirs, owner, plan, group_number, source_number, deliver, *, fetch=None):
     """One download and one decompression per physical compacted shard.
 
     SQLite tracks the complete manifest inventory on disk; a shared evidence
     path is routed to every canonical store worker that actually references it.
     """
     prefix = source["prefix"]
-    top = archive._load_remote_archive_manifest(api, bucket, prefix, source["manifest_sha256"], root)
+    if fetch is None:
+        top = archive._load_remote_archive_manifest(api, bucket, prefix, source["manifest_sha256"], root)
+    else:
+        top_path = fetch("manifest.json.zst", root / "top.json.zst", source["manifest_sha256"])
+        top = read_json_zst(top_path)
+        top_path.unlink()
     batches = source["batches"]
     parts = {w: [] for w in worker_dirs}
     def download(name, dest, sha):
+        if fetch is not None:
+            return fetch(name, dest, sha)
         return archive._download_verified_bucket_file(api, bucket, prefix + name, dest, sha)
 
     with sqlite3.connect(root / "inventory.sqlite") as db:
@@ -153,7 +161,8 @@ def route_archive(api, bucket, source, root, worker_dirs, owner, plan, group_num
                         masks[name] = masks.get(name, 0) | (1 << w)
                     task["batch_id"] = batch
                     task["responses"] = names
-                    partitions[w][sid] = task
+                    if w in partitions:
+                        partitions[w][sid] = task
             else:
                 if batch in plan["expected"] or batch == plan["through"]:
                     raise ValueError("Published/target batch is not replayable")
@@ -169,7 +178,9 @@ def route_archive(api, bucket, source, root, worker_dirs, owner, plan, group_num
             print(f"archive group={group_number} manifest={batch} responses={len(responses)}", flush=True)
             del manifest, masks, partitions, responses
 
+        target_mask = sum(1 << w for w in worker_dirs)
         for shard in top["shards"]:
+            started = time.monotonic()
             shard_id = int(shard["shard_id"])
             meta_path = download(shard["meta_filename"], root / "shard-meta.zst", shard["meta_sha256"])
             meta = read_json_zst(meta_path)
@@ -188,7 +199,8 @@ def route_archive(api, bucket, source, root, worker_dirs, owner, plan, group_num
             masks_by_sha = {}
             for batch, name, sha, mask in db.execute("""SELECT s.batch,s.name,s.sha,e.mask FROM shard s
                 JOIN expected e ON e.batch=s.batch AND e.name=s.name"""):
-                masks_by_sha[sha] = masks_by_sha.get(sha, 0) | mask
+                if fetch is None or mask & target_mask:
+                    masks_by_sha[sha] = masks_by_sha.get(sha, 0) | (mask & target_mask)
                 for w in worker_dirs:
                     if mask & (1 << w):
                         requested[w].setdefault(batch, {})[name] = sha
@@ -244,7 +256,7 @@ def route_archive(api, bucket, source, root, worker_dirs, owner, plan, group_num
                 write_json_zst(folder / "index.json.zst", index)
                 parts[w].append(part)
                 deliver(group_number, w, part, folder)
-            print(f"archive group={group_number} source={source_number} shard={shard_id} routed once", flush=True)
+            print(f"archive group={group_number} source={source_number} shard={shard_id} routed once elapsed={time.monotonic()-started:.2f}s", flush=True)
             del meta, mapping, requested, actual, masks_by_sha
         missing = db.execute("SELECT batch,name FROM expected WHERE seen=0 LIMIT 1").fetchone()
         if missing:
@@ -305,3 +317,4 @@ def archive_batch(folder, batch, maps):
     for task in summary["tasks"].values():
         task["responses"] = {name: lookup[name] for name in task["responses"]}
     return summary
+

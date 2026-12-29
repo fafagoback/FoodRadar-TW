@@ -54,7 +54,7 @@ jobs:
           path: rebuild-plan.json
           if-no-files-found: error
           overwrite: true
-      - name: 一次讀取每個歷史壓縮包並上傳加密分片
+      - name: HF 原始壓縮檔集中下載、共用 Artifact 分卷上傳
         uses: actions/github-script@v7
         env:
           FRT_ARTIFACT_UPLOAD_ROOT: ${{ runner.temp }}/frt-upload
@@ -64,7 +64,18 @@ jobs:
             const fs = require('node:fs');
             const {spawn} = require('node:child_process');
             const readline = require('node:readline');
-            const {DefaultArtifactClient} = require(path.join(process.env.RUNNER_TEMP, 'frt-artifact-client/node_modules/@actions/artifact'));
+            const clientRoot = path.join(process.env.RUNNER_TEMP, 'frt-artifact-client/node_modules/@actions/artifact');
+            const {DefaultArtifactClient} = require(clientRoot);
+            // Keep action errors and final totals, not one line per 8 MiB.
+            try {
+              const sdkCore = require(require.resolve('@actions/core', {paths: [clientRoot]}));
+              const info = sdkCore.info;
+              sdkCore.info = message => {
+                if (!/^Uploaded bytes \d+\s*$/.test(String(message))) info(message);
+              };
+            } catch (error) {
+              core.warning('Artifact progress filtering unavailable: ' + error.message);
+            }
             const client = new DefaultArtifactClient();
             const child = spawn('python', ['-u', 'frt/sql-serving/rebuild_state.py', 'produce'], {stdio: ['pipe', 'pipe', 'inherit']});
             const exited = new Promise(resolve => {
@@ -80,12 +91,11 @@ jobs:
                 }
                 const request = JSON.parse(line.slice('FRT_ARTIFACT_READY '.length));
                 const file = fs.realpathSync(request.path);
-                if (!/^rebuild-(?:raw|group)-[a-z0-9-]+$/.test(request.name) || !file.startsWith(root) || path.basename(file) !== 'payload.frte') {
+                if (!/^rebuild-shared-\d+-\d+$/.test(request.name) || !file.startsWith(root) || path.basename(file) !== 'payload.frte') {
                   throw new Error('Invalid encrypted Artifact path or name');
                 }
                 const result = await client.uploadArtifact(request.name, [file], path.dirname(file), {retentionDays: 7, compressionLevel: 0});
                 if (!result.id || !result.size) throw new Error('Artifact upload returned no ID or bytes');
-                core.info(`Uploaded ${request.name}: ${result.size} bytes`);
                 child.stdin.write('OK\n');
               }
               const result = await exited;
@@ -95,6 +105,17 @@ jobs:
               await exited;
               throw error;
             }
+      - uses: ./.github/actions/upload-encrypted-artifact
+        with:
+          name: rebuild-shared-index
+          path: rebuild-shared-index.json
+          if-no-files-found: error
+          overwrite: true
+      - name: 工作機 0｜從共用 Artifact 重建自己的店家
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ''
+        run: exec python frt/sql-serving/rebuild_state.py worker --worker 0
       - uses: ./.github/actions/upload-encrypted-artifact
         with:
           name: rebuild-worker-0
@@ -124,6 +145,10 @@ jobs:
         with:
           name: rebuild-state-plan
           path: .
+      - uses: ./.github/actions/download-encrypted-artifact
+        with:
+          name: rebuild-shared-index
+          path: .
       - run: exec python frt/sql-serving/rebuild_state.py worker --worker "${{ matrix.worker }}"
       - uses: ./.github/actions/upload-encrypted-artifact
         with:
@@ -149,6 +174,10 @@ jobs:
         with:
           name: rebuild-state-plan
           path: .
+      - uses: ./.github/actions/download-encrypted-artifact
+        with:
+          name: rebuild-shared-index
+          path: .
       - run: exec python frt/sql-serving/rebuild_state.py worker --worker 3
         env:
           HF_TOKEN: ''
@@ -158,3 +187,4 @@ jobs:
           path: rebuild-worker-0
       - run: exec python frt/sql-serving/rebuild_state.py wait-for-workers
       - run: exec python frt/sql-serving/rebuild_state.py merge
+
