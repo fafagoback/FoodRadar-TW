@@ -218,7 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install 'Pillow==11.3.0'
-          node --test frt/tests/analytics.test.cjs
+          node --test tests/frt/analytics.test.cjs
           python3 frt/prepare_web.py --out dist-web-stage
           python3 - <<'PY'
           from pathlib import Path
@@ -245,7 +245,7 @@ jobs:
           rm -rf dist-cf dist-gh && mkdir -p dist-cf
           cp -a dist-web-stage/. dist-cf/
           python3 frt/cf-static/mirror_address.py dist-cf/address-data
-          python3 -m unittest discover -s frt/tests -p test_public_asset_guard.py
+          python3 -m unittest discover -s tests/frt -p test_public_asset_guard.py
           python3 frt/cf-static/finalize_site.py --dist dist-cf
           cp -al dist-cf dist-gh
           rm -rf dist-gh/address-data

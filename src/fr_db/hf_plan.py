@@ -55,6 +55,26 @@ BATCH = re.compile(r"\d{14}$")
 RECEIPT = "State/current/receipt.json"
 
 
+def _legacy_raw_records(config):
+    from concurrent.futures import ThreadPoolExecutor
+    from huggingface_hub import HfApi, hf_hub_download
+    folder = config["hf_folder"].strip("/")
+    api = HfApi(token=os.environ["HF_TOKEN"])
+    paths = sorted(p for p in api.list_repo_files(repo_id=config["hf_repo_id"], repo_type="dataset")
+                   if p.startswith(folder + "/") and p.endswith("/manifest.json"))
+    def read(path):
+        file = Path(hf_hub_download(config["hf_repo_id"], path,
+                                    repo_type="dataset", token=os.environ["HF_TOKEN"]))
+        data = file.read_bytes()
+        return path, json.loads(data), hashlib.sha256(data).hexdigest()
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        records = list(ex.map(read, paths))
+    if config.get("hf_raw_retention_days") == 60:
+        from hf_retention import history_records
+        records = history_records(api, records)
+    return records
+
+
 def migrate_legacy(api,repo,token):
     import hf_storage
     if not hf_storage.file_exists(api, "State/current/manifest.json", repo_override=repo):
@@ -67,11 +87,9 @@ def migrate_legacy(api,repo,token):
     from hf_retention import restore
     from state_checkpoint import restore_direct
     from state_pack import write_collection_pack
-    sys.path.insert(0,str(ROOT/"scripts"))
-    from db_stage_merge import raw_records
     config=json.loads((ROOT/"config.json").read_text())
     restore(api)
-    restored=restore_direct(raw_records(config),config)
+    restored=restore_direct(_legacy_raw_records(config),config)
     if restored is None:
         raise ValueError("Existing State failed verification; refusing history loss")
     state,batch,_=restored
