@@ -109,6 +109,7 @@ def restore_batch(api, cfg, plan, batch, path):
     source = "live"
     if batch in plan["live"]:
         try:
+            print(f"batch={batch} downloading live RAW", flush=True)
             for name in FILES:
                 hf_storage.download_file(api, f"Raw/{batch}/{name}", dest=path / name, cfg=cfg, force_refresh=True)
         except Exception:
@@ -120,6 +121,7 @@ def restore_batch(api, cfg, plan, batch, path):
     else:
         source = "archive"
     if source == "archive":
+        print(f"batch={batch} restoring archive", flush=True)
         archive.cmd_restore(SimpleNamespace(bucket_id=hf_storage.archive_bucket_id(cfg), out=str(path),
                                            local_archive_dir=None, batch=batch, rebuild_raw=True))
     manifest = read(path / "manifest.json")
@@ -185,7 +187,8 @@ def work(worker):
     last_full = None
     summaries = {}
     compressor = zstd.ZstdCompressor(level=9)
-    for batch in plan["batches"]:
+    for number, batch in enumerate(plan["batches"], 1):
+        print(f"worker={worker} batch={batch} starting {number}/{len(plan['batches'])}", flush=True)
         with tempfile.TemporaryDirectory(prefix="state-replay-") as td:
             path = Path(td)
             manifest, tasks = restore_batch(api, cfg, plan, batch, path)
@@ -199,6 +202,7 @@ def work(worker):
             global_roster = len(tasks)
             owned = {sid: task for sid, task in tasks.items() if owner(sid) == worker}
             del tasks
+            print(f"worker={worker} batch={batch} replaying {len(owned)} of {global_roster} stores", flush=True)
             ids = set(owned)
             if not scoped:
                 ids.update(sid for sid, in db.execute("SELECT sid FROM shops"))
