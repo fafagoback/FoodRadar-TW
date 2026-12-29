@@ -1,0 +1,97 @@
+name: FRT｜獨立重建 HF State（不發布）
+run-name: "FRT｜獨立重建 HF State｜#${{ github.run_number }}"
+on:
+  workflow_dispatch:
+    inputs:
+      target_bucket:
+        description: '全新的私有 HF Bucket ID（owner/name，不可為正式或封存 Bucket）'
+        required: true
+        type: string
+      through_batch:
+        description: '重建截止批次（台灣時間 YYYYMMDDHHMMSS，留空使用已發布 State 的截止批次）'
+        required: false
+        type: string
+      from_batch:
+        description: '重建起始批次（留空使用所有可用 RAW；指定日期僅供區間實驗）'
+        required: false
+        type: string
+permissions:
+  contents: read
+env:
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+  HF_REPO_ID: ${{ secrets.HF_REPO_ID }}
+  HF_LIVE_BUCKET_ID: ${{ secrets.HF_LIVE_BUCKET_ID }}
+  HF_ARCHIVE_BUCKET_ID: ${{ secrets.HF_ARCHIVE_BUCKET_ID }}
+  HF_LIVE_PREFIX: ${{ secrets.HF_LIVE_PREFIX }}
+  REBUILD_BUCKET: ${{ inputs.target_bucket }}
+  REBUILD_FROM: ${{ inputs.from_batch }}
+  REBUILD_THROUGH: ${{ inputs.through_batch }}
+  FR_RAW_DECODE_WORKERS: '1'
+concurrency:
+  group: frt-isolated-state-rebuild
+  cancel-in-progress: false
+jobs:
+  plan:
+    name: 00｜盤點並固定 RAW 批次
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt -r requirements-crawl.txt
+      - run: python frt/sql-serving/rebuild_state.py plan
+      - uses: ./.github/actions/upload-encrypted-artifact
+        with:
+          name: rebuild-state-plan
+          path: rebuild-plan.json
+          if-no-files-found: error
+  replay:
+    name: 重建工作機 ${{ matrix.worker }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        worker: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt -r requirements-crawl.txt
+      - uses: ./.github/actions/download-encrypted-artifact
+        with:
+          name: rebuild-state-plan
+          path: .
+      - run: python frt/sql-serving/rebuild_state.py worker --worker "${{ matrix.worker }}"
+      - uses: ./.github/actions/upload-encrypted-artifact
+        with:
+          name: rebuild-worker-${{ matrix.worker }}
+          path: rebuild-worker-${{ matrix.worker }}
+          if-no-files-found: error
+  merge:
+    name: 05｜合併、驗證並寫入獨立 Bucket
+    needs: replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - uses: ./.github/actions/download-encrypted-artifact
+        with:
+          name: rebuild-state-plan
+          path: .
+      - uses: ./.github/actions/download-encrypted-artifact
+        with:
+          pattern: rebuild-worker-*
+          merge-multiple: false
+          path: .
+      - run: python frt/sql-serving/rebuild_state.py merge
