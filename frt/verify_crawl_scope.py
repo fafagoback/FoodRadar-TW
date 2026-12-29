@@ -40,13 +40,36 @@ def audit(scope, discovered, snapshot, actual, threshold, requested="auto"):
                 scheduled_uuid_sha256=hashlib.sha256(("\n".join(sorted(actual))+"\n").encode()).hexdigest())
 
 
+def _load_scope_and_discovered(discovery_path: Path, verified_ids_path: Path):
+    if verified_ids_path.is_file():
+        try:
+            raw_bytes = discovery_path.read_bytes()
+            actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+            cache = json.loads(verified_ids_path.read_bytes())
+            store_uuids = cache.get("store_uuids") if isinstance(cache, dict) else None
+            if (isinstance(cache, dict)
+                    and cache.get("discovery_sha256") == actual_sha
+                    and isinstance(store_uuids, list)
+                    and store_uuids
+                    and all(isinstance(sid, str) and sid for sid in store_uuids)):
+                doc = json.loads(raw_bytes)
+                return doc.get("crawl_scope"), store_uuids
+        except (OSError, ValueError, TypeError):
+            pass
+    doc = read_manifest(discovery_path)
+    return doc.get("crawl_scope"), [s["store_uuid"] for s in doc["stores"]]
+
+
 def main():
     config = json.loads((ROOT / "config.json").read_bytes())
     # Pool initialization compacts discovery.json and removes the embedded roster.
-    # Use the same canonical reader as dynamic_crawl.shared_identity to reconstruct
-    # all discovered stores from immutable Feed evidence, including excluded stores.
-    doc = read_manifest(ROOT / "data/discovery/discovery.json")
-    scope = doc.get("crawl_scope")
+    # Reuse the SHA-256-matched verified ID list written by discovery_evidence.py
+    # in the immediately preceding step; fail closed to full reconstruction if
+    # missing, malformed, or mismatched.
+    scope, discovered = _load_scope_and_discovered(
+        ROOT / "data/discovery/discovery.json",
+        ROOT / "data/verified-discovery-ids.json",
+    )
     if not scope:
         raise ValueError("Missing FRT crawl scope; refuse to crawl the entire roster")
     ledger = Ledger(config)
@@ -56,7 +79,7 @@ def main():
     snapshot = unpack(path.read_bytes())
     with sqlite3.connect(str(ROOT / "data/pool.sqlite")) as conn:
         actual = [row[0] for row in conn.execute("SELECT sid FROM tasks")]
-    report = audit(scope, [s["store_uuid"] for s in doc["stores"]], snapshot,
+    report = audit(scope, discovered, snapshot,
                    actual, config["large_store_weight_threshold"], os.getenv("FRT_SLOT", "auto"))
     roster = ROOT / "data/worker-roster/worker-roster.json.zst"
     if roster.is_file():

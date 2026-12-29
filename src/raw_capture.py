@@ -86,6 +86,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
         "Content-Type": "application/json",
     }
     result = {"store_uuid": uuid, "store_url": store["store_url"], "success": False}
+    app_429_streak = 0
     try:
         for attempt in range(1, max_retries + 1):
             result['metadata_attempts'] = attempt
@@ -100,18 +101,21 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                 relative = f"stores/{uuid}-attempt-{attempt:02d}-status-{response.status_code}.body"
                 capture_response(root, relative, response)
                 if response.status_code == 429:
+                    app_429_streak = 0
                     global_limiter.trigger_backoff(
                         30, "Store HTTP 429",
                         retry_after=response_retry_after(response), endpoint="store")
                     result["error"] = "Store HTTP 429 (too many requests)"
                     continue
                 if response.status_code in (401, 403):
+                    app_429_streak = 0
                     global_limiter.reject_access(response.status_code)
                     result["error"] = f"Store HTTP {response.status_code}: access rejected"
                     return result
                 # Terminal inactive responses are complete captures too.
                 # Only the DB adapter turns them into an inactive-store record.
                 if response.status_code in (404, 410):
+                    app_429_streak = 0
                     result.update(success=True, inactive=True, response_path=relative,
                                   captured_at=datetime.now(TW).isoformat())
                     return result
@@ -122,10 +126,8 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                     code = str(data.get("code") or "") if isinstance(data, dict) else ""
                     message = str(data.get("message") or "").lower() if isinstance(data, dict) else ""
                     if payload.get("status") == "failure" and code == "429":
-                        global_limiter.trigger_backoff(
-                            min(30, 5 * attempt),
-                            "Store application 429", retry_after=response_retry_after(response),
-                            endpoint="store")
+                        app_429_streak += 1
+                        retry_after = response_retry_after(response)
                         # Rotate session to drop poisoned uev2.id.session cookie on app 429.
                         try:
                             session.close()
@@ -133,7 +135,18 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                             session = (session_factory or requests.Session)()
                             attach_delivery_location(session, store)
                         result["error"] = "Store application code 429 (too many requests)"
+                        if app_429_streak >= 3 or (retry_after is not None and retry_after > 2.0):
+                            global_limiter.trigger_backoff(
+                                30,
+                                "Store persistent application 429", retry_after=retry_after,
+                                endpoint="store")
+                        else:
+                            if hasattr(global_limiter, "record_store_app_429_rotation"):
+                                global_limiter.record_store_app_429_rotation()
+                            if attempt < max_retries and global_limiter.access_stopped() is not True:
+                                time.sleep(max(1.8, float(retry_after or 0.0)))
                         continue
+                    app_429_streak = 0
                     if payload.get("status") == "failure" and code in ("401", "403"):
                         global_limiter.reject_access(code)
                         result["error"] = f"Store application code {code}: access rejected"
@@ -149,6 +162,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                         # Save every native catalog page before accepting a complete capture.
                         catalog_started = True
                         refresh_number = 0
+                        refresh_app_429_streak = 0
                         helpers = (catalog_options or {}).get("helper_submit")
                         if helpers is not None:
                             # Snapshot the same delivery/store cookies before
@@ -159,10 +173,16 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                                 independent.cookies.update(catalog_cookies)
                                 return independent
                         def refresh_native_metadata():
-                            nonlocal refresh_number
+                            nonlocal refresh_number, refresh_app_429_streak
                             refresh_number += 1
                             global_limiter.wait(endpoint="store")
-                            with (catalog_session() if helpers is not None else nullcontext(session)) as metadata_session:
+                            if refresh_app_429_streak > 0:
+                                fresh = (session_factory or requests.Session)()
+                                attach_delivery_location(fresh, store)
+                                session_cm = fresh
+                            else:
+                                session_cm = catalog_session() if helpers is not None else nullcontext(session)
+                            with session_cm as metadata_session:
                                 renewed = metadata_session.post(
                                     "https://www.ubereats.com/api/getStoreV1",
                                     json={"storeUuid": uuid, "sfNuggetCount": 24},
@@ -171,23 +191,38 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                             extra = f"stores/{uuid}-attempt-{attempt:02d}-metadata-refresh-{refresh_number:02d}-status-{renewed.status_code}.body"
                             capture_response(root, extra, renewed)
                             if renewed.status_code == 429:
+                                refresh_app_429_streak = 0
                                 global_limiter.trigger_backoff(30, "Store metadata refresh HTTP 429",
                                     retry_after=response_retry_after(renewed), endpoint="store")
                                 raise RuntimeError("Native metadata refresh HTTP 429")
                             if renewed.status_code in (401,403):
+                                refresh_app_429_streak = 0
                                 global_limiter.reject_access(renewed.status_code)
                                 raise _AccessRejected(f"Native metadata refresh HTTP {renewed.status_code}: access rejected")
                             if renewed.status_code != 200:
+                                refresh_app_429_streak = 0
                                 raise NativeMetadataUnavailable(f"Native metadata refresh HTTP {renewed.status_code}")
                             try:
                                 document = renewed.json()
                             except ValueError as exc:
+                                refresh_app_429_streak = 0
                                 raise NativeMetadataUnavailable("Invalid native metadata refresh JSON") from exc
                             current = document.get("data") if isinstance(document, dict) else None
                             if (isinstance(document, dict) and document.get("status") == "failure"
                                     and isinstance(current, dict) and str(current.get("code")) == "429"):
-                                global_limiter.trigger_backoff(5, "Store metadata refresh application 429", endpoint="store")
-                                raise RuntimeError("Native metadata refresh application 429")
+                                refresh_app_429_streak += 1
+                                retry_after = response_retry_after(renewed)
+                                if refresh_app_429_streak >= 3 or (retry_after is not None and retry_after > 2.0):
+                                    global_limiter.trigger_backoff(
+                                        30, "Store metadata refresh persistent application 429",
+                                        retry_after=retry_after, endpoint="store")
+                                    raise RuntimeError("Native metadata refresh application 429")
+                                if hasattr(global_limiter, "record_store_app_429_rotation"):
+                                    global_limiter.record_store_app_429_rotation()
+                                if global_limiter.access_stopped() is not True:
+                                    time.sleep(max(1.8, float(retry_after or 0.0)))
+                                raise NativeMetadataUnavailable("Native metadata refresh application 429")
+                            refresh_app_429_streak = 0
                             if isinstance(current,dict) and document.get("status")=="failure" and str(current.get("code")) in ("401","403"):
                                 global_limiter.reject_access(current.get("code"))
                                 raise _AccessRejected(f"Native metadata refresh application {current.get('code')}: access rejected")
@@ -218,10 +253,12 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                             "sections": all_catalog.get("catalog_section_count", 0),
                             "occurrences": all_catalog["catalog_item_occurrences"]}), flush=True)
                         return result
+                app_429_streak = 0
                 result["error"] = f"HTTP {response.status_code} or incomplete response"
             except CheckpointStorageError:
                 raise
             except (requests.RequestException, RuntimeError, ValueError, TypeError) as exc:
+                app_429_streak = 0
                 # Preserve the deepest native HTTP/parsing failure in the report,
                 # including exceptions wrapped by catalog pagination.
                 chain, cause = [], exc

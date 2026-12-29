@@ -17,7 +17,7 @@
   },
   "large_store_weight_threshold": 20000,
   "crawl_rate": {
-    "initial_req_s": 8,
+    "initial_req_s": 10,
     "fallback_req_s": 6,
     "floor_req_s": 4.17,
     "cooldown_seconds": 5,

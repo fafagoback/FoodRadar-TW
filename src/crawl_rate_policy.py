@@ -13,7 +13,7 @@ from menu_core import response_retry_after
 
 
 class TieredRatePolicy:
-    def __init__(self, limiter, config, inherited=None, replacement=False, publish=None):
+    def __init__(self, limiter, config, inherited=None, replacement=False, publish=None, inherited_known=False):
         self.limiter = limiter
         self.rates = (float(config["initial_req_s"]), float(config["fallback_req_s"]))
         self.fixed_floor = "floor_req_s" in config
@@ -45,8 +45,15 @@ class TieredRatePolicy:
         self.legacy_throttles = 0
         inherited = inherited or {}
         with limiter.condition:
-            # Unknown previous physical-worker state is never reset to 11.
-            self.stage = int(inherited.get("stage", 2 if replacement or self.start_at_legacy else (1 if self.rates[0] == self.rates[1] else 0)))
+            # Unknown previous physical-worker state fails closed to stage=2.
+            # When the coordinator registry was queried and has no 429 record
+            # for this logical slot (e.g. gen 1 exited in NAT precheck before
+            # hitting Uber Eats), start at stage=0 under fixed_floor.
+            default_stage = (
+                2 if (self.start_at_legacy or (replacement and not (inherited_known and self.fixed_floor)))
+                else (1 if self.rates[0] == self.rates[1] else 0)
+            )
+            self.stage = int(inherited.get("stage", default_stage))
             if self.start_at_legacy:
                 self.stage = 2
             if self.stage not in (0, 1, 2):
@@ -96,7 +103,10 @@ class TieredRatePolicy:
         jitter_fraction = random.random()
         is_catalog = (endpoint == "catalog")
         with l.condition:
-            if not is_catalog:
+            catalog_lane = is_catalog and l.catalog_min_interval > 0
+            if catalog_lane:
+                l.catalog_pending.append(ticket)
+            else:
                 l.pending.append(ticket)
                 l.peak_waiters = max(l.peak_waiters, len(l.pending))
             try:
@@ -104,16 +114,16 @@ class TieredRatePolicy:
                     if l.access_stopped():
                         raise RuntimeError("worker access stopped")
                     now = time.monotonic()
-                    jitter = jitter_fraction * (l.max_interval - l.min_interval)
-                    if is_catalog:
+                    if catalog_lane:
+                        if l.catalog_pending[0] is not ticket:
+                            l.condition.wait()
+                            continue
                         earliest = max(
                             l.pause_until,
                             l.catalog_pause_until,
-                            l.catalog_last_request_time + l.catalog_min_interval if l.catalog_min_interval > 0 else 0.0,
-                            l.last_request_time + l.current_interval + jitter,
+                            l.catalog_last_request_time + l.catalog_min_interval,
                         )
                         if earliest <= now:
-                            l.last_request_time = now
                             l.catalog_last_request_time = now
                             l.total_requests += 1
                             elapsed = now - started
@@ -121,6 +131,7 @@ class TieredRatePolicy:
                             l.max_wait_seconds = max(l.max_wait_seconds, elapsed)
                             self.local.epoch = self.epoch
                             self.local.retry_after = None
+                            l.catalog_pending.popleft()
                             l.condition.notify_all()
                             return
                         l.condition.wait(timeout=earliest - now)
@@ -128,7 +139,12 @@ class TieredRatePolicy:
                     if l.pending[0] is not ticket:
                         l.condition.wait()
                         continue
-                    earliest = max(l.pause_until, l.last_request_time + l.current_interval + jitter)
+                    jitter = jitter_fraction * (l.max_interval - l.min_interval)
+                    earliest = max(
+                        l.pause_until,
+                        l.catalog_pause_until if is_catalog else 0.0,
+                        l.last_request_time + l.current_interval + jitter,
+                    )
                     if earliest <= now:
                         l.last_request_time = now
                         l.total_requests += 1
@@ -142,7 +158,11 @@ class TieredRatePolicy:
                         return
                     l.condition.wait(timeout=earliest-now)
             finally:
-                if not is_catalog and ticket in l.pending:
+                if catalog_lane:
+                    if ticket in l.catalog_pending:
+                        l.catalog_pending.remove(ticket)
+                        l.condition.notify_all()
+                elif ticket in l.pending:
                     l.pending.remove(ticket)
                     l.condition.notify_all()
 
@@ -258,7 +278,7 @@ class TieredRatePolicy:
         return result
 
 
-def install(limiter, config, inherited=None, replacement=False, publish=None):
+def install(limiter, config, inherited=None, replacement=False, publish=None, inherited_known=False):
     if hasattr(limiter, "_tiered_rate_policy"):
         raise RuntimeError("Tiered rate policy installed twice")
-    return TieredRatePolicy(limiter, config, inherited, replacement, publish)
+    return TieredRatePolicy(limiter, config, inherited, replacement, publish, inherited_known=inherited_known)

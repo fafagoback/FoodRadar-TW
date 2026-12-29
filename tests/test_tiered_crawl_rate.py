@@ -263,4 +263,57 @@ class TieredRateTests(unittest.TestCase):
             l.trigger_backoff(5,"Store application 429",endpoint="store")
             self.assertEqual(l.pause_until,105.0)
 
+    def test_nat_replacement_with_empty_coordinator_state_stays_stage_zero(self):
+        cfg={"initial_req_s":10,"fallback_req_s":6,"floor_req_s":4.17,
+             "cooldown_seconds":5,"http_429_cooldown_seconds":30,
+             "catalog_max_req_s":3.5,"catalog_cooldown_seconds":180}
+        # Coordinator queried and has no 429 record (e.g. gen 1 exited during NAT precheck)
+        l,p=self.setup_policy(config=cfg,inherited={},replacement=True,inherited_known=True)
+        self.assertEqual(p.stage,0)
+        self.assertAlmostEqual(l.current_interval,1/10)
+        # Coordinator queried and HAS a 429 record -> must inherit stage and cooldown
+        l2,p2=self.setup_policy(config=cfg,inherited={"stage":1,"remaining_seconds":25},replacement=True,inherited_known=True)
+        self.assertEqual(p2.stage,1)
+        self.assertAlmostEqual(l2.current_interval,1/6)
+        self.assertGreater(l2.cooldown_remaining(),24)
+        # Coordinator NOT queried (inherited_known=False) -> fail closed to floor stage=2
+        l3,p3=self.setup_policy(config=cfg,inherited=None,replacement=True,inherited_known=False)
+        self.assertEqual(p3.stage,2)
+        self.assertAlmostEqual(l3.current_interval,1/4.17)
+
+    def test_catalog_and_store_lanes_decoupled_with_catalog_fifo(self):
+        import time
+        cfg={"initial_req_s":10,"fallback_req_s":6,"floor_req_s":4.17,
+             "cooldown_seconds":5,"http_429_cooldown_seconds":30,
+             "catalog_max_req_s":20,"catalog_cooldown_seconds":180}
+        l,p=self.setup_policy(config=cfg)
+        # Store wait updates last_request_time, NOT catalog_last_request_time
+        l.wait(endpoint="store")
+        store_ts=l.last_request_time
+        self.assertGreater(store_ts,0.0)
+        self.assertEqual(l.catalog_last_request_time,0.0)
+        # Catalog wait does NOT wait on store's last_request_time and does NOT overwrite it
+        t0=time.monotonic()
+        l.wait(endpoint="catalog")
+        self.assertLess(time.monotonic()-t0,0.05)
+        self.assertEqual(l.last_request_time,store_ts)
+        self.assertGreater(l.catalog_last_request_time,0.0)
+        # Catalog FIFO ordering under contention
+        order=[]
+        ready=[threading.Event(),threading.Event()]
+        def cat_waiter(idx):
+            ready[idx].set()
+            l.wait(endpoint="catalog")
+            order.append(idx)
+        t1=threading.Thread(target=cat_waiter,args=(0,))
+        t2=threading.Thread(target=cat_waiter,args=(1,))
+        t1.start()
+        self.assertTrue(ready[0].wait(1))
+        time.sleep(0.01)
+        t2.start()
+        self.assertTrue(ready[1].wait(1))
+        t1.join(2)
+        t2.join(2)
+        self.assertEqual(order,[0,1])
+
 if __name__=="__main__":unittest.main()

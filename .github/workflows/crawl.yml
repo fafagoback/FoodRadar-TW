@@ -209,7 +209,7 @@ jobs:
         run: python src/dynamic_crawl.py init
       - name: 產生精簡工作機請求清單
         if: ${{ steps.existing.outputs.found != 'true' }}
-        run: python src/discovery_evidence.py data/discovery/discovery.json --roster-output data/worker-roster/worker-roster.json.zst
+        run: python src/discovery_evidence.py data/discovery/discovery.json --roster-output data/worker-roster/worker-roster.json.zst --verified-ids-output data/verified-discovery-ids.json
       - name: 核對時段、大型店家名單及實際 SQLite 任務池（錯誤即停止）
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

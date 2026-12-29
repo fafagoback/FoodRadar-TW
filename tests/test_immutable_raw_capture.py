@@ -298,6 +298,44 @@ class StoreRetryScopeTests(unittest.TestCase):
         self.assertEqual(count, 3)
         self.assertEqual(backoffs, 1)
 
+    def test_store_app_429_rotates_session_without_global_backoff(self):
+        from types import SimpleNamespace
+        app_429 = self.response({"status": "failure", "data": {"code": "429", "message": "rate limited"}}, 200)
+        replies = [app_429, app_429, self.base(), self.page()]
+        created = []
+
+        def make_session():
+            sess = SimpleNamespace(
+                post=lambda url, json, headers, timeout: replies.pop(0),
+                close=lambda: None,
+            )
+            created.append(sess)
+            return sess
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch("raw_capture.attach_delivery_location", return_value=True), \
+             patch("raw_capture.global_limiter.wait"), \
+             patch("raw_capture.global_limiter.record_success"), \
+             patch("raw_capture.global_limiter.trigger_backoff") as backoff, \
+             patch("raw_capture.global_limiter.record_store_app_429_rotation") as rot, \
+             patch("raw_capture.time.sleep") as sleeper:
+            result = fetch_store_raw(self.STORE, Path(temp), session_factory=make_session,
+                                     catalog_options={"probe_first": False})
+        self.assertTrue(result["success"])
+        self.assertEqual(backoff.call_count, 0)
+        self.assertEqual(rot.call_count, 2)
+        self.assertEqual(len(created), 3)
+        self.assertEqual([c.args[0] for c in sleeper.call_args_list], [1.8, 1.8])
+
+    def test_store_persistent_app_429_escalates_after_three_consecutive(self):
+        app_429 = self.response({"status": "failure", "data": {"code": "429", "message": "rate limited"}}, 200)
+        with patch("raw_capture.global_limiter.record_store_app_429_rotation") as rot:
+            result, calls, count, backoffs = self.run_capture(
+                [app_429, app_429, app_429, self.base(), self.page()], [0])
+        self.assertTrue(result["success"])
+        self.assertEqual(rot.call_count, 2)
+        self.assertEqual(backoffs, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -255,32 +255,47 @@ def write_worker_roster(discovery_path, output_path, *, epoch=""):
     return out
 
 
-def compact_for_upload(path):
+def compact_for_upload(path, verified_ids_output=None):
     doc = json.loads(path.read_bytes())
     if doc.get("roster_source") != ROSTER_SOURCE:
         raise ValueError("Refusing to upload a legacy duplicate task roster")
     # Verify full metadata parity before deleting the transient local seed.
-    if reconstruct_stores(doc, path.parent / "raw") != doc["stores"]:
+    reconstructed = reconstruct_stores(doc, path.parent / "raw")
+    if reconstructed != doc["stores"]:
         raise ValueError("Feed evidence reconstruction differs from seeded stores")
     data = compact_bytes(doc)
-    if hashlib.sha256(data).hexdigest() != manifest_digest(path, doc):
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != manifest_digest(path, doc):
         raise ValueError("Feed evidence identity changed")
     temp = path.with_suffix(".tmp")
     temp.write_bytes(data)
     os.replace(temp, path)
-    return hashlib.sha256(data).hexdigest()
+    if verified_ids_output is not None:
+        out = Path(verified_ids_output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        cache_tmp = out.with_suffix(out.suffix + ".tmp")
+        cache_tmp.write_text(
+            json.dumps(
+                {"discovery_sha256": digest, "store_uuids": [s["store_uuid"] for s in reconstructed]},
+                ensure_ascii=False, separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+        os.replace(cache_tmp, out)
+    return digest
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("path", type=Path)
     parser.add_argument("--roster-output", type=Path, default=None)
+    parser.add_argument("--verified-ids-output", type=Path, default=None)
     parser.add_argument("--epoch", default="")
     parser.add_argument("--pack-feed", action="store_true")
     args = parser.parse_args()
     if args.roster_output is not None:
         write_worker_roster(args.path, args.roster_output, epoch=args.epoch)
-    print("FR_FEED_EVIDENCE_SHA256=" + compact_for_upload(args.path))
+    print("FR_FEED_EVIDENCE_SHA256=" + compact_for_upload(args.path, verified_ids_output=args.verified_ids_output))
     if args.pack_feed:
         raw=args.path.parent/"raw"
         for shard in sorted((raw/"feed").glob("shard-*")):

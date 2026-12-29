@@ -186,6 +186,7 @@ class AdaptiveRateLimiter:
         self.lock = threading.Lock()
         self.condition = threading.Condition(self.lock)
         self.pending = deque()
+        self.catalog_pending = deque()
         self.wait_seconds = 0.0
         self.max_wait_seconds = 0.0
         self.peak_waiters = 0
@@ -201,11 +202,16 @@ class AdaptiveRateLimiter:
         self.catalog_last_request_time = 0.0
         self.catalog_pause_until = 0.0
         self.catalog_throttle_events = 0
+        self.store_app_429_rotations = 0
         self.access_403_events = 0
         self.access_401_events = 0
         self.cooldown_scheduled_seconds = 0.0
         self.stop_on_access_rejection = False
         self._access_stopped = threading.Event()
+
+    def record_store_app_429_rotation(self):
+        with self.lock:
+            self.store_app_429_rotations += 1
 
     def access_stopped(self):
         return self._access_stopped.is_set()
@@ -225,27 +231,32 @@ class AdaptiveRateLimiter:
         jitter = random.uniform(0, self.max_interval - self.min_interval)
         is_catalog = (endpoint == "catalog")
         with self.condition:
-            if not is_catalog:
+            catalog_lane = is_catalog and self.catalog_min_interval > 0
+            if catalog_lane:
+                self.catalog_pending.append(ticket)
+            else:
                 self.pending.append(ticket)
                 self.peak_waiters = max(self.peak_waiters, len(self.pending))
             try:
                 while True:
                     if self.access_stopped():raise RuntimeError('worker access stopped')
                     now = time.monotonic()
-                    if is_catalog:
+                    if catalog_lane:
+                        if self.catalog_pending[0] is not ticket:
+                            self.condition.wait()
+                            continue
                         earliest = max(
                             self.pause_until,
                             self.catalog_pause_until,
-                            self.catalog_last_request_time + self.catalog_min_interval if self.catalog_min_interval > 0 else 0.0,
-                            self.last_request_time + self.current_interval + jitter,
+                            self.catalog_last_request_time + self.catalog_min_interval,
                         )
                         if earliest <= now:
-                            self.last_request_time = now
                             self.catalog_last_request_time = now
                             self.total_requests += 1
                             elapsed = now - started
                             self.wait_seconds += elapsed
                             self.max_wait_seconds = max(self.max_wait_seconds, elapsed)
+                            self.catalog_pending.popleft()
                             self.condition.notify_all()
                             return
                         self.condition.wait(timeout=earliest - now)
@@ -253,8 +264,11 @@ class AdaptiveRateLimiter:
                     if self.pending[0] is not ticket:
                         self.condition.wait()
                         continue
-                    earliest = max(self.pause_until,
-                                   self.last_request_time + self.current_interval + jitter)
+                    earliest = max(
+                        self.pause_until,
+                        self.catalog_pause_until if is_catalog else 0.0,
+                        self.last_request_time + self.current_interval + jitter,
+                    )
                     if earliest <= now:
                         self.last_request_time = now
                         self.total_requests += 1
@@ -267,7 +281,11 @@ class AdaptiveRateLimiter:
                     # Recheck after waking: concurrent 429 may extend cooldown.
                     self.condition.wait(timeout=earliest - now)
             finally:
-                if not is_catalog and ticket in self.pending:
+                if catalog_lane:
+                    if ticket in self.catalog_pending:
+                        self.catalog_pending.remove(ticket)
+                        self.condition.notify_all()
+                elif ticket in self.pending:
                     self.pending.remove(ticket)
                     self.condition.notify_all()
 
@@ -341,6 +359,7 @@ class AdaptiveRateLimiter:
                 "successes": self.successful_requests,
                 "rate_limit_events": self.throttle_events,
                 "catalog_rate_limit_events": self.catalog_throttle_events,
+                "store_app_429_rotations": self.store_app_429_rotations,
                 "access_403_events": self.access_403_events,
                 "access_401_events": self.access_401_events,
                 "access_stopped": self.access_stopped(),
