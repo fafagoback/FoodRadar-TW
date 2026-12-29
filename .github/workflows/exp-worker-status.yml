@@ -1,0 +1,57 @@
+name: 實驗｜工作機替補與最終顯示驗證
+on:
+  push:
+    branches:
+      - exp/worker-status-display
+
+jobs:
+  worker_attempts:
+    name: "台次明細｜實驗工作機 ${{ matrix.worker }}"
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        include:
+          - worker: "01"
+            mode: "fail2_pass3"
+          - worker: "02"
+            mode: "fail2_pass3"
+          - worker: "03"
+            mode: "fail2_pass3"
+          - worker: "04"
+            mode: "fail2_pass3"
+          - worker: "05"
+            mode: "fail2_pass3"
+          - worker: "06"
+            mode: "fail2_pass3_no_artifact"
+          - worker: "07"
+            mode: "all_fail"
+    uses: ./.github/workflows/exp-pool-worker.yml
+    with:
+      worker: ${{ matrix.worker }}
+      mode: ${{ matrix.mode }}
+
+  worker_verdict:
+    name: "實驗工作機 ${{ matrix.worker }}"
+    needs: worker_attempts
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        worker: ["01", "02", "03", "04", "05", "06", "07"]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 按最後有效台次與交付 Artifact 判定工作機狀態
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER_GROUP: "台次明細｜實驗工作機 ${{ matrix.worker }}"
+          WORKER_ID: "${{ matrix.worker }}"
+        run: python3 scripts/exp_worker_verdict.py

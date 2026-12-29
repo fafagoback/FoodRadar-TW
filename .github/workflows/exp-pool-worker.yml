@@ -1,0 +1,125 @@
+name: 實驗｜共用動態工作機台次鏈
+on:
+  workflow_call:
+    inputs:
+      worker:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: string
+
+jobs:
+  attempt_1:
+    name: 第 1 台
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    outputs:
+      retry: ${{ steps.decide.outputs.retry }}
+    steps:
+      - name: 模擬第 1 台執行（固定失敗）
+        id: run
+        run: |
+          echo "工作機 ${{ inputs.worker }} 第 1 台：模擬失敗 (429/斷線)"
+          exit 1
+      - name: 判斷是否替補
+        id: decide
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ steps.run.outcome }}" != "success" ]; then
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  attempt_2:
+    name: 第 2 台
+    needs: attempt_1
+    if: ${{ !cancelled() && needs.attempt_1.outputs.retry == 'true' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    outputs:
+      retry: ${{ steps.decide.outputs.retry }}
+    steps:
+      - name: 模擬第 2 台執行（固定失敗）
+        id: run
+        run: |
+          echo "工作機 ${{ inputs.worker }} 第 2 台：模擬失敗 (429/斷線)"
+          exit 1
+      - name: 判斷是否替補
+        id: decide
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ steps.run.outcome }}" != "success" ]; then
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  attempt_3:
+    name: 第 3 台
+    needs: attempt_2
+    if: ${{ !cancelled() && needs.attempt_2.outputs.retry == 'true' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    outputs:
+      retry: ${{ steps.decide.outputs.retry }}
+    steps:
+      - name: 模擬第 3 台執行
+        id: run
+        run: |
+          if [ "${{ inputs.mode }}" = "all_fail" ]; then
+            echo "工作機 ${{ inputs.worker }} 第 3 台：對照組固定失敗"
+            exit 1
+          fi
+          mkdir -p /tmp/exp-delivery
+          echo "worker=${{ inputs.worker }} gen=3 ok" > /tmp/exp-delivery/result.txt
+          echo "工作機 ${{ inputs.worker }} 第 3 台：執行成功"
+      - name: 上傳交付 Artifact
+        id: upload
+        if: ${{ steps.run.outcome == 'success' && inputs.mode == 'fail2_pass3' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: exp-worker-${{ inputs.worker }}-gen-3
+          path: /tmp/exp-delivery/result.txt
+          retention-days: 1
+      - name: 判斷是否替補
+        id: decide
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ steps.run.outcome }}" != "success" ]; then
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  attempt_4:
+    name: 第 4 台
+    needs: attempt_3
+    if: ${{ !cancelled() && needs.attempt_3.outputs.retry == 'true' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    outputs:
+      retry: ${{ steps.decide.outputs.retry }}
+    steps:
+      - name: 模擬第 4 台執行（對照組固定失敗）
+        id: run
+        run: |
+          echo "工作機 ${{ inputs.worker }} 第 4 台：對照組固定失敗"
+          exit 1
+      - name: 判斷是否替補
+        id: decide
+        if: ${{ !cancelled() }}
+        run: echo "retry=true" >> "$GITHUB_OUTPUT"
+
+  attempt_5:
+    name: 第 5 台
+    needs: attempt_4
+    if: ${{ !cancelled() && needs.attempt_4.outputs.retry == 'true' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: 模擬第 5 台執行（對照組固定失敗）
+        run: |
+          echo "工作機 ${{ inputs.worker }} 第 5 台：對照組固定失敗"
+          exit 1
