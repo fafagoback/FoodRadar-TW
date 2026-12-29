@@ -21,15 +21,28 @@ class TieredRatePolicy:
             self.rates += (float(config["floor_req_s"]),)
         self.minimum_cooldown = float(config["cooldown_seconds"])
         self.http_429_cooldown = float(config.get("http_429_cooldown_seconds", 0.0))
-        self.catalog_max_req_s = float(config["catalog_max_req_s"]) if config.get("catalog_max_req_s") else None
+        if "catalog_rates" in config and config["catalog_rates"] is not None:
+            raw_cat_rates = config["catalog_rates"]
+            if not isinstance(raw_cat_rates, (list, tuple)) or not raw_cat_rates:
+                raise ValueError("Invalid tiered crawl rate configuration")
+            self.catalog_rates = tuple(float(r) for r in raw_cat_rates)
+        elif config.get("catalog_max_req_s"):
+            self.catalog_rates = (float(config["catalog_max_req_s"]),)
+        else:
+            self.catalog_rates = ()
+        self.catalog_max_req_s = self.catalog_rates[0] if self.catalog_rates else None
         self.catalog_cooldown = float(config["catalog_cooldown_seconds"]) if config.get("catalog_cooldown_seconds") is not None else None
         valid_rates = (self.rates[0] >= self.rates[1] >= self.rates[2] > 0
                        if self.fixed_floor else self.rates[0] >= self.rates[1] > 1 / limiter.min_interval)
+        valid_catalog_rates = (
+            all(math.isfinite(r) and r > 0 for r in self.catalog_rates)
+            and all(self.catalog_rates[i] >= self.catalog_rates[i + 1] for i in range(len(self.catalog_rates) - 1))
+        )
         if not (all(math.isfinite(x) for x in (*self.rates, self.minimum_cooldown, self.http_429_cooldown))
                 and valid_rates
                 and self.minimum_cooldown >= (0 if self.fixed_floor else 75)
                 and self.http_429_cooldown >= 0
-                and (self.catalog_max_req_s is None or (math.isfinite(self.catalog_max_req_s) and self.catalog_max_req_s > 0))
+                and valid_catalog_rates
                 and (self.catalog_cooldown is None or (math.isfinite(self.catalog_cooldown) and self.catalog_cooldown >= 0))):
             raise ValueError("Invalid tiered crawl rate configuration")
         self.legacy = (limiter.min_interval, limiter.max_interval)
@@ -49,6 +62,8 @@ class TieredRatePolicy:
         self.publish = publish
         self.epoch = 0
         self.stage = 0
+        self.catalog_epoch = 0
+        self.catalog_stage = 0
         self.legacy_throttles = 0
         inherited = inherited or {}
         with limiter.condition:
@@ -70,8 +85,20 @@ class TieredRatePolicy:
             elif self.stage == 0 and self.rates[0] == self.rates[1]:
                 self.stage = 1
             self._apply_stage()
-            if self.catalog_max_req_s is not None:
-                limiter.catalog_min_interval = 1.0 / self.catalog_max_req_s
+            if self.catalog_rates:
+                cat_floor_stage = len(self.catalog_rates) - 1
+                default_cat_stage = (
+                    cat_floor_stage
+                    if (self.start_at_legacy or (replacement and not (inherited_known and self.fixed_floor)))
+                    else 0
+                )
+                raw_cat_stage = int(inherited.get("catalog_stage", default_cat_stage))
+                if raw_cat_stage < 0:
+                    raise ValueError("Invalid inherited catalog rate stage")
+                self.catalog_stage = min(raw_cat_stage, cat_floor_stage)
+                if self.start_at_legacy:
+                    self.catalog_stage = cat_floor_stage
+                self._apply_catalog_stage()
             self.legacy_throttles = int(inherited.get("legacy_throttles", 0))
             if self.stage == 2 and not self.fixed_floor:
                 limiter.current_interval = max(limiter.current_interval, float(inherited.get("interval_seconds", 0)))
@@ -96,6 +123,13 @@ class TieredRatePolicy:
         else:
             l.min_interval, l.max_interval = self.legacy
         l.current_interval = l.min_interval
+
+    def _apply_catalog_stage(self):
+        if self.catalog_rates:
+            self.limiter.catalog_min_interval = 1.0 / self.catalog_rates[self.catalog_stage]
+
+    def _catalog_target_req_s(self):
+        return self.catalog_rates[self.catalog_stage] if self.catalog_rates else None
 
     def remember_response(self, response, *args, **kwargs):
         # Includes metadata refresh's application-level 429 path, which
@@ -137,6 +171,7 @@ class TieredRatePolicy:
                             l.wait_seconds += elapsed
                             l.max_wait_seconds = max(l.max_wait_seconds, elapsed)
                             self.local.epoch = self.epoch
+                            self.local.catalog_epoch = self.catalog_epoch
                             self.local.retry_after = None
                             l.catalog_pending.popleft()
                             l.condition.notify_all()
@@ -185,10 +220,13 @@ class TieredRatePolicy:
 
     def _state_locked(self):
         l = self.limiter
-        return {"stage": self.stage, "interval_seconds": l.current_interval,
-                "remaining_seconds": max(0., l.pause_until-time.monotonic()),
-                "legacy_throttles": self.legacy_throttles,
-                "blocked": self.hard_stopped()}
+        state = {"stage": self.stage, "interval_seconds": l.current_interval,
+                 "remaining_seconds": max(0., l.pause_until-time.monotonic()),
+                 "legacy_throttles": self.legacy_throttles,
+                 "blocked": self.hard_stopped()}
+        if self.catalog_rates:
+            state["catalog_stage"] = self.catalog_stage
+        return state
 
     def state(self):
         with self.limiter.condition:
@@ -206,67 +244,78 @@ class TieredRatePolicy:
                     and (is_app_429 or is_http_429)
                     and self.catalog_cooldown is not None):
                 # 429s on getCatalogPresentationV2 lock this IP for >180s and are
-                # isolated from getStoreV1/getFeedV1. Track catalog cooldown and,
+                # isolated from getStoreV1/getFeedV1. Step down the catalog rate
+                # ladder once per distinct episode, publish the new stage, and
                 # when recycle is enabled within generation budget, retire this
                 # runner cleanly so a replacement worker resumes on a fresh IP.
                 l.catalog_throttle_events += 1
+                admitted_cat_epoch = getattr(self.local, "catalog_epoch", self.catalog_epoch)
+                distinct_cat = admitted_cat_epoch == self.catalog_epoch
+                if distinct_cat:
+                    self.catalog_epoch += 1
+                    if self.catalog_rates and self.catalog_stage < len(self.catalog_rates) - 1:
+                        self.catalog_stage += 1
+                        self._apply_catalog_stage()
                 seconds = max(self.catalog_cooldown, float(backoff_seconds), server_wait)
                 new_cat_until = max(l.catalog_pause_until, now + seconds)
                 l.catalog_cooldown_scheduled_seconds += max(0., new_cat_until - max(now, l.catalog_pause_until))
                 l.catalog_pause_until = new_cat_until
                 if self.catalog_recycle_enabled and not self.hard_stopped():
                     self.recycle.set()
+                state = self._state_locked()
                 l.condition.notify_all()
                 print("API_RATE_LIMIT=" + json.dumps({
                     "reason": reason, "endpoint": endpoint, "cooldown_seconds": seconds,
                     "interval_seconds": l.current_interval, "throttle_events": l.throttle_events,
                     "catalog_throttle_events": l.catalog_throttle_events,
-                    "distinct_episode": False, "rate_stage": self.stage+1,
+                    "distinct_episode": distinct_cat, "rate_stage": self.stage+1,
+                    "catalog_rate_stage": (self.catalog_stage + 1 if self.catalog_rates else None),
+                    "catalog_target_req_s": self._catalog_target_req_s(),
                     "blocked": self.hard_stopped(), "restart_requested": self.should_recycle()}), flush=True)
-                return
-            l.throttle_events += 1
-            l.last_throttle_at = now
-            l.success_streak = 0
-            admitted_epoch = getattr(self.local, "epoch", self.epoch)
-            distinct = admitted_epoch == self.epoch
-            at_floor = self.stage == 2
-            if distinct:
-                self.epoch += 1
-                if self.stage < 2:
-                    self.stage += 1
-                    self._apply_stage()
-                else:
-                    self.legacy_throttles += 1
-                    if not self.fixed_floor:
-                        l.current_interval = min(2., max(.65, round(l.current_interval*1.6,3)))
-            if self.fixed_floor:
-                # Honor upstream Retry-After; enforce edge HTTP-429 fixed cooldown
-                # when configured; keep application-429 cooldown short after session
-                # rotation while retaining bounded floor backoff for edge/other 429s.
-                floor_wait = (
-                    max(float(backoff_seconds), min(480., 120. * 2**(min(self.legacy_throttles, 3)-1)))
-                    if (at_floor and self.legacy_throttles and not is_app_429) else 0.
-                )
-                edge_wait = max(self.http_429_cooldown, float(backoff_seconds)) if (self.http_429_cooldown > 0 and is_http_429) else 0.
-                app_wait = float(backoff_seconds) if is_app_429 else 0.
-                seconds = max(self.minimum_cooldown, server_wait, floor_wait, edge_wait, app_wait)
             else:
-                seconds = max(self.minimum_cooldown, min(120., max(0., float(backoff_seconds))),
-                              min(480., 120. * 2**(min(self.legacy_throttles, 3)-1)) if self.legacy_throttles else 0., server_wait)
-            new_until = max(l.pause_until, now + seconds)
-            l.cooldown_scheduled_seconds += max(0., new_until - max(now, l.pause_until))
-            l.pause_until = new_until
-            if self.legacy_throttles >= 3 and not self.fixed_floor:
-                l._access_stopped.set()
-            elif distinct and self.recycle_enabled and not self.hard_stopped():
-                self.recycle.set()
-            state = self._state_locked()
-            l.condition.notify_all()
-            print("API_RATE_LIMIT=" + json.dumps({
-                "reason": reason, "endpoint": endpoint, "cooldown_seconds": seconds,
-                "interval_seconds": l.current_interval, "throttle_events": l.throttle_events,
-                "distinct_episode": distinct, "rate_stage": self.stage+1,
-                "blocked": state["blocked"], "restart_requested": self.should_recycle()}), flush=True)
+                l.throttle_events += 1
+                l.last_throttle_at = now
+                l.success_streak = 0
+                admitted_epoch = getattr(self.local, "epoch", self.epoch)
+                distinct = admitted_epoch == self.epoch
+                at_floor = self.stage == 2
+                if distinct:
+                    self.epoch += 1
+                    if self.stage < 2:
+                        self.stage += 1
+                        self._apply_stage()
+                    else:
+                        self.legacy_throttles += 1
+                        if not self.fixed_floor:
+                            l.current_interval = min(2., max(.65, round(l.current_interval*1.6,3)))
+                if self.fixed_floor:
+                    # Honor upstream Retry-After; enforce edge HTTP-429 fixed cooldown
+                    # when configured; keep application-429 cooldown short after session
+                    # rotation while retaining bounded floor backoff for edge/other 429s.
+                    floor_wait = (
+                        max(float(backoff_seconds), min(480., 120. * 2**(min(self.legacy_throttles, 3)-1)))
+                        if (at_floor and self.legacy_throttles and not is_app_429) else 0.
+                    )
+                    edge_wait = max(self.http_429_cooldown, float(backoff_seconds)) if (self.http_429_cooldown > 0 and is_http_429) else 0.
+                    app_wait = float(backoff_seconds) if is_app_429 else 0.
+                    seconds = max(self.minimum_cooldown, server_wait, floor_wait, edge_wait, app_wait)
+                else:
+                    seconds = max(self.minimum_cooldown, min(120., max(0., float(backoff_seconds))),
+                                  min(480., 120. * 2**(min(self.legacy_throttles, 3)-1)) if self.legacy_throttles else 0., server_wait)
+                new_until = max(l.pause_until, now + seconds)
+                l.cooldown_scheduled_seconds += max(0., new_until - max(now, l.pause_until))
+                l.pause_until = new_until
+                if self.legacy_throttles >= 3 and not self.fixed_floor:
+                    l._access_stopped.set()
+                elif distinct and self.recycle_enabled and not self.hard_stopped():
+                    self.recycle.set()
+                state = self._state_locked()
+                l.condition.notify_all()
+                print("API_RATE_LIMIT=" + json.dumps({
+                    "reason": reason, "endpoint": endpoint, "cooldown_seconds": seconds,
+                    "interval_seconds": l.current_interval, "throttle_events": l.throttle_events,
+                    "distinct_episode": distinct, "rate_stage": self.stage+1,
+                    "blocked": state["blocked"], "restart_requested": self.should_recycle()}), flush=True)
         # Never hold the admission lock while performing a coordinator RPC.
         if self.publish is not None:
             try:
@@ -283,7 +332,8 @@ class TieredRatePolicy:
             result.update(rate_stage=self.stage+1, rate_policy="tiered",
                           target_req_s=self.rates[self.stage] if self.stage<2 or self.fixed_floor else
                           round(1/(self.limiter.current_interval+(self.limiter.max_interval-self.limiter.min_interval)/2),3),
-                          catalog_target_req_s=self.catalog_max_req_s,
+                          catalog_target_req_s=self._catalog_target_req_s(),
+                          catalog_rate_stage=(self.catalog_stage + 1 if self.catalog_rates else None),
                           legacy_throttles=self.legacy_throttles,
                           restart_requested=self.should_recycle(),
                           hard_access_stopped=self.hard_stopped())

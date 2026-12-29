@@ -22,7 +22,7 @@
     "floor_req_s": 6,
     "cooldown_seconds": 5,
     "http_429_cooldown_seconds": 30,
-    "catalog_max_req_s": 4.0,
+    "catalog_rates": [10.0, 7.5, 5.5, 4.5, 4.0],
     "catalog_cooldown_seconds": 180,
     "catalog_recycle_on_429": true,
     "catalog_recycle_max_generation": 12,

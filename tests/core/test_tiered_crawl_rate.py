@@ -338,4 +338,85 @@ class TieredRateTests(unittest.TestCase):
             self.assertFalse(l2.access_stopped())
             self.assertEqual(l2.catalog_pause_until,280.0)
 
+    def test_catalog_rates_ladder_steps_down_publishes_and_inherits_across_recycle(self):
+        cfg={"initial_req_s":12,"fallback_req_s":8,"floor_req_s":6,
+             "cooldown_seconds":5,"http_429_cooldown_seconds":30,
+             "catalog_rates":[10.0,7.5,5.5,4.5,4.0],"catalog_cooldown_seconds":180,
+             "catalog_recycle_on_429":True,"catalog_recycle_max_generation":12}
+        published=[]
+        l,p=self.setup_policy(config=cfg,publish=lambda state:published.append(dict(state)),generation=1)
+        self.assertEqual(p.catalog_stage,0)
+        self.assertAlmostEqual(l.catalog_min_interval,1/10.0)
+        self.assertEqual(l.snapshot()["catalog_target_req_s"],10.0)
+        self.assertEqual(l.snapshot()["catalog_rate_stage"],1)
+        with patch("crawl_rate_policy.time.monotonic",return_value=100):
+            p.local.catalog_epoch=0
+            # Two concurrent 429s from the same catalog_epoch only step down once (0 -> 1)
+            l.trigger_backoff(180,"Catalog application 429",endpoint="catalog")
+            l.trigger_backoff(180,"Catalog HTTP 429",endpoint="catalog")
+            self.assertEqual(p.catalog_stage,1)
+            self.assertAlmostEqual(l.catalog_min_interval,1/7.5)
+            self.assertEqual(l.snapshot()["catalog_target_req_s"],7.5)
+            self.assertEqual(l.snapshot()["catalog_rate_stage"],2)
+            self.assertTrue(p.should_recycle())
+            self.assertEqual(p.stage,0)
+            self.assertEqual(published[-1]["catalog_stage"],1)
+        # Replacement gen 2 inherits catalog_stage=1 on a fresh IP (no catalog cooldown inherited)
+        l2,p2=self.setup_policy(config=cfg,inherited=published[-1],replacement=True,
+                                inherited_known=True,publish=lambda state:published.append(dict(state)),generation=2)
+        self.assertEqual(p2.catalog_stage,1)
+        self.assertAlmostEqual(l2.catalog_min_interval,1/7.5)
+        self.assertEqual(l2.catalog_pause_until,0.0)
+        self.assertEqual(p2.stage,0)
+        # Step all the way down to floor (4.0) and verify it clamps at floor
+        with patch("crawl_rate_policy.time.monotonic",return_value=200):
+            for expected_stage,expected_rate in ((2,5.5),(3,4.5),(4,4.0),(4,4.0)):
+                p2.local.catalog_epoch=p2.catalog_epoch
+                l2.trigger_backoff(180,"Catalog application 429",endpoint="catalog")
+                self.assertEqual(p2.catalog_stage,expected_stage)
+                self.assertEqual(l2.snapshot()["catalog_target_req_s"],expected_rate)
+        # NAT replacement with empty coordinator state stays at catalog_stage=0 (10.0)
+        l3,p3=self.setup_policy(config=cfg,inherited={},replacement=True,inherited_known=True,generation=2)
+        self.assertEqual(p3.catalog_stage,0)
+        self.assertEqual(l3.snapshot()["catalog_target_req_s"],10.0)
+        # Unknown replacement fails closed to floor (4.0)
+        l4,p4=self.setup_policy(config=cfg,inherited=None,replacement=True,inherited_known=False,generation=2)
+        self.assertEqual(p4.catalog_stage,4)
+        self.assertEqual(l4.snapshot()["catalog_target_req_s"],4.0)
+        # Invalid catalog_rates rejected
+        with self.assertRaises(ValueError):
+            self.setup_policy(config={**cfg,"catalog_rates":[4.0,6.0]})
+        with self.assertRaises(ValueError):
+            self.setup_policy(config={**cfg,"catalog_rates":[]})
+
+    def test_coordinator_registry_persists_catalog_stage_across_replacement(self):
+        from runner_pool.replacement import Registry,physical_id
+        from runner_pool.storage import Pool
+        import tempfile,uuid
+        with tempfile.TemporaryDirectory() as tmp:
+            pool=Pool(Path(tmp)/"pool.sqlite","123",1,"crawl")
+            try:
+                pool.dispatch(0,"seed","seed",{"rows":[{"sid":"a"}],"epoch":"e","source_sha":"s"})
+                r=Registry(pool)
+                def call(reg,peer,op,args):
+                    return reg.dispatch(peer,uuid.uuid4().hex,op,args)
+                def admit(reg,slot,gen):
+                    peer=physical_id(slot,gen)
+                    proofs=[call(reg,peer,"slot_probe",{"nonce":uuid.uuid4().hex})["proof"] for _ in range(3)]
+                    call(reg,peer,"slot_confirm",{"proofs":proofs,"rtt_ms":1})
+                    return peer
+                one=admit(r,1,1)
+                self.assertEqual(call(r,one,"crawl_rate_state",{}),{})
+                call(r,one,"crawl_rate_state",{"state":{"stage":0,"interval_seconds":1/12,"remaining_seconds":0.0,
+                                                        "legacy_throttles":0,"blocked":False,"catalog_stage":2}})
+                r.retire(1,1,"catalog 429 recycle")
+                # Reload registry from SQLite to simulate coordinator handoff
+                r2=Registry(pool)
+                two=admit(r2,1,2)
+                inherited=call(r2,two,"crawl_rate_state",{})
+                self.assertEqual(inherited["catalog_stage"],2)
+                self.assertEqual(inherited["stage"],0)
+            finally:
+                pool.db.close()
+
 if __name__=="__main__":unittest.main()

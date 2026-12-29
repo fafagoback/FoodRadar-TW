@@ -110,9 +110,11 @@ class Registry:
                     interval=sample.get("interval_seconds")
                     count=sample.get("legacy_throttles")
                     blocked=sample.get("blocked")
+                    cat_stage=sample.get("catalog_stage")
                     if (type(stage) is not int or stage not in (0,1,2)
                         or type(count) is not int or not 0<=count<=10**9
                         or type(blocked) is not bool
+                        or (cat_stage is not None and (type(cat_stage) is not int or not 0<=cat_stage<=100))
                         or any(type(v) not in (float,int) or not math.isfinite(v) or v<0 for v in (remaining,interval))
                         or not 0<interval<=2):
                         raise ValueError("invalid rate state")
@@ -121,6 +123,9 @@ class Registry:
                            "interval_seconds":max(prior.get("interval_seconds",0),interval),
                            "legacy_throttles":max(prior.get("legacy_throttles",0),count),
                            "blocked":bool(prior.get("blocked") or blocked)}
+                    if cat_stage is not None or "catalog_stage" in self.rate_states.get(slot,{}):
+                        prior["catalog_stage"]=max(0 if cat_stage is None else cat_stage,
+                                                   self.rate_states.get(slot,{}).get("catalog_stage",0))
                     self.rate_states[slot]=prior
                     with self.pool.lock:
                         saved={str(k):{**{n:v for n,v in st.items() if n!="until"},
