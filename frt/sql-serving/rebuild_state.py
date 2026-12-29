@@ -22,7 +22,7 @@ from huggingface_hub import HfApi
 import hf_storage
 import hf_bucket_archive as archive
 import frt_crypto
-from artifact_vault import BUNDLE_FILENAME, pack_paths, unpack_bundle
+from artifact_vault import download_and_unpack
 from hf_index import digest, read_index as read_raw_index
 from raw_store_input import manifest_tasks, evidence_paths, decode_store_task
 from pipeline import raw_manifest_should_replay
@@ -34,6 +34,8 @@ from price_observation import price_observation_valid, menu_catalog_valid
 from release_policy import require_failure_budget
 
 WORKERS = 4
+REPLAY_CHUNKS_PER_JOB = 4
+MAX_REPLAY_STAGES = 48
 BATCH = re.compile(r"\d{14}")
 FILES = ("manifest.json", "capture.index.json.zst", "capture.frames.zst")
 PLAN = Path("rebuild-plan.json")
@@ -103,9 +105,17 @@ def make_plan():
             "through": through, "target": target, "workers": WORKERS,
             "reference_batch": receipt.get("batch_id"), "run_id": os.environ["GITHUB_RUN_ID"],
             "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"], "source_commit": os.environ["GITHUB_SHA"]}
-    chunk_size = max(4, (len(selected) + 127) // 128)
-    plan["chunks"] = [selected[i:i + chunk_size] for i in range(0, len(selected), chunk_size)]
+    # Each producer job restores exactly one batch. Serial matrix scheduling keeps
+    # the HF download concurrency at one while avoiding a single six-hour job.
+    plan["chunks"] = [[batch] for batch in selected]
+    stages = replay_stage_count(plan)
+    if stages > MAX_REPLAY_STAGES:
+        raise ValueError("Replay exceeds supported stage count; specify a smaller date range")
     dump(PLAN, plan)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("chunks=" + json.dumps(list(range(len(plan["chunks"]))), separators=(",", ":")), file=output)
+            print(f"stages={stages}", file=output)
     print(f"RAW: {len(selected)} batches, {selected[0]} through {through}; production receipt only used as inventory")
 
 
@@ -151,13 +161,16 @@ def restore_batch(api, cfg, plan, batch, path):
         for name, frame in group.items():
             if name in indexed or len(frame) != 5:
                 raise ValueError("Invalid restored RAW member")
-            indexed[name] = frame[4]
-    if indexed != manifest["responses"]:
+            indexed[name] = frame
+    if {name: frame[4] for name, frame in indexed.items()} != manifest["responses"]:
         raise ValueError("Restored RAW member hashes differ from original manifest")
     for sid, task in tasks.items():
         names = {name for capture in task["captures"] for name in evidence_paths(capture)}
         task["batch_id"] = batch
-        task["responses"] = {name: index["stores"][sid][name] for name in sorted(names)}
+        # Evidence paths may be indexed under another canonical store or in
+        # non_db_responses (e.g. archived aliases). The global inventory above
+        # has already proved uniqueness and matched every manifest SHA.
+        task["responses"] = {name: indexed[name] for name in sorted(names)}
     return manifest, tasks
 
 
@@ -208,6 +221,7 @@ def prepare_chunk(chunk, root=Path(".")):
             summary.update(scoped=bool(manifest.get("crawl_scope")), global_roster=len(tasks),
                            discovery_started_at=manifest.get("discovery_started_at"))
             partitions = {worker: {} for worker in outputs}
+            worker_offsets = {worker: {} for worker in outputs}
             with ExitStack() as stack:
                 source = stack.enter_context((directory / FILES[2]).open("rb"))
                 packs = {worker: stack.enter_context((output / f"{batch}.zst").open("wb"))
@@ -215,7 +229,7 @@ def prepare_chunk(chunk, root=Path(".")):
                 for sid, task in tasks.items():
                     worker = owner(sid)
                     pack = packs[worker]
-                    offsets = {}
+                    offsets = worker_offsets[worker]
                     for name, frame in task["responses"].items():
                         offset, size, inner_offset, inner_size, sha = frame
                         key = (offset, size)
@@ -233,16 +247,19 @@ def prepare_chunk(chunk, root=Path(".")):
             print(f"chunk={chunk} batch={batch} partitioned {len(tasks)} stores", flush=True)
 
 
-def staging_bucket(plan, cfg):
-    run, attempt = plan["run_id"], plan["run_attempt"]
-    if run != os.environ["GITHUB_RUN_ID"] or not run.isdecimal() or not attempt.isdecimal():
-        raise ValueError("Wrong staging run identity")
-    owner_name = plan["target"].split("/", 1)[0]
-    bucket = f"{owner_name}/frt-state-raw-{run}-{attempt}"
-    if bucket.lower() in {plan["target"].lower(), hf_storage.live_bucket_id(cfg).lower(),
-                          hf_storage.archive_bucket_id(cfg).lower()}:
-        raise ValueError("Refusing to use an existing State destination for staging")
-    return bucket
+def replay_stage_count(plan):
+    return (len(plan["chunks"]) + REPLAY_CHUNKS_PER_JOB - 1) // REPLAY_CHUNKS_PER_JOB
+
+
+def stage_chunks(plan, stage):
+    if stage not in range(replay_stage_count(plan)):
+        raise ValueError("Wrong replay stage")
+    start = stage * REPLAY_CHUNKS_PER_JOB
+    return range(start, min(start + REPLAY_CHUNKS_PER_JOB, len(plan["chunks"])))
+
+
+def raw_artifact_name(chunk, worker):
+    return f"rebuild-raw-{chunk}-{worker}"
 
 
 def shard_batches(plan, worker, chunk, directory):
@@ -252,52 +269,45 @@ def shard_batches(plan, worker, chunk, directory):
         yield batch, read(directory / f"{batch}.json"), directory / f"{batch}.zst"
 
 
-def prepare_batches(plan, cfg):
-    api = HfApi(token=os.environ["HF_TOKEN"])
-    bucket = staging_bucket(plan, cfg)
-    api.create_bucket(bucket, private=True, exist_ok=False)
-    for chunk in range(len(plan["chunks"])):
-        with tempfile.TemporaryDirectory(prefix="state-prepare-") as td:
-            directory = Path(td)
-            prepare_chunk(chunk, directory)
-            for worker in range(1, WORKERS):
-                source = directory / f"rebuild-raw-{worker}"
-                bundle = pack_paths([str(source)], directory / "encrypted")
-                api.batch_bucket_files(bucket, add=[(bundle, f"{chunk}/{worker}/{BUNDLE_FILENAME}")])
-                bundle.unlink()
-            yield from shard_batches(plan, 0, chunk, directory / "rebuild-raw-0")
-
-
-def worker_batches(plan, worker):
-    cfg = hf_storage.load_storage_config()
-    api = HfApi(token=os.environ["HF_TOKEN"])
-    bucket = staging_bucket(plan, cfg)
-    for chunk in range(len(plan["chunks"])):
+def worker_batches(plan, worker, stage):
+    # Only the producer contacts HF RAW. Download/decrypt one assigned artifact
+    # at a time to keep disk usage bounded even for months of history.
+    for chunk in stage_chunks(plan, stage):
         with tempfile.TemporaryDirectory(prefix="state-replay-") as td:
             directory = Path(td)
-            bundle = directory / BUNDLE_FILENAME
-            print(f"worker={worker} downloading HF RAW shard {chunk + 1}/{len(plan['chunks'])}", flush=True)
-            api.download_bucket_files(bucket, files=[(f"{chunk}/{worker}/{BUNDLE_FILENAME}", bundle)],
-                                      raise_on_missing_files=True)
-            payload = directory / "payload"
-            unpack_bundle(bundle, payload)
-            bundle.unlink()
-            yield from shard_batches(plan, worker, chunk, payload)
+            print(f"worker={worker} downloading RAW Artifact {chunk + 1}/{len(plan['chunks'])}", flush=True)
+            download_and_unpack(plan["run_id"], raw_artifact_name(chunk, worker), directory, timeout=900)
+            yield from shard_batches(plan, worker, chunk, directory)
 
 
-def work(worker, *, prepare=False):
+def work(worker, stage=0):
     plan = read(PLAN)
-    cfg = hf_storage.load_storage_config()
-    if worker not in range(WORKERS) or target_bucket(cfg, attempt=plan["run_attempt"]) != plan["target"]:
-        raise ValueError("Wrong rebuild worker or target")
+    if worker not in range(WORKERS) or plan["run_id"] != os.environ["GITHUB_RUN_ID"]:
+        raise ValueError("Wrong rebuild worker or run")
     output = Path(f"rebuild-worker-{worker}")
-    output.mkdir(exist_ok=False)
-    db = sqlite3.connect(output / "working.sqlite")
-    db.execute("CREATE TABLE shops (sid TEXT PRIMARY KEY, last_batch TEXT, sha TEXT, frame BLOB)")
-    last_full = None
-    summaries = {}
+    chunks = stage_chunks(plan, stage)
+    checkpoint = output / "checkpoint.json"
+    database = output / "working.sqlite"
+    if stage == 0:
+        output.mkdir(exist_ok=False)
+        db = sqlite3.connect(database)
+        db.execute("CREATE TABLE shops (sid TEXT PRIMARY KEY, last_batch TEXT, sha TEXT, frame BLOB)")
+        last_full = None
+        summaries = {}
+    else:
+        state = read(checkpoint)
+        if (state["worker"] != worker or state["stage"] != stage - 1
+                or state["plan_sha256"] != digest(PLAN)
+                or state["database_sha256"] != digest(database)):
+            raise ValueError("Wrong replay checkpoint provenance or checksum")
+        expected = {batch for chunk in range(chunks.start) for batch in plan["chunks"][chunk]}
+        if set(state["batches"]) != expected:
+            raise ValueError("Replay checkpoint batch coverage mismatch")
+        last_full = state["last_full"]
+        summaries = state["batches"]
+        db = sqlite3.connect(database)
     compressor = zstd.ZstdCompressor(level=9)
-    batches = prepare_batches(plan, cfg) if prepare else worker_batches(plan, worker)
+    batches = worker_batches(plan, worker, stage)
     for batch, summary, pack_path in batches:
         if summary.get("skipped"):
             summaries[batch] = summary
@@ -343,6 +353,14 @@ def work(worker, *, prepare=False):
             last_full = batch
         summaries[batch] = {**summary, "roster": len(owned), "counts": dict(counts)}
         print(f"worker={worker} batch={batch} observed={counts['_observed']} excluded={counts['_excluded']}", flush=True)
+    if stage + 1 < replay_stage_count(plan):
+        db.close()
+        dump(checkpoint, {"worker": worker, "stage": stage, "plan_sha256": digest(PLAN),
+                          "database_sha256": digest(database), "last_full": last_full,
+                          "batches": summaries})
+        print(f"worker={worker} checkpoint stage={stage} batches={len(summaries)}", flush=True)
+        return
+    checkpoint.unlink(missing_ok=True)
     pack_path = output / "stores.pack.zst"
     index = {}
     stats = Counter()
@@ -485,7 +503,6 @@ def merge():
                    "source_batches": [b[0] for b in batches], "state": entries, "retention_days": 60})
     # Only after all immutable files are read-back verified is the isolated computed pointer written.
     publish_verified(api, target, "live/State/computed/receipt.json", receipt)
-    api.delete_bucket(staging_bucket(plan, cfg))
     print(f"Isolated State rebuilt: {stats}; no production State or website changed")
 
 
@@ -493,12 +510,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["plan", "prepare", "worker", "merge"])
     parser.add_argument("--worker", type=int)
+    parser.add_argument("--chunk", type=int)
+    parser.add_argument("--stage", type=int, default=0)
     args = parser.parse_args()
     if args.action == "plan":
         make_plan()
     elif args.action == "prepare":
-        work(0, prepare=True)
+        prepare_chunk(args.chunk)
     elif args.action == "worker":
-        work(args.worker)
+        work(args.worker, stage=args.stage)
     else:
         merge()
+

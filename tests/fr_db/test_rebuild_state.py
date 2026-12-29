@@ -3,6 +3,10 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 import sys
+import shutil
+from collections import Counter
+
+import pytest
 
 import zstandard
 
@@ -12,6 +16,7 @@ sys.path.insert(0, str(ROOT / "frt/sql-serving"))
 import rebuild_state as rebuild
 from test_db_store_result import PID, document
 from verified_prices import quote_from_native_item
+from artifact_vault import pack_paths, unpack_bundle
 
 
 def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tmp_path, monkeypatch):
@@ -27,7 +32,7 @@ def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tm
 
     class LocalBucketAPI:
         def create_bucket(self, bucket, *, private, exist_ok):
-            assert private == (bucket != "test/rebuild")
+            assert bucket == "test/rebuild" and private is False
             assert bucket not in buckets and not exist_ok
             buckets[bucket] = {}
 
@@ -40,9 +45,6 @@ def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tm
             for source, destination in files:
                 destination.write_bytes(buckets[bucket][source])
 
-        def delete_bucket(self, bucket):
-            assert bucket == "test/frt-state-raw-123-1"
-            del buckets[bucket]
 
     monkeypatch.setattr(rebuild, "HfApi", lambda **kwargs: LocalBucketAPI())
 
@@ -51,7 +53,7 @@ def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tm
     times.insert(1, start + timedelta(hours=2))
     batches = [time.strftime("%Y%m%d%H%M%S") for time in times]
     missing = batches[5]
-    chunks = [batches[i:i + 4] for i in range(0, len(batches), 4)]
+    chunks = [[batch] for batch in batches]
     rebuild.dump(rebuild.PLAN, {
         "batches": batches, "chunks": chunks, "expected": batches, "through": batches[-1],
         "run_id": "123", "run_attempt": "1", "target": "test/rebuild",
@@ -98,13 +100,33 @@ def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tm
     monkeypatch.setattr(rebuild, "restore_batch", restore)
     monkeypatch.setattr(rebuild, "decode_store_task", decode)
 
-    rebuild.work(0, prepare=True)
+    artifacts = tmp_path / "artifacts"
+    for chunk in range(len(chunks)):
+        root = tmp_path / "prepare"
+        root.mkdir()
+        rebuild.prepare_chunk(chunk, root)
+        for worker in range(rebuild.WORKERS):
+            name = rebuild.raw_artifact_name(chunk, worker)
+            pack_paths([str(root / f"rebuild-raw-{worker}")], artifacts / name)
+        shutil.rmtree(root)
     assert restored == batches
-    assert len(buckets["test/frt-state-raw-123-1"]) == len(chunks) * 3
+    assert not buckets  # No HF staging writes/readbacks, even by producer.
+
+    downloads = []
+    def download(run, name, dest, **kwargs):
+        assert run == "123"
+        downloads.append(name)
+        unpack_bundle(artifacts / name, dest)
+    monkeypatch.setattr(rebuild, "download_and_unpack", download)
 
     for worker, sid in stores.items():
-        if worker:
-            rebuild.work(worker)
+        output = Path(f"rebuild-worker-{worker}")
+        for stage in range(rebuild.replay_stage_count(rebuild.read(rebuild.PLAN))):
+            rebuild.work(worker, stage)
+            if (output / "checkpoint.json").exists():
+                bundle = pack_paths([str(output)], artifacts / f"checkpoint-{stage}-{worker}")
+                shutil.rmtree(output)
+                unpack_bundle(bundle, output)
         output = Path(f"rebuild-worker-{worker}")
         index = rebuild.read_index((output / "stores.index.json.zst").read_bytes())
         assert set(index) == {sid}
@@ -114,8 +136,48 @@ def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tm
         assert [quote[0] for quote in shop[2]] == expected
         assert {quote[4] for quote in shop[2]} == {10000}
 
+    assert Counter(downloads) == Counter(rebuild.raw_artifact_name(chunk, worker)
+                                         for chunk in range(len(chunks)) for worker in range(rebuild.WORKERS))
     rebuild.merge()
     assert list(buckets) == ["test/rebuild"]
     receipt = rebuild.read(Path("rebuild-result/receipt.json"))
     assert receipt["source_batches"] == batches
     assert "live/State/computed/receipt.json" in buckets["test/rebuild"]
+
+
+
+def test_restore_resolves_verified_paths_across_index_groups(tmp_path, monkeypatch):
+    batch = "20261126072649"
+    a, b = "store-a", "store-b"
+    frames = {
+        "catalog/shared.body": [0, 5, 0, 3, "sha-a"],
+        "catalog/non-db.body": [5, 5, 0, 3, "sha-b"],
+    }
+    manifest = {"batch_id": batch, "format": "foodradar-immutable-http-body-v2",
+                "responses": {name: frame[4] for name, frame in frames.items()}}
+    index = {"batch_id": batch, "stores": {a: {}, b: {"catalog/shared.body": frames["catalog/shared.body"]}},
+             "non_db_responses": {"catalog/non-db.body": frames["catalog/non-db.body"]}}
+    tasks = {a: {"captures": [{"catalog_responses": [{"path": name} for name in frames]}]},
+             b: {"captures": []}}
+
+    def restore(args):
+        rebuild.dump(tmp_path / rebuild.FILES[0], manifest)
+        (tmp_path / rebuild.FILES[1]).touch()
+    monkeypatch.setattr(rebuild.archive, "cmd_restore", restore)
+    monkeypatch.setattr(rebuild.hf_storage, "archive_bucket_id", lambda cfg: "test/archive")
+    monkeypatch.setattr(rebuild, "raw_manifest_should_replay", lambda *args: True)
+    monkeypatch.setattr(rebuild, "read_raw_index", lambda stream: index)
+    monkeypatch.setattr(rebuild, "manifest_tasks", lambda manifest: (tasks, set(frames)))
+    plan = {"live": [], "archived": [batch]}
+    _, restored = rebuild.restore_batch(None, {}, plan, batch, tmp_path)
+    assert restored[a]["responses"] == frames
+    assert restored[b]["responses"] == {}
+
+    # Bad archive hash and duplicate paths still fail closed.
+    index["non_db_responses"]["catalog/non-db.body"] = [5, 5, 0, 3, "wrong"]
+    with pytest.raises(ValueError, match="member hashes differ"):
+        rebuild.restore_batch(None, {}, plan, batch, tmp_path)
+    index["non_db_responses"]["catalog/non-db.body"] = frames["catalog/non-db.body"]
+    index["stores"][a]["catalog/shared.body"] = frames["catalog/shared.body"]
+    with pytest.raises(ValueError, match="Invalid restored RAW member"):
+        rebuild.restore_batch(None, {}, plan, batch, tmp_path)

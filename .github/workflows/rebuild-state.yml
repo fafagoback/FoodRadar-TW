@@ -17,6 +17,7 @@ on:
         type: string
 permissions:
   contents: read
+  actions: read
 env:
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
   FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
@@ -33,40 +34,39 @@ concurrency:
   group: frt-isolated-state-rebuild
   cancel-in-progress: false
 jobs:
-  prepare:
-    name: 工作機 0｜盤點、還原 HF RAW 並重播
+  plan:
+    name: 工作機 0｜盤點與分派 RAW 批次
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 20
+    outputs:
+      chunks: ${{ steps.plan.outputs.chunks }}
+      stages: ${{ steps.plan.outputs.stages }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt -r requirements-crawl.txt
-      - run: exec python frt/sql-serving/rebuild_state.py plan
-      - run: exec python frt/sql-serving/rebuild_state.py prepare
+      - id: plan
+        run: exec python frt/sql-serving/rebuild_state.py plan
       - uses: ./.github/actions/upload-encrypted-artifact
         with:
           name: rebuild-state-plan
           path: rebuild-plan.json
           if-no-files-found: error
-          overwrite: true
-      - uses: ./.github/actions/upload-encrypted-artifact
-        with:
-          name: rebuild-worker-0
-          path: rebuild-worker-0
-          if-no-files-found: error
+          retention-days: 30
           overwrite: true
 
-  replay:
-    name: 工作機 ${{ matrix.worker }}｜讀取 HF 分片並重播
-    needs: prepare
+  prepare:
+    name: 工作機 0｜集中還原 RAW 批次 ${{ matrix.chunk }}
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
-        worker: [1, 2]
+        chunk: ${{ fromJSON(needs.plan.outputs.chunks) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -77,17 +77,526 @@ jobs:
         with:
           name: rebuild-state-plan
           path: .
-      - run: exec python frt/sql-serving/rebuild_state.py worker --worker "${{ matrix.worker }}"
+      - run: exec python frt/sql-serving/rebuild_state.py prepare --chunk "${{ matrix.chunk }}"
       - uses: ./.github/actions/upload-encrypted-artifact
         with:
-          name: rebuild-worker-${{ matrix.worker }}
-          path: rebuild-worker-${{ matrix.worker }}
+          name: rebuild-raw-${{ matrix.chunk }}-0
+          path: rebuild-raw-0
           if-no-files-found: error
+          retention-days: 30
           overwrite: true
+      - run: rm -rf -- rebuild-raw-0
+      - uses: ./.github/actions/upload-encrypted-artifact
+        with:
+          name: rebuild-raw-${{ matrix.chunk }}-1
+          path: rebuild-raw-1
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+      - run: rm -rf -- rebuild-raw-1
+      - uses: ./.github/actions/upload-encrypted-artifact
+        with:
+          name: rebuild-raw-${{ matrix.chunk }}-2
+          path: rebuild-raw-2
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+      - run: rm -rf -- rebuild-raw-2
+      - uses: ./.github/actions/upload-encrypted-artifact
+        with:
+          name: rebuild-raw-${{ matrix.chunk }}-3
+          path: rebuild-raw-3
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+      - run: rm -rf -- rebuild-raw-3
+
+  # 每四個批次交棒一次；同店固定工作機、同一份 State 依時間順序接續。
+  # 共用工作流程只有一份；未達到的階段自動跳過。
+  replay_00:
+    needs: [plan, prepare]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 0 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 0
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_01:
+    needs: [plan, prepare, replay_00]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 1 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 1
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_02:
+    needs: [plan, prepare, replay_01]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 2 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 2
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_03:
+    needs: [plan, prepare, replay_02]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 3 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 3
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_04:
+    needs: [plan, prepare, replay_03]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 4 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 4
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_05:
+    needs: [plan, prepare, replay_04]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 5 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 5
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_06:
+    needs: [plan, prepare, replay_05]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 6 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 6
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_07:
+    needs: [plan, prepare, replay_06]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 7 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 7
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_08:
+    needs: [plan, prepare, replay_07]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 8 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 8
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_09:
+    needs: [plan, prepare, replay_08]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 9 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 9
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_10:
+    needs: [plan, prepare, replay_09]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 10 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 10
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_11:
+    needs: [plan, prepare, replay_10]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 11 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 11
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_12:
+    needs: [plan, prepare, replay_11]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 12 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 12
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_13:
+    needs: [plan, prepare, replay_12]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 13 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 13
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_14:
+    needs: [plan, prepare, replay_13]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 14 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 14
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_15:
+    needs: [plan, prepare, replay_14]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 15 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 15
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_16:
+    needs: [plan, prepare, replay_15]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 16 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 16
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_17:
+    needs: [plan, prepare, replay_16]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 17 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 17
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_18:
+    needs: [plan, prepare, replay_17]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 18 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 18
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_19:
+    needs: [plan, prepare, replay_18]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 19 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 19
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_20:
+    needs: [plan, prepare, replay_19]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 20 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 20
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_21:
+    needs: [plan, prepare, replay_20]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 21 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 21
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_22:
+    needs: [plan, prepare, replay_21]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 22 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 22
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_23:
+    needs: [plan, prepare, replay_22]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 23 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 23
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_24:
+    needs: [plan, prepare, replay_23]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 24 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 24
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_25:
+    needs: [plan, prepare, replay_24]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 25 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 25
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_26:
+    needs: [plan, prepare, replay_25]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 26 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 26
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_27:
+    needs: [plan, prepare, replay_26]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 27 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 27
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_28:
+    needs: [plan, prepare, replay_27]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 28 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 28
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_29:
+    needs: [plan, prepare, replay_28]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 29 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 29
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_30:
+    needs: [plan, prepare, replay_29]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 30 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 30
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_31:
+    needs: [plan, prepare, replay_30]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 31 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 31
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_32:
+    needs: [plan, prepare, replay_31]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 32 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 32
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_33:
+    needs: [plan, prepare, replay_32]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 33 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 33
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_34:
+    needs: [plan, prepare, replay_33]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 34 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 34
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_35:
+    needs: [plan, prepare, replay_34]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 35 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 35
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_36:
+    needs: [plan, prepare, replay_35]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 36 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 36
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_37:
+    needs: [plan, prepare, replay_36]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 37 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 37
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_38:
+    needs: [plan, prepare, replay_37]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 38 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 38
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_39:
+    needs: [plan, prepare, replay_38]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 39 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 39
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_40:
+    needs: [plan, prepare, replay_39]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 40 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 40
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_41:
+    needs: [plan, prepare, replay_40]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 41 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 41
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_42:
+    needs: [plan, prepare, replay_41]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 42 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 42
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_43:
+    needs: [plan, prepare, replay_42]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 43 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 43
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_44:
+    needs: [plan, prepare, replay_43]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 44 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 44
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_45:
+    needs: [plan, prepare, replay_44]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 45 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 45
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_46:
+    needs: [plan, prepare, replay_45]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 46 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 46
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+
+  replay_47:
+    needs: [plan, prepare, replay_46]
+    if: ${{ fromJSON(needs.plan.outputs.stages) > 47 }}
+    uses: ./.github/workflows/rebuild-replay-stage.yml
+    with:
+      stage: 47
+      stages: ${{ fromJSON(needs.plan.outputs.stages) }}
+    secrets:
+      FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
 
   merge:
-    name: 工作機 3｜讀取 HF 分片、重播、合併並驗證
-    needs: replay
+    name: 合併並驗證獨立 HF State
+    needs: [plan, prepare, replay_00, replay_01, replay_02, replay_03, replay_04, replay_05, replay_06, replay_07, replay_08, replay_09, replay_10, replay_11, replay_12, replay_13, replay_14, replay_15, replay_16, replay_17, replay_18, replay_19, replay_20, replay_21, replay_22, replay_23, replay_24, replay_25, replay_26, replay_27, replay_28, replay_29, replay_30, replay_31, replay_32, replay_33, replay_34, replay_35, replay_36, replay_37, replay_38, replay_39, replay_40, replay_41, replay_42, replay_43, replay_44, replay_45, replay_46, replay_47]
+    if: ${{ always() && needs.prepare.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -100,7 +609,6 @@ jobs:
         with:
           name: rebuild-state-plan
           path: .
-      - run: exec python frt/sql-serving/rebuild_state.py worker --worker 3
       - uses: ./.github/actions/download-encrypted-artifact
         with:
           pattern: rebuild-worker-*
