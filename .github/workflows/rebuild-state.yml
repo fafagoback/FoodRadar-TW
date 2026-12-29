@@ -56,8 +56,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      # Each worker restores the complete RAW batch before selecting its stores.
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         worker: [0, 1, 2, 3]
     steps:
