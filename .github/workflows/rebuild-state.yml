@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       target_bucket:
-        description: '全新的私有 HF Bucket ID（owner/name，不可為正式或封存 Bucket）'
-        required: true
+        description: '留空自動建立私有 Bucket；或提供全新 HF Bucket ID（owner/name）'
+        required: false
         type: string
       through_batch:
         description: '重建截止批次（台灣時間 YYYYMMDDHHMMSS，留空使用已發布 State 的截止批次）'

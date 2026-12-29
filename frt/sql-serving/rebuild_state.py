@@ -51,6 +51,12 @@ def owner(sid):
 
 def target_bucket(cfg):
     target = os.environ.get("REBUILD_BUCKET", "").strip()
+    if not target or target.lower() == "auto":
+        owner = hf_storage.live_bucket_id(cfg).split("/", 1)[0]
+        run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
+        if not run.isdecimal() or not attempt.isdecimal():
+            raise ValueError("Invalid rebuild run identity")
+        target = f"{owner}/frt-state-rebuild-{run}-{attempt}"
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", target):
         raise ValueError("Provide a new private HF Bucket ID (owner/name)")
     if target.lower() in {hf_storage.live_bucket_id(cfg).lower(),
