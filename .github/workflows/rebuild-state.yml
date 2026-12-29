@@ -1,6 +1,9 @@
 name: FRT｜獨立重建 HF State（不發布）
 run-name: "FRT｜獨立重建 HF State｜#${{ github.run_number }}"
 on:
+  push:
+    branches: ['run/rebuild-state-20261229-8719bce']
+    paths: ['.github/workflows/rebuild-state.yml']
   workflow_dispatch:
     inputs:
       target_bucket:
