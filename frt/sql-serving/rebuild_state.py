@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 from datetime import datetime
 import hashlib
 import json
@@ -15,12 +16,13 @@ import tempfile
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "src/fr_db")]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "src/fr_db"), str(ROOT / "scripts")]
 import zstandard as zstd
 from huggingface_hub import HfApi
 import hf_storage
 import hf_bucket_archive as archive
 import frt_crypto
+from artifact_vault import download_and_unpack
 from hf_index import digest, read_index as read_raw_index
 from raw_store_input import manifest_tasks, evidence_paths, decode_store_task
 from pipeline import raw_manifest_should_replay
@@ -100,7 +102,12 @@ def make_plan():
             "through": through, "target": target, "workers": WORKERS,
             "reference_batch": receipt.get("batch_id"), "run_id": os.environ["GITHUB_RUN_ID"],
             "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"], "source_commit": os.environ["GITHUB_SHA"]}
+    chunk_size = max(4, (len(selected) + 127) // 128)
+    plan["chunks"] = [selected[i:i + chunk_size] for i in range(0, len(selected), chunk_size)]
     dump(PLAN, plan)
+    if output_file := os.environ.get("GITHUB_OUTPUT"):
+        with open(output_file, "a", encoding="utf-8") as stream:
+            print("chunks=" + json.dumps(list(range(len(plan["chunks"])))), file=stream)
     print(f"RAW: {len(selected)} batches, {selected[0]} through {through}; production receipt only used as inventory")
 
 
@@ -174,12 +181,78 @@ def apply_one(sid, batch, doc, excluded, old_row, last_full):
                          prior_batches=[(previous, datetime.strptime(previous, "%Y%m%d%H%M%S").replace(tzinfo=TW).isoformat(), 0, 0, 0, 0)] if previous else ())
 
 
+def prepare_chunk(chunk):
+    plan = read(PLAN)
+    if chunk not in range(len(plan["chunks"])):
+        raise ValueError("Wrong RAW chunk")
+    cfg = hf_storage.load_storage_config()
+    api = HfApi(token=os.environ["HF_TOKEN"])
+    outputs = {}
+    for worker in range(WORKERS):
+        outputs[worker] = Path(f"rebuild-raw-{worker}")
+        outputs[worker].mkdir()
+        dump(outputs[worker] / "identity.json",
+             {"plan_sha256": digest(PLAN), "chunk": chunk, "worker": worker})
+
+    for batch in plan["chunks"][chunk]:
+        print(f"chunk={chunk} batch={batch} restoring RAW", flush=True)
+        with tempfile.TemporaryDirectory(prefix="state-restore-") as td:
+            directory = Path(td)
+            manifest, tasks = restore_batch(api, cfg, plan, batch, directory)
+            summary = {"manifest_sha256": digest(directory / FILES[0])}
+            if tasks is None:
+                if batch in plan["expected"] or batch == plan["through"]:
+                    raise ValueError("Published/target batch is not replayable")
+                for output in outputs.values():
+                    dump(output / f"{batch}.json", {**summary, "skipped": True})
+                continue
+
+            summary.update(scoped=bool(manifest.get("crawl_scope")), global_roster=len(tasks),
+                           discovery_started_at=manifest.get("discovery_started_at"))
+            partitions = {worker: {} for worker in outputs}
+            with ExitStack() as stack:
+                source = stack.enter_context((directory / FILES[2]).open("rb"))
+                packs = {worker: stack.enter_context((output / f"{batch}.zst").open("wb"))
+                         for worker, output in outputs.items()}
+                for sid, task in tasks.items():
+                    worker = owner(sid)
+                    pack = packs[worker]
+                    offsets = {}
+                    for name, frame in task["responses"].items():
+                        offset, size, inner_offset, inner_size, sha = frame
+                        key = (offset, size)
+                        if key not in offsets:
+                            source.seek(offset)
+                            compressed = source.read(size)
+                            if len(compressed) != size:
+                                raise ValueError("Truncated RAW frame")
+                            offsets[key] = pack.tell()
+                            pack.write(compressed)
+                        task["responses"][name] = [offsets[key], size, inner_offset, inner_size, sha]
+                    partitions[worker][sid] = task
+            for worker, output in outputs.items():
+                dump(output / f"{batch}.json", {**summary, "tasks": partitions[worker]})
+            print(f"chunk={chunk} batch={batch} partitioned {len(tasks)} stores", flush=True)
+
+
+def worker_batches(plan, worker):
+    plan_sha = digest(PLAN)
+    for chunk, batches in enumerate(plan["chunks"]):
+        with tempfile.TemporaryDirectory(prefix="state-replay-") as td:
+            directory = Path(td)
+            print(f"worker={worker} downloading RAW chunk {chunk + 1}/{len(plan['chunks'])}", flush=True)
+            download_and_unpack(plan["run_id"], f"rebuild-raw-{chunk}-{worker}", directory, timeout=900)
+            if read(directory / "identity.json") != {"plan_sha256": plan_sha, "chunk": chunk, "worker": worker}:
+                raise ValueError("Wrong RAW shard provenance")
+            for batch in batches:
+                yield batch, read(directory / f"{batch}.json"), directory / f"{batch}.zst"
+
+
 def work(worker):
     plan = read(PLAN)
     cfg = hf_storage.load_storage_config()
     if worker not in range(WORKERS) or target_bucket(cfg) != plan["target"]:
         raise ValueError("Wrong rebuild worker or target")
-    api = HfApi(token=os.environ["HF_TOKEN"])
     output = Path(f"rebuild-worker-{worker}")
     output.mkdir(exist_ok=False)
     db = sqlite3.connect(output / "working.sqlite")
@@ -187,59 +260,51 @@ def work(worker):
     last_full = None
     summaries = {}
     compressor = zstd.ZstdCompressor(level=9)
-    for number, batch in enumerate(plan["batches"], 1):
-        print(f"worker={worker} batch={batch} starting {number}/{len(plan['batches'])}", flush=True)
-        with tempfile.TemporaryDirectory(prefix="state-replay-") as td:
-            path = Path(td)
-            manifest, tasks = restore_batch(api, cfg, plan, batch, path)
-            manifest_sha = digest(path / "manifest.json")
-            if tasks is None:
-                if batch in plan["expected"] or batch == plan["through"]:
-                    raise ValueError("Published/target batch is not replayable")
-                summaries[batch] = {"manifest_sha256": manifest_sha, "skipped": True}
-                continue
-            scoped = bool(manifest.get("crawl_scope"))
-            global_roster = len(tasks)
-            owned = {sid: task for sid, task in tasks.items() if owner(sid) == worker}
-            del tasks
-            print(f"worker={worker} batch={batch} replaying {len(owned)} of {global_roster} stores", flush=True)
-            ids = set(owned)
-            if not scoped:
-                ids.update(sid for sid, in db.execute("SELECT sid FROM shops"))
-            counts = Counter()
-            with (path / FILES[2]).open("rb") as pack:
-                def ranges(offset, size):
-                    pack.seek(offset)
-                    return pack.read(size)
-                for sid in sorted(ids):
-                    task = owned.get(sid)
-                    doc, excluded = (decode_store_task(task, ranges) if task else (None, False))
-                    if task is not None:
-                        if doc is None and not excluded:
-                            raise ValueError("RAW store is neither observed nor quarantined")
-                        counts.update({"_task": 1, "_observed": int(doc is not None), "_excluded": int(excluded),
-                                       "_valid": int(bool(doc and price_observation_valid(doc,batch))),
-                                       "_menu": int(bool(doc and menu_catalog_valid(doc,batch))),
-                                       "_banner": int(bool(doc and str(doc.get("closedMessage") or "").strip()))})
-                    if scoped and excluded:
-                        continue
-                    old_row = db.execute("SELECT last_batch,sha,frame FROM shops WHERE sid=?", (sid,)).fetchone()
-                    result = apply_one(sid, batch, doc, excluded, old_row, last_full)
-                    counts.update(result["counts"][batch])
-                    shop = result["shop"]
-                    if shop is not None:
-                        raw, frame = encode_shop(sid, shop, compressor)
-                        db.execute("INSERT OR REPLACE INTO shops VALUES (?,?,?,?)",
-                                   (sid, batch, hashlib.sha256(raw).hexdigest(), frame))
-                    elif old_row is not None:
-                        db.execute("DELETE FROM shops WHERE sid=?", (sid,))
-            db.commit()
-            if not scoped:
-                last_full = batch
-            summaries[batch] = {"manifest_sha256": manifest_sha, "scoped": scoped,
-                                "roster": len(owned), "global_roster": global_roster, "counts": dict(counts),
-                                "discovery_started_at": manifest.get("discovery_started_at")}
-            print(f"worker={worker} batch={batch} observed={counts['_observed']} excluded={counts['_excluded']}", flush=True)
+    for batch, summary, pack_path in worker_batches(plan, worker):
+        if summary.get("skipped"):
+            summaries[batch] = summary
+            continue
+        owned = summary.pop("tasks")
+        if any(owner(sid) != worker for sid in owned):
+            raise ValueError("RAW shard contains a store assigned to another worker")
+        scoped = summary["scoped"]
+        print(f"worker={worker} batch={batch} replaying {len(owned)} of {summary['global_roster']} stores",
+              flush=True)
+        ids = set(owned)
+        if not scoped:
+            ids.update(sid for sid, in db.execute("SELECT sid FROM shops"))
+        counts = Counter()
+        with pack_path.open("rb") as pack:
+            def ranges(offset, size):
+                pack.seek(offset)
+                return pack.read(size)
+            for sid in sorted(ids):
+                task = owned.get(sid)
+                doc, excluded = (decode_store_task(task, ranges) if task else (None, False))
+                if task is not None:
+                    if doc is None and not excluded:
+                        raise ValueError("RAW store is neither observed nor quarantined")
+                    counts.update({"_task": 1, "_observed": int(doc is not None), "_excluded": int(excluded),
+                                   "_valid": int(bool(doc and price_observation_valid(doc,batch))),
+                                   "_menu": int(bool(doc and menu_catalog_valid(doc,batch))),
+                                   "_banner": int(bool(doc and str(doc.get("closedMessage") or "").strip()))})
+                if scoped and excluded:
+                    continue
+                old_row = db.execute("SELECT last_batch,sha,frame FROM shops WHERE sid=?", (sid,)).fetchone()
+                result = apply_one(sid, batch, doc, excluded, old_row, last_full)
+                counts.update(result["counts"][batch])
+                shop = result["shop"]
+                if shop is not None:
+                    raw, frame = encode_shop(sid, shop, compressor)
+                    db.execute("INSERT OR REPLACE INTO shops VALUES (?,?,?,?)",
+                               (sid, batch, hashlib.sha256(raw).hexdigest(), frame))
+                elif old_row is not None:
+                    db.execute("DELETE FROM shops WHERE sid=?", (sid,))
+        db.commit()
+        if not scoped:
+            last_full = batch
+        summaries[batch] = {**summary, "roster": len(owned), "counts": dict(counts)}
+        print(f"worker={worker} batch={batch} observed={counts['_observed']} excluded={counts['_excluded']}", flush=True)
     pack_path = output / "stores.pack.zst"
     index = {}
     stats = Counter()
@@ -387,11 +452,14 @@ def merge():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["plan", "worker", "merge"])
+    parser.add_argument("action", choices=["plan", "prepare", "worker", "merge"])
     parser.add_argument("--worker", type=int)
+    parser.add_argument("--chunk", type=int)
     args = parser.parse_args()
     if args.action == "plan":
         make_plan()
+    elif args.action == "prepare":
+        prepare_chunk(args.chunk)
     elif args.action == "worker":
         work(args.worker)
     else:
