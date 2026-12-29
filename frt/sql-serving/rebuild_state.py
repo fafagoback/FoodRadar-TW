@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -11,6 +11,9 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import shutil
+import subprocess
+import time
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -22,7 +25,8 @@ from huggingface_hub import HfApi
 import hf_storage
 import hf_bucket_archive as archive
 import frt_crypto
-from artifact_vault import download_and_unpack
+from artifact_vault import download_and_unpack, pack_paths
+import rebuild_archive_input as archive_input
 from hf_index import digest, read_index as read_raw_index
 from raw_store_input import manifest_tasks, evidence_paths, decode_store_task
 from pipeline import raw_manifest_should_replay
@@ -34,8 +38,6 @@ from price_observation import price_observation_valid, menu_catalog_valid
 from release_policy import require_failure_budget
 
 WORKERS = 4
-REPLAY_CHUNKS_PER_JOB = 4
-MAX_REPLAY_STAGES = 48
 BATCH = re.compile(r"\d{14}")
 FILES = ("manifest.json", "capture.index.json.zst", "capture.frames.zst")
 PLAN = Path("rebuild-plan.json")
@@ -105,17 +107,9 @@ def make_plan():
             "through": through, "target": target, "workers": WORKERS,
             "reference_batch": receipt.get("batch_id"), "run_id": os.environ["GITHUB_RUN_ID"],
             "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"], "source_commit": os.environ["GITHUB_SHA"]}
-    # Each producer job restores exactly one batch. Serial matrix scheduling keeps
-    # the HF download concurrency at one while avoiding a single six-hour job.
     plan["chunks"] = [[batch] for batch in selected]
-    stages = replay_stage_count(plan)
-    if stages > MAX_REPLAY_STAGES:
-        raise ValueError("Replay exceeds supported stage count; specify a smaller date range")
+    plan["groups"] = archive_input.source_groups(selected, ledger)
     dump(PLAN, plan)
-    if os.environ.get("GITHUB_OUTPUT"):
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            print("chunks=" + json.dumps(list(range(len(plan["chunks"]))), separators=(",", ":")), file=output)
-            print(f"stages={stages}", file=output)
     print(f"RAW: {len(selected)} batches, {selected[0]} through {through}; production receipt only used as inventory")
 
 
@@ -247,19 +241,12 @@ def prepare_chunk(chunk, root=Path(".")):
             print(f"chunk={chunk} batch={batch} partitioned {len(tasks)} stores", flush=True)
 
 
-def replay_stage_count(plan):
-    return (len(plan["chunks"]) + REPLAY_CHUNKS_PER_JOB - 1) // REPLAY_CHUNKS_PER_JOB
-
-
-def stage_chunks(plan, stage):
-    if stage not in range(replay_stage_count(plan)):
-        raise ValueError("Wrong replay stage")
-    start = stage * REPLAY_CHUNKS_PER_JOB
-    return range(start, min(start + REPLAY_CHUNKS_PER_JOB, len(plan["chunks"])))
-
-
 def raw_artifact_name(chunk, worker):
-    return f"rebuild-raw-{chunk}-{worker}"
+    return f"rebuild-raw-{read(PLAN)['run_attempt']}-{chunk}-{worker}"
+
+
+def group_artifact_name(group, worker, part="tasks"):
+    return f"rebuild-group-{read(PLAN)['run_attempt']}-{group}-{worker}-{part}"
 
 
 def shard_batches(plan, worker, chunk, directory):
@@ -269,45 +256,160 @@ def shard_batches(plan, worker, chunk, directory):
         yield batch, read(directory / f"{batch}.json"), directory / f"{batch}.zst"
 
 
-def worker_batches(plan, worker, stage):
-    # Only the producer contacts HF RAW. Download/decrypt one assigned artifact
-    # at a time to keep disk usage bounded even for months of history.
-    for chunk in stage_chunks(plan, stage):
+def send_artifact(name, folder):
+    # The official @actions/artifact client runs in the same JS Action / Job.
+    # Wait until upload is acknowledged before removing any local evidence.
+    upload_root = Path(os.environ["FRT_ARTIFACT_UPLOAD_ROOT"])
+    with tempfile.TemporaryDirectory(prefix="frt-upload-", dir=upload_root) as tmp:
+        payload = pack_paths([str(folder)], Path(tmp))
+        print("FRT_ARTIFACT_READY " + json.dumps({"name": name, "path": str(payload)}), flush=True)
+        if sys.stdin.readline().strip() != "OK":
+            raise RuntimeError("Artifact upload was not acknowledged")
+
+
+def group_identity(plan, group, worker, parts, bundles):
+    return {"plan_sha256": digest(PLAN), "group": group, "worker": worker, "parts": parts, "bundles": bundles}
+
+
+def group_batches(plan, group_no, worker, folder, local_raw=None):
+    group = plan["groups"][group_no]
+    chunks = {b: i for i, (b,) in enumerate(plan["chunks"])}
+    if group["archives"]:
+        meta = read(folder / "identity.json")
+        parts = meta["parts"]
+        bundles = meta["bundles"]
+        if meta != group_identity(plan, group_no, worker, parts, bundles) or len(parts) != len(set(parts)):
+            raise ValueError("Invalid archive group provenance")
+        if not all(re.fullmatch(r"\d+-\d+", part) for part in parts):
+            raise ValueError("Invalid archive part identity")
+        if local_raw is None:
+            if bundles != [f"bundle-{i}" for i in range(len(bundles))] or bool(parts) != bool(bundles):
+                raise ValueError("Invalid archive bundle inventory")
+            for bundle in bundles:
+                download_and_unpack(plan["run_id"], group_artifact_name(group_no, worker, bundle),
+                                    folder / "parts", timeout=1800)
+        pack, maps = archive_input.load_group(folder, parts)
+    for batch in group["batches"]:
+        if batch in group["raw"]:
+            chunk = chunks[batch]
+            if local_raw is not None:
+                yield from shard_batches(plan, worker, chunk, local_raw / str(chunk) / f"rebuild-raw-{worker}")
+            else:
+                with tempfile.TemporaryDirectory(prefix="state-raw-") as td:
+                    directory = Path(td)
+                    download_and_unpack(plan["run_id"], raw_artifact_name(chunk, worker), directory, timeout=1800)
+                    yield from shard_batches(plan, worker, chunk, directory)
+        else:
+            yield batch, archive_input.archive_batch(folder, batch, maps), pack
+    if group["archives"] and maps:
+        raise ValueError("Unexpected archive batches remained after replay")
+
+
+def producer_batches(plan):
+    cfg = hf_storage.load_storage_config()
+    api = HfApi(token=os.environ["HF_TOKEN"])
+    bucket = hf_storage.archive_bucket_id(cfg)
+    chunks = {b: i for i, (b,) in enumerate(plan["chunks"])}
+    for number, group in enumerate(plan["groups"]):
+        with tempfile.TemporaryDirectory(prefix="state-prepare-") as td:
+            root = Path(td)
+            folders = {w: root / f"worker-{w}" for w in range(WORKERS)}
+            for folder in folders.values():
+                folder.mkdir()
+            parts = {w: [] for w in folders}
+            bundles = {w: [] for w in folders}
+            pending = {w: [] for w in folders}
+            pending_bytes = {w: 0 for w in folders}
+
+            def flush(w):
+                if not pending[w]:
+                    return
+                name = f"bundle-{len(bundles[w])}"
+                directory = folders[w] / "parts"
+                send_artifact(group_artifact_name(number, w, name), directory)
+                shutil.rmtree(directory)
+                bundles[w].append(name)
+                pending[w].clear()
+                pending_bytes[w] = 0
+
+            def deliver(g, w, part, folder):
+                if w != 0:
+                    pending[w].append(part)
+                    pending_bytes[w] += sum(p.stat().st_size for p in folder.iterdir() if p.is_file())
+                    # Bounded disk use and less than one artifact per archive shard.
+                    if len(pending[w]) >= 8 or pending_bytes[w] >= 1536 * 1024 * 1024:
+                        flush(w)
+
+            for i, source in enumerate(group["archives"]):
+                source_root = root / f"archive-{i}"
+                source_root.mkdir()
+                received = archive_input.route_archive(api, bucket, source, source_root, folders,
+                                                      owner, plan, number, i, deliver)
+                for w in folders:
+                    parts[w].extend(received[w])
+                shutil.rmtree(source_root)
+            if group["archives"]:
+                for w, folder in folders.items():
+                    if w != 0:
+                        flush(w)
+                    dump(folder / "identity.json", group_identity(plan, number, w, parts[w], bundles[w]))
+                    if w != 0:
+                        send_artifact(group_artifact_name(number, w), folder)
+                        shutil.rmtree(folder)
+            raw_root = root / "raw"
+            raw_root.mkdir()
+            for batch in group["raw"]:
+                chunk = chunks[batch]
+                directory = raw_root / str(chunk)
+                directory.mkdir()
+                prepare_chunk(chunk, directory)
+                for w in range(1, WORKERS):
+                    folder = directory / f"rebuild-raw-{w}"
+                    send_artifact(raw_artifact_name(chunk, w), folder)
+                    shutil.rmtree(folder)
+            yield from group_batches(plan, number, 0, folders[0], local_raw=raw_root)
+
+
+def worker_batches(plan, worker):
+    # The only remote reads here are GitHub artifacts for this worker.
+    for number, group in enumerate(plan["groups"]):
         with tempfile.TemporaryDirectory(prefix="state-replay-") as td:
             directory = Path(td)
-            print(f"worker={worker} downloading RAW Artifact {chunk + 1}/{len(plan['chunks'])}", flush=True)
-            download_and_unpack(plan["run_id"], raw_artifact_name(chunk, worker), directory, timeout=900)
-            yield from shard_batches(plan, worker, chunk, directory)
+            print(f"worker={worker} downloading assigned group {number + 1}/{len(plan['groups'])}", flush=True)
+            if group["archives"]:
+                download_and_unpack(plan["run_id"], group_artifact_name(number, worker), directory, timeout=1800)
+            yield from group_batches(plan, number, worker, directory)
 
 
-def work(worker, stage=0):
+@contextmanager
+def evidence_ranges(source):
+    if isinstance(source, archive_input.VirtualPack):
+        with source.ranges() as ranges:
+            yield ranges
+    else:
+        with source.open("rb") as pack:
+            def ranges(offset, size):
+                pack.seek(offset)
+                return pack.read(size)
+            yield ranges
+
+
+def work(worker, *, producer=False):
     plan = read(PLAN)
     if worker not in range(WORKERS) or plan["run_id"] != os.environ["GITHUB_RUN_ID"]:
         raise ValueError("Wrong rebuild worker or run")
     output = Path(f"rebuild-worker-{worker}")
-    chunks = stage_chunks(plan, stage)
-    checkpoint = output / "checkpoint.json"
+    if producer != (worker == 0):
+        raise ValueError("Only worker 0 may produce RAW artifacts")
+    output.mkdir(exist_ok=False)
     database = output / "working.sqlite"
-    if stage == 0:
-        output.mkdir(exist_ok=False)
-        db = sqlite3.connect(database)
-        db.execute("CREATE TABLE shops (sid TEXT PRIMARY KEY, last_batch TEXT, sha TEXT, frame BLOB)")
-        last_full = None
-        summaries = {}
-    else:
-        state = read(checkpoint)
-        if (state["worker"] != worker or state["stage"] != stage - 1
-                or state["plan_sha256"] != digest(PLAN)
-                or state["database_sha256"] != digest(database)):
-            raise ValueError("Wrong replay checkpoint provenance or checksum")
-        expected = {batch for chunk in range(chunks.start) for batch in plan["chunks"][chunk]}
-        if set(state["batches"]) != expected:
-            raise ValueError("Replay checkpoint batch coverage mismatch")
-        last_full = state["last_full"]
-        summaries = state["batches"]
-        db = sqlite3.connect(database)
-    compressor = zstd.ZstdCompressor(level=9)
-    batches = worker_batches(plan, worker, stage)
+    db = sqlite3.connect(database)
+    db.execute("CREATE TABLE shops (sid TEXT PRIMARY KEY, last_batch TEXT, sha TEXT, frame BLOB)")
+    last_full = None
+    summaries = {}
+    # Intermediate frames are not published; final frames retain the original level 9.
+    compressor = zstd.ZstdCompressor(level=1)
+    batches = producer_batches(plan) if producer else worker_batches(plan, worker)
     for batch, summary, pack_path in batches:
         if summary.get("skipped"):
             summaries[batch] = summary
@@ -322,10 +424,7 @@ def work(worker, stage=0):
         if not scoped:
             ids.update(sid for sid, in db.execute("SELECT sid FROM shops"))
         counts = Counter()
-        with pack_path.open("rb") as pack:
-            def ranges(offset, size):
-                pack.seek(offset)
-                return pack.read(size)
+        with evidence_ranges(pack_path) as ranges:
             for sid in sorted(ids):
                 task = owned.get(sid)
                 doc, excluded = (decode_store_task(task, ranges) if task else (None, False))
@@ -353,14 +452,9 @@ def work(worker, stage=0):
             last_full = batch
         summaries[batch] = {**summary, "roster": len(owned), "counts": dict(counts)}
         print(f"worker={worker} batch={batch} observed={counts['_observed']} excluded={counts['_excluded']}", flush=True)
-    if stage + 1 < replay_stage_count(plan):
-        db.close()
-        dump(checkpoint, {"worker": worker, "stage": stage, "plan_sha256": digest(PLAN),
-                          "database_sha256": digest(database), "last_full": last_full,
-                          "batches": summaries})
-        print(f"worker={worker} checkpoint stage={stage} batches={len(summaries)}", flush=True)
-        return
-    checkpoint.unlink(missing_ok=True)
+    if list(summaries) != plan["batches"]:
+        raise ValueError("Incomplete or out-of-order worker replay")
+    compressor = zstd.ZstdCompressor(level=9)
     pack_path = output / "stores.pack.zst"
     index = {}
     stats = Counter()
@@ -506,19 +600,48 @@ def merge():
     print(f"Isolated State rebuilt: {stats}; no production State or website changed")
 
 
+def wait_for_workers():
+    plan = read(PLAN)
+    run_id = plan["run_id"]
+    repo = os.environ["GITHUB_REPOSITORY"]
+    pending = {1, 2}
+    deadline = time.monotonic() + 90 * 60
+    while pending:
+        for worker in sorted(pending):
+            name = f"rebuild-worker-{worker}"
+            result = subprocess.run(["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts?name={name}"],
+                                    check=True, capture_output=True, text=True, timeout=60)
+            artifacts = json.loads(result.stdout)["artifacts"]
+            if any(a["name"] == name and not a["expired"] for a in artifacts):
+                download_and_unpack(run_id, name, Path(name), timeout=1800)
+                pending.remove(worker)
+        if pending:
+            job_result = subprocess.run(["gh", "api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"],
+                                        check=True, capture_output=True, text=True, timeout=60)
+            jobs = json.loads(job_result.stdout)["jobs"]
+            for worker in pending:
+                if any(j["name"].startswith(f"工作機 {worker}｜") and j["status"] == "completed"
+                       and j["conclusion"] != "success" for j in jobs):
+                    raise RuntimeError(f"Replay worker {worker} failed")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Workers did not upload final artifacts: {sorted(pending)}")
+            print(f"Waiting for final State artifacts: {sorted(pending)}", flush=True)
+            time.sleep(30)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["plan", "prepare", "worker", "merge"])
+    parser.add_argument("action", choices=["plan", "produce", "worker", "merge", "wait-for-workers"])
     parser.add_argument("--worker", type=int)
-    parser.add_argument("--chunk", type=int)
-    parser.add_argument("--stage", type=int, default=0)
     args = parser.parse_args()
     if args.action == "plan":
         make_plan()
-    elif args.action == "prepare":
-        prepare_chunk(args.chunk)
+    elif args.action == "produce":
+        work(0, producer=True)
     elif args.action == "worker":
-        work(args.worker, stage=args.stage)
+        work(args.worker)
+    elif args.action == "wait-for-workers":
+        wait_for_workers()
     else:
         merge()
 

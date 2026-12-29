@@ -3,7 +3,6 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 import sys
-import shutil
 from collections import Counter
 
 import pytest
@@ -54,8 +53,9 @@ def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tm
     batches = [time.strftime("%Y%m%d%H%M%S") for time in times]
     missing = batches[5]
     chunks = [[batch] for batch in batches]
+    groups = [{"batches": [batch], "archives": [], "raw": [batch]} for batch in batches]
     rebuild.dump(rebuild.PLAN, {
-        "batches": batches, "chunks": chunks, "expected": batches, "through": batches[-1],
+        "batches": batches, "chunks": chunks, "groups": groups, "expected": batches, "through": batches[-1],
         "run_id": "123", "run_attempt": "1", "target": "test/rebuild",
     })
 
@@ -101,14 +101,10 @@ def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tm
     monkeypatch.setattr(rebuild, "decode_store_task", decode)
 
     artifacts = tmp_path / "artifacts"
-    for chunk in range(len(chunks)):
-        root = tmp_path / "prepare"
-        root.mkdir()
-        rebuild.prepare_chunk(chunk, root)
-        for worker in range(rebuild.WORKERS):
-            name = rebuild.raw_artifact_name(chunk, worker)
-            pack_paths([str(root / f"rebuild-raw-{worker}")], artifacts / name)
-        shutil.rmtree(root)
+    def upload(name, folder):
+        pack_paths([str(folder)], artifacts / name)
+    monkeypatch.setattr(rebuild, "send_artifact", upload)
+    rebuild.work(0, producer=True)
     assert restored == batches
     assert not buckets  # No HF staging writes/readbacks, even by producer.
 
@@ -120,13 +116,8 @@ def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tm
     monkeypatch.setattr(rebuild, "download_and_unpack", download)
 
     for worker, sid in stores.items():
-        output = Path(f"rebuild-worker-{worker}")
-        for stage in range(rebuild.replay_stage_count(rebuild.read(rebuild.PLAN))):
-            rebuild.work(worker, stage)
-            if (output / "checkpoint.json").exists():
-                bundle = pack_paths([str(output)], artifacts / f"checkpoint-{stage}-{worker}")
-                shutil.rmtree(output)
-                unpack_bundle(bundle, output)
+        if worker:
+            rebuild.work(worker)
         output = Path(f"rebuild-worker-{worker}")
         index = rebuild.read_index((output / "stores.index.json.zst").read_bytes())
         assert set(index) == {sid}
@@ -137,7 +128,7 @@ def test_rebuild_routes_each_batch_once_and_preserves_same_price_observations(tm
         assert {quote[4] for quote in shop[2]} == {10000}
 
     assert Counter(downloads) == Counter(rebuild.raw_artifact_name(chunk, worker)
-                                         for chunk in range(len(chunks)) for worker in range(rebuild.WORKERS))
+                                         for chunk in range(len(chunks)) for worker in range(1, rebuild.WORKERS))
     rebuild.merge()
     assert list(buckets) == ["test/rebuild"]
     receipt = rebuild.read(Path("rebuild-result/receipt.json"))
@@ -181,3 +172,126 @@ def test_restore_resolves_verified_paths_across_index_groups(tmp_path, monkeypat
     index["stores"][a]["catalog/shared.body"] = frames["catalog/shared.body"]
     with pytest.raises(ValueError, match="Invalid restored RAW member"):
         rebuild.restore_batch(None, {}, plan, batch, tmp_path)
+
+
+def test_compact_archive_routes_shared_bodies_once(tmp_path, monkeypatch):
+    import json
+    import struct
+    from rebuild_archive_input import source_groups, route_archive, load_group, archive_batch
+
+    b1, b2, b3 = ["20261126072649", "20261126182649", "20261127072649"]
+    ledger = {"archives": {"a": {"prefix": "archives/a/", "verified": True,
+                                 "manifest_sha256": "top", "batches": [b1, b3]}}}
+    groups = source_groups([b1, b2, b3], ledger)
+    assert len(groups) == 1 and groups[0]["raw"] == [b2]
+    source = groups[0]["archives"][0]
+    bodies = [b"shared archived menu", b"second page"]
+    hashes = [sha256(body).hexdigest() for body in bodies]
+    responses = {"catalog/shared.body": hashes[0], "catalog/second.body": hashes[1]}
+    manifest = {"format": "foodradar-immutable-http-body-v2", "responses": responses}
+    mock = rebuild.archive_input
+    monkeypatch.setattr(mock, "raw_manifest_should_replay", lambda *a: True)
+    def tasks(m):
+        return {"s0": {"captures": [{"catalog_responses": [{"path": "catalog/shared.body"}]}]},
+                "s1": {"captures": [{"catalog_responses": [{"path": p} for p in responses]}]}}, set(responses)
+    monkeypatch.setattr(mock, "manifest_tasks", tasks)
+    monkeypatch.setattr(mock, "archive_manifests", lambda *a: iter(
+        (b, {**manifest, "batch_id": b}, "manifest-" + b) for b in [b1, b3]))
+    top = {"shards": [{"shard_id": 0, "meta_filename": "meta", "meta_sha256": "m",
+                       "pack_filename": "pack", "pack_sha256": "p"}]}
+    monkeypatch.setattr(mock.archive, "_load_remote_archive_manifest", lambda *a: top)
+    meta = {"shard_id": 0, "batch_mappings": {b1: responses, b3: responses},
+            "unique_bodies": [[h, len(body)] for h, body in zip(hashes, bodies)]}
+    encoded = zstandard.ZstdCompressor().compress(b"".join(struct.pack("<I", len(b)) + b for b in bodies))
+    downloads = []
+    def download(api, bucket, remote, dest, checksum):
+        downloads.append(remote)
+        dest.write_bytes(zstandard.ZstdCompressor().compress(json.dumps(meta).encode()) if remote.endswith("meta") else encoded)
+        return dest
+    monkeypatch.setattr(mock.archive, "_download_verified_bucket_file", download)
+    folders = {w: tmp_path / str(w) for w in range(4)}
+    for d in folders.values():
+        d.mkdir()
+    root = tmp_path / "archive"
+    root.mkdir()
+    deliveries = []
+    parts = route_archive(None, "archive", source, root, folders, lambda sid: int(sid[1:]),
+                          {"expected": [b1, b3], "through": b3}, 0, 0,
+                          lambda g, w, part, folder: deliveries.append((w, part)))
+    assert downloads == ["archives/a/meta", "archives/a/pack"]
+    assert deliveries == [(0, "0-0"), (1, "0-0")]
+    for worker in range(2):
+        pack, maps = load_group(folders[worker], parts[worker])
+        assert maps[b1]["catalog/shared.body"] == maps[b3]["catalog/shared.body"]
+        with pack.ranges() as ranges:
+            for batch in [b1, b3]:
+                summary = archive_batch(folders[worker], batch, maps)
+                task = summary["tasks"][f"s{worker}"]
+                for name, frame in task["responses"].items():
+                    assert sha256(zstandard.ZstdDecompressor().decompress(ranges(*frame[:2]))).hexdigest() == responses[name]
+        assert not maps
+
+
+def test_group_artifact_uploads_and_worker_downloads(tmp_path, monkeypatch):
+    """The producer retains its own part, remote workers receive only theirs."""
+    import json
+    from rebuild_archive_input import write_json_zst
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HF_TOKEN", "test")
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("FRT_DATA_KEY", "local-test-key-not-for-production")
+    monkeypatch.setattr(rebuild.hf_storage, "load_storage_config", dict)
+    monkeypatch.setattr(rebuild.hf_storage, "archive_bucket_id", lambda cfg: "test/archive")
+    monkeypatch.setattr(rebuild, "HfApi", lambda **kwargs: object())
+    batch = "20261126072649"
+    plan = {"run_id": "123", "run_attempt": "1", "batches": [batch], "chunks": [[batch]],
+            "groups": [{"batches": [batch], "archives": [{"batches": [batch]}], "raw": []}]}
+    rebuild.dump(rebuild.PLAN, plan)
+    artifacts = tmp_path / "artifacts"
+    uploaded = []
+    downloaded = []
+    content = b"verified body"
+    frame = zstandard.ZstdCompressor().compress(content)
+
+    def route(api, bucket, source, root, folders, owner, plan, number, source_number, deliver):
+        parts = {}
+        for worker, folder in folders.items():
+            parts[worker] = []
+            write_json_zst(folder / f"{batch}.json.zst", {"tasks": {str(worker): {"responses": ["path"]}}})
+            for part in ["0-0", "0-1"]:
+                directory = folder / "parts" / part
+                directory.mkdir(parents=True)
+                (directory / "frames.zst").write_bytes(frame)
+                # Different response path for each part, same bytes; offsets must differ.
+                name = "path" if part == "0-0" else "other"
+                write_json_zst(directory / "index.json.zst", {batch: {name: [0, len(frame), 0, len(content), sha256(content).hexdigest()]}})
+                parts[worker].append(part)
+                deliver(number, worker, part, directory)
+        return parts
+
+    def upload(name, folder):
+        uploaded.append(name)
+        pack_paths([str(folder)], artifacts / name)
+    def download(run, name, directory, **kwargs):
+        downloaded.append(name)
+        unpack_bundle(artifacts / name, directory)
+    monkeypatch.setattr(rebuild.archive_input, "route_archive", route)
+    monkeypatch.setattr(rebuild, "send_artifact", upload)
+    monkeypatch.setattr(rebuild, "download_and_unpack", download)
+
+    def verify(batches, worker):
+        seen = []
+        for received, summary, pack in batches:
+            seen.append(received)
+            frames = summary["tasks"][str(worker)]["responses"]
+            with rebuild.evidence_ranges(pack) as ranges:
+                assert zstandard.ZstdDecompressor().decompress(ranges(*frames["path"][:2])) == content
+        assert seen == [batch]
+
+    verify(rebuild.producer_batches(plan), 0)
+    assert not downloaded
+    for worker in [1, 2, 3]:
+        before = len(downloaded)
+        verify(rebuild.worker_batches(plan, worker), worker)
+        assert downloaded[before:] == [rebuild.group_artifact_name(0, worker), rebuild.group_artifact_name(0, worker, "bundle-0")]
+    assert Counter(uploaded) == Counter(downloaded)
