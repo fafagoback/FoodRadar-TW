@@ -1,0 +1,17 @@
+name: One-time FRT evening dispatch
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/manual-evening-dispatch-20261230.yml']
+permissions:
+  contents: read
+  actions: write
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    if: github.event.head_commit.message == 'Trigger FRT evening crawl once'
+    steps:
+      - name: Dispatch official evening crawl
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl -f slot=evening
