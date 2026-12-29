@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       target_bucket:
-        description: '留空自動建立私有 Bucket；或提供全新 HF Bucket ID（owner/name）'
+        description: '留空自動命名公開 Bucket；或指定全新公開 HF Bucket ID（owner/name）'
         required: false
         type: string
       through_batch:

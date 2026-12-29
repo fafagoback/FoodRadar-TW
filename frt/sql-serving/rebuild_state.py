@@ -58,7 +58,7 @@ def target_bucket(cfg):
             raise ValueError("Invalid rebuild run identity")
         target = f"{owner}/frt-state-rebuild-{run}-{attempt}"
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", target):
-        raise ValueError("Provide a new private HF Bucket ID (owner/name)")
+        raise ValueError("Provide a new public HF Bucket ID (owner/name)")
     if target.lower() in {hf_storage.live_bucket_id(cfg).lower(),
                           hf_storage.archive_bucket_id(cfg).lower()}:
         raise ValueError("Refusing to write to the production or archive Bucket")
@@ -355,8 +355,8 @@ def merge():
     dump(report_path, {"plan": plan, "stats": dict(stats), "skipped_unreplayable": skipped,
                        "workers": reports})
     api = HfApi(token=os.environ["HF_TOKEN"])
-    # New private Bucket only; an existing Bucket is intentionally rejected.
-    api.create_bucket(target, private=True, exist_ok=False)
+    # Require a new Bucket to keep each rebuild isolated.
+    api.create_bucket(target, private=False, exist_ok=False)
     prefix = f"live/State/versions/{plan['through']}/{plan['run_id']}"
     entries = {key: publish_verified(api, target, prefix + "/" + path.name, path)
                for key, path in (("pack", pack_path), ("index", idx))}
