@@ -587,8 +587,7 @@ html.frt-initial-loading .tab-content:not(.hidden) .swiss-table-wrap::after {
 
 /* FRT landing: visible examples, no extra heading. */
 #frt-location-panel .location-intro .frt-fake-deals{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:14px auto 0}
-#frt-location-panel .frt-fake-deals span{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:6px 11px;border:1px solid #efc9c1;border-radius:6px;background:#fce9e5;color:#a52c20;font-size:14px;font-weight:700;line-height:1.5}
-#frt-location-panel .frt-fake-deals svg{width:17px;height:17px;flex:none}
+#frt-location-panel .frt-fake-deals span{max-width:100%;padding:6px 11px;border:1px solid #efc9c1;border-radius:6px;background:#fce9e5;color:#a52c20;font-size:14px;font-weight:700;line-height:1.5}
 .frt-footer-links{display:flex;justify-content:center;flex-wrap:wrap;gap:8px 16px;margin:0 0 8px}
 .frt-footer-links a{color:inherit;text-decoration:underline;text-underline-offset:3px}
 .frt-seo-summary{max-width:680px;margin:0 auto 10px;font-size:13px;line-height:1.6}

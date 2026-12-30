@@ -178,7 +178,7 @@ function safeOrderUrl(value) {
   }
 }
 
-async function openUberEatsOrder(event, url, productName = '', storeName = '') {
+function openUberEatsOrder(event, url, productName = '', storeName = '') {
   if (event) {
     event.preventDefault();
     event.stopPropagation();
@@ -192,42 +192,8 @@ async function openUberEatsOrder(event, url, productName = '', storeName = '') {
       : 'https://www.ubereats.com/tw';
   }
 
-  // Open during the click gesture, before asynchronous clipboard access.
   window.open(targetUrl, '_blank', 'noopener,noreferrer');
-
-  if (productName && productName.trim()) {
-    const cleanName = productName.trim();
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(cleanName);
-      } else {
-        const textArea = document.createElement('textarea');
-        textArea.value = cleanName;
-        textArea.style.position = 'fixed';
-        textArea.style.left = '-999999px';
-        document.body.appendChild(textArea);
-        textArea.focus();
-        textArea.select();
-        document.execCommand('copy');
-        textArea.remove();
-      }
-      showToast(
-        '已複製商品並開啟店家',
-        `已複製「${cleanName}」！已為您開啟店家網頁，可直接在搜尋欄貼上下單。`,
-        'copy',
-        4000
-      );
-    } catch (e) {
-      showToast(
-        '正在前往 Uber Eats 店家',
-        `已為您在新分頁開啟店家，請於菜單中選購「${cleanName}」`,
-        'external',
-        3500
-      );
-    }
-  } else {
-    showToast('前往 Uber Eats', '已為您在新分頁開啟 Uber Eats 店家網頁！', 'external', 3000);
-  }
+  showToast('前往 Uber Eats', '已在新分頁開啟 Uber Eats。', 'external', 3000);
 }
 
 // Non-obstructing, in-header feedback. No floating overlays or auto-dismiss panels.
