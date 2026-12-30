@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   resetGeneration,
+  loadSQLProductPage,
   searchProductsPage,
   searchStoresPage,
   expandDiscountGroup,
@@ -24,6 +25,8 @@ const makeItem = (ord0, nameIdx, flags, firstTimeIdx, dealStarted = null) => [
 
 const cells = {};
 const cellPayloads = {};
+const oldPromo = makeItem(3, 2, 1 | 2 | 16 | 64 | 128, 2);
+oldPromo[5] = 70;
 
 // Primary cell containing 4 stores (for grouped deals > 3 members) and items with varied age/promo
 const mainCellKey = '625_3039';
@@ -44,7 +47,7 @@ cellPayloads[`data/gen1/cells/${mainCellKey}.json.gz`] = {
       // ord 2: new + no promo, 2 days old (within 3 days, outside 1 day)
       makeItem(2, 1, 1 | 16 | 128, 1),
       // ord 3: new + promo, 5 days old (within 7 days, outside 3 days)
-      makeItem(3, 2, 1 | 16 | 64 | 128, 2),
+      oldPromo,
       // ord 4: grouped discount item across 4 stores
       makeItem(4, 3, 1 | 2 | 64 | 128, 0, '2026-12-21T08:00:00+08:00'),
     ],
@@ -94,6 +97,7 @@ const histPayload = {
 };
 
 const fetchCounts = new Map();
+globalThis.window = { FRT_DATA_BASE: 'https://data.example.test/' };
 globalThis.fetch = async (url) => {
   const path = new URL(url).pathname.replace(/^\/+/, '');
   fetchCounts.set(path, (fetchCounts.get(path) || 0) + 1);
@@ -143,14 +147,26 @@ assert.ok(promoSorted.rows.length>1);
 assert.deepEqual(promoSorted.rows.map(r=>r.store_name), [...promoSorted.rows.map(r=>r.store_name)].sort().reverse());
 
 // 3. Pagination hits searchCache and expandDiscountGroup resolves all 4 members via groupKey
-const discPage1 = await searchProductsPage({ kind: 'discounts', location: loc, page: 1, pageSize: 1 });
-assert.equal(discPage1.total, 1);
-assert.equal(discPage1.rows[0].group_count, 4);
-assert.equal(discPage1.rows[0].group_members.length, 3);
-assert.ok(discPage1.rows[0].group_lookup?.groupKey, 'group_lookup should carry exact groupKey');
+const discOptions = { kind: 'discounts', location: loc, sort: 'discount_desc', pageSize: 1 };
+const discPage1 = await loadSQLProductPage(null, { ...discOptions, page: 1 });
+assert.equal(discPage1.total, 2);
+assert.equal(discPage1.rows[0].product_name, 'Old Promo');
+assert.equal(discPage1.rows[0].group_lookup, undefined);
 
-const expanded = await expandDiscountGroup(discPage1.rows[0].group_lookup);
-assert.equal(expanded.group_members.length, 4);
+const discPage2 = await loadSQLProductPage(null, { ...discOptions, page: 2 });
+const group = discPage2.rows[0];
+assert.equal(group.group_count, 4);
+assert.equal(group.group_members.length, 3);
+assert.equal(group.group_lookup.page, 2);
+assert.equal(group.group_lookup.pageSize, 1);
+assert.ok(group.group_lookup.groupKey);
+
+const expanded = await expandDiscountGroup(group.group_lookup);
+assert.equal(expanded.product_name, 'Grouped Deal');
+assert.deepEqual(expanded.group_members.map(member => member.store_name), ['Store 1', 'Store 2', 'Store 3', 'Store 4']);
+const global = await loadSQLProductPage(null, { kind: 'global', location: loc, keyword: 'Grouped Deal' });
+assert.equal(global.total, 4);
+assert.ok(global.rows.every(row => row.group_lookup === undefined));
 assert.equal(fetchCounts.get(`data/gen1/cells/${mainCellKey}.json.gz`), 1, 'main cell should be fetched only once');
 
 // 4. packedHistory attaches parsed_state to avoid double JSON.parse
