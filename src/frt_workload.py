@@ -219,7 +219,17 @@ class Ledger:
         summary(f"### {plan['day']} {plan['slot']}\n探索 {len(stores):,} 家，大型清單 {len(snapshot['large']):,} 家，"
                 f"本輪大型 {schedule['large_found']:,} 家，一般 {len(stores)-schedule['large_found']:,} 家，"
                 f"排除 {len(schedule['excluded']):,} 家，應爬 {len(stores)-len(schedule['excluded']):,} 家。")
-        return schedule, {sid: rows.get(sid, {}).get("workload_weight", 400) for sid in stores}
+        weights = {sid: rows.get(sid, {}).get("workload_weight") for sid in stores}
+        excluded = set(schedule["excluded"])
+        new_store_priority = 1 + max(
+            (weight for sid, weight in weights.items() if sid not in excluded and weight is not None),
+            default=400,
+        )
+        # This priority is for the task pool only. The daily roster uses the ledger.
+        return schedule, {
+            sid: new_store_priority if weight is None else weight
+            for sid, weight in weights.items()
+        }
 
     def finish(self, schedule, discovered, stores, batch, responses=()):
         started = time.monotonic()

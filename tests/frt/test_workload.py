@@ -151,10 +151,15 @@ class WorkloadTests(unittest.TestCase):
                         path.write_bytes(pack(val))
 
             ledger=Offline()
-            discovered = {sid:dict(store_uuid=sid) for sid in "ab"}
+            discovered = {sid:dict(store_uuid=sid) for sid in "abc"}
             plan = dict(day="2026-12-16", slot="morning", started_at="2026-12-16T06:00:00+08:00")
-            am,_ = ledger.prepare(plan,discovered)
-            captured=[dict(store_uuid="b",success=True,catalog_complete=True,crawl_elapsed_ms=T+1)]
+            am,weights = ledger.prepare(plan,discovered)
+            self.assertEqual(scheduled_ids(discovered,am),["b","c"])
+            self.assertEqual(weights,{"a":T,"b":T-1,"c":T})
+            captured=[
+                dict(store_uuid="b",success=True,catalog_complete=True,crawl_elapsed_ms=T+1),
+                dict(store_uuid="c",success=True,catalog_complete=True,crawl_elapsed_ms=400),
+            ]
             with patch("frt_workload.export"):
                 ledger.finish(am,discovered,captured,"20261216063000")
                 first=ledger.read(INDEX).read_bytes()
@@ -162,10 +167,11 @@ class WorkloadTests(unittest.TestCase):
                 self.assertEqual(ledger.read(INDEX).read_bytes(),first)
             noon,weights=ledger.prepare(dict(plan,slot="noon"),discovered)
             self.assertEqual(noon["snapshot"],am["snapshot"])
-            self.assertEqual(noon["excluded"],["b"])
+            self.assertEqual(noon["excluded"],["b","c"])
             self.assertEqual(weights["b"],T+1)
+            self.assertEqual(weights["c"],400)
             tomorrow,_=ledger.prepare(dict(plan,slot="noon",day="2026-12-17"),discovered)
-            self.assertEqual(tomorrow["excluded"],[])
+            self.assertEqual(tomorrow["excluded"],["c"])
 
     def test_schedule(self):
         rows = {"a":{"workload_weight":T}, "b":{"workload_weight":T-1}}
