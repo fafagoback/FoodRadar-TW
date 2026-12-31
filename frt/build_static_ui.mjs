@@ -39,7 +39,7 @@ html=html.replace(lucideTag,'');
 const chartTag=/<script defer src="https:\/\/cdn\.jsdelivr\.net\/npm\/chart\.js"><\/script>\s*/;
 if(chartTag.test(html))html=html.replace(chartTag,'');
 
-// Extract inline <style>, inline <script>, and static body DOM so published index.html stays a clean minimal shell.
+// Externalize inline styles and scripts, keeping the page readable before JavaScript runs.
 const headMatch=html.match(/<head>([\s\S]*?)<\/head>/);
 const bodyMatch=html.match(/<body([^>]*)>([\s\S]*?)<\/body>/);
 if(!headMatch||!bodyMatch)throw Error('Expected <head> and <body> in index.html');
@@ -64,14 +64,14 @@ const entryJs=entryMatch[1].replace(/window\.__APP_LOAD_TIME__\s*=\s*['"]__FOODR
 await writeFile(path.join(dir,'app-entry.js'),entryJs+'\n');
 headHtml=headHtml.replace(entryRe,'<script>window.__APP_LOAD_TIME__="__FOODRADAR_RELEASE__";</script>\n<script src="app-entry.js"></script>');
 
-// 3. Split <body> into static UI markup (app-shell.js) and trailing scripts (app-boot.js + external scripts).
+// 3. Split <body> into static UI markup and trailing scripts (app-boot.js + external scripts).
 const configIdx=bodyHtml.indexOf('<script src="config.js"></script>');
 if(configIdx<0)throw Error('config.js script tag not found in <body>');
 const rawMarkup=bodyHtml.slice(0,configIdx).replace(/<!--[\s\S]*?-->/g,'').replace(/\r?\n[ \t]*/g,' ').trim();
 if(/<script\b/i.test(rawMarkup))throw Error('Unexpected <script> inside static body markup');
 if(/<svg[a-z]/i.test(rawMarkup)||/="[^"]*"[a-zA-Z]/.test(rawMarkup))throw Error('Malformed glued HTML/SVG attributes in static body markup');
-await writeFile(path.join(dir,'app-shell.js'),'(function(){var r=document.getElementById("app");if(r)r.outerHTML='+JSON.stringify(rawMarkup)+';})();\n');
-
+if(!/<h1\b[^>]*>省錢怪獸<\/h1>/.test(rawMarkup)||!rawMarkup.includes('href="about"'))
+ throw Error('Missing static brand heading or about link');
 const tailHtml=bodyHtml.slice(configIdx).replace(/<!--[\s\S]*?-->/g,'');
 const bootChunks=[];
 let bootInserted=false;
@@ -97,8 +97,7 @@ const compactHtml=[
  cleanHead,
  '</head>',
  '<body'+bodyAttrs+'>',
- '<div id="app"></div>',
- '<script src="app-shell.js"></script>',
+ rawMarkup,
  cleanBodyScripts,
  '</body>',
  '</html>',
@@ -106,4 +105,4 @@ const compactHtml=[
 ].join('\n');
 
 await writeFile(htmlPath,compactHtml);
-console.log('Compiled utility CSS, '+matches.length+' fixed icons, and externalized shell ('+compactHtml.split('\n').length+' lines in index.html)');
+console.log('Compiled utility CSS, '+matches.length+' fixed icons, and static HTML ('+compactHtml.split('\n').length+' lines in index.html)');
