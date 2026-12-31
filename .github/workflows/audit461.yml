@@ -8,16 +8,20 @@ permissions:
 jobs:
   evidence:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0,1,2,3,4]
     steps:
       - uses: actions/checkout@v4
       - run: pip install -q -r requirements.txt
-      - run: python tools/check461.py
+      - run: python tools/state461.py ${{ matrix.part }}
         env:
           GH_TOKEN: ${{ github.token }}
           FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
           PYTHONPATH: scripts:src:src/fr_db
       - uses: actions/upload-artifact@v4
         with:
-          name: evidence
+          name: evidence-${{ matrix.part }}
           path: results/
           retention-days: 1
