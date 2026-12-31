@@ -1,0 +1,23 @@
+name: Catalog evidence 461
+on:
+  push:
+    branches: [audit/catalog-461]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q -r requirements.txt
+      - run: python tools/check461.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
+          PYTHONPATH: scripts:src:src/fr_db
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evidence
+          path: results/
+          retention-days: 1
