@@ -8,20 +8,16 @@ permissions:
 jobs:
   evidence:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [0,1,2,3,4]
     steps:
       - uses: actions/checkout@v4
-      - run: pip install -q -r requirements.txt
-      - run: python tools/state461.py ${{ matrix.part }}
+      - run: pip install -q -r requirements.txt orjson
+      - run: python tools/raw461.py
         env:
           GH_TOKEN: ${{ github.token }}
           FRT_DATA_KEY: ${{ secrets.FRT_DATA_KEY }}
           PYTHONPATH: scripts:src:src/fr_db
       - uses: actions/upload-artifact@v4
         with:
-          name: evidence-${{ matrix.part }}
+          name: raw-difference
           path: results/
           retention-days: 1
